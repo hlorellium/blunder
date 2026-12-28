@@ -1,0 +1,261 @@
+namespace blunder
+
+priv fn book_app() -> App fails { BadSong } {
+    let source = "title: In the room\n"
+    for i in 0..5u64 {
+        source.push("[Part $i]\nAm | C | D | Em | G | Am | C | G\n")
+    }
+    let a = App.new("", [Entry { slug: "room", path: "", song: parse_song(source)?, text: "" }], Progress { done: [], best: [] }, .Pretend)
+    a.open(.Song("room", true))
+    a.play.sheet = true
+    a.arrive()
+    a
+}
+
+test "songbook follows the clock by spread and can browse without seeking" {
+    let a = book_app()?
+    a.play.session.beat = 63.99
+    assert book_first(a.play, 40, 2) == 0
+    assert book_first(a.play, 40, 1) == 8
+    a.play.session.beat = 64.0
+    assert book_first(a.play, 40, 2) == 16
+    a.book_action(.Browse(32))
+    assert book_first(a.play, 40, 2) == 32
+    assert a.play.session.beat == 64.0
+    a.book_action(.Follow)
+    assert book_first(a.play, 40, 2) == 16
+    assert book_bar(16, 2, 40, 0.499, 0.99) == 23
+    assert book_bar(16, 2, 40, 0.51, 0.0) == 24
+    assert book_bar(32, 2, 40, 1.0, 1.0) == 39
+}
+
+test "songbook selection across spreads starts at the right count-in and loops back" {
+    let a = book_app()?
+    a.book_action(.Drag(14, .Start))
+    a.book_action(.Drag(14, .End))
+    a.book_action(.Browse(16))
+    a.book_action(.Drag(17, .Start))
+    a.book_action(.Drag(17, .End))
+    assert a.play.book.selection == .Some((14, 18))
+    assert a.play.session.loop_start is .None
+    a.book_action(.Practise)
+    assert a.song_on() && a.play.session.at == 14
+    assert a.play.session.beat == 52.0
+    assert following_bar(a.play.session, 17, 40) == .Some(14)
+    a.play.session.beat = 71.99
+    a.play.session.tick(a.ear, 0, 0.1)
+    assert a.play.session.loops_done == 1
+    assert a.play.session.beat == 56.0
+}
+
+test "songbook words follow unequal chords, rests and cues crossing a bar" {
+    let song = parse_song("title: Timing\nAm:2.5 Em:1.5 | N.C. C\n> one two three four | wait wait play on")?
+    let first = song_cells(song, 0, true)
+    assert first.len() == 2 && cell_text(first[0]) == "one two three"
+    assert first[1].beat == 2.5 && cell_text(first[1]) == "four"
+    let second = song_cells(song, 1, true)
+    assert second[0].target is .None && cell_text(second[0]) == "wait wait"
+    assert second[1].target == .Some(2)
+    assert song_cells(song, 1, false)[1].words.is_empty()
+    let timed = parse_song("title: Timing\nbpm: 60\nAm | C")?
+    apply_lyrics(mut timed, "[00:03.00]<00:03.00>Here <00:04.25>again")
+    assert cell_text(song_cells(timed, 0, true)[0]) == "Here"
+    assert cell_text(song_cells(timed, 1, true)[0]) == "again"
+}
+
+priv struct BookWindow { a: App }
+impl ui.App<Msg> for BookWindow {
+    fn draw(w: Self, mut v: ui.View<Msg>) { draw(w.a, mut v) }
+    fn on(mut w: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if msg is .Book(action) { w.a.book_action(action) }
+    }
+}
+
+test "songbook drag across the binding selects the actual rows on both pages" {
+    let app = BookWindow { a: book_app()? }
+    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    w.input(mut app, .Down { x: 370.0, y: 521.0 })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Move { x: 780.0, y: 241.0 })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Up { x: 780.0, y: 241.0 })
+    let _ = w.step(app, mut sh, text)
+    assert app.a.play.book.selection == .Some((6, 10))
+}
+
+test "the songbook lies on the table, and practising brings the guitar back without blocking paper controls" {
+    let a = book_app()?
+    let f = neck_frame(a, [0.0, 0.0, 1180.0, 780.0], true)
+    assert f.camera == AWAY_VIEW && f.covered
+    a.book_action(.Section(8, 16))
+    a.book_action(.Practise)
+    let guitar = neck_frame(a, [0.0, 0.0, 1180.0, 500.0], true)
+    assert guitar.full && !guitar.covered
+    a.play.session.beat = 34.0
+    a.book_action(.Words)
+    a.book_action(.Diagram)
+    a.book_action(.Rhythm)
+    a.book_action(.Ahead)
+    assert a.play.session.beat == 34.0 && a.song_on()
+    assert !a.play.aids.words && !a.play.aids.diagram && !a.play.aids.rhythm && !a.play.aids.ahead
+}
+
+test "songbook offbeats wait for swing before the backing sounds" {
+    let a = book_app()?
+    a.songs[0].song.swing = 0.2
+    a.play.session.beat = 0.6
+    a.play_slot()
+    assert a.play.slot == 0
+    a.play.session.beat = 0.72
+    a.play_slot()
+    assert a.play.slot == 1
+}
+
+test "everything around the pages of the songbook can be pressed" {
+    let tabs = answers(book_app()?, 60.0, 62.0, 1120.0, 96.0)
+    assert tabs.contains("section")
+    let foot = answers(book_app()?, 460.0, 628.0, 1110.0, 656.0)
+    assert foot.contains("single") && foot.contains("browse")
+    let tools = answers(book_app()?, 80.0, 690.0, 1110.0, 736.0)
+    for t in ["back", "show", "practise"] { assert tools.contains(t) }
+    let a = book_app()?
+    a.play.aids.open = true
+    let shown = answers(move a, 80.0, 690.0, 1110.0, 736.0)
+    for t in ["back", "show", "rhythm", "words", "shapes"] { assert shown.contains(t) }
+}
+
+test "the strip and the book keep up while a song runs" {
+    provide { std.sys.Host, Sound, Network } {
+        for sheet in [false, true] {
+            let a = App.new("", [Entry { slug: "room", path: "", song: parse_song("title: In the room\nbpm: 90\nstrum: D-DU-UDU\n[V]\nAm C | D Em | G Am | C G | Am C | D Em | G Am | C G\n[C]\nAm C | D Em | G Am | C G | Am C | D Em | G Am | C G\n> here we go again | with a word or two | on every single bar | of this old song\n")?, text: "" }], Progress { done: [], best: [] }, .Pretend)
+            a.open(.Song("room", true))
+            a.play.session.running = true
+            a.play.staged = true
+            a.play.sheet = sheet
+            a.arrive()
+            let app = Pressed { a: move a }
+            let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+            let sh = ui.FakeShell {}
+            let text = ui.OutlineText {}
+            for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+            let timer = std.time.Timer.start()
+            let times: Vec<u64> = []
+            for i in 0..240u64 {
+                app.a.play.session.beat = i.to_f32() * 0.05
+                let start = timer.elapsed_ns()
+                w.invalidate()
+                let _ = w.step(app, mut sh, text)
+                times.push(timer.elapsed_ns() - start)
+            }
+            times.sort()
+            std.sys.Stdio.eprintln("${if sheet { "book" } else { "strip" }}: median ${times[120] / 1000} us, p95 ${times[227] / 1000} us, worst ${times[239] / 1000} us")
+            assert times[120] > 20000
+        }
+    }
+}
+
+priv fn tune_app() -> App fails { BadSong } {
+    let source = "title: A tune\nbpm: 120\n"
+    for i in 0..3u64 { source.push("[Part $i]\n"); for _ in 0..4u64 { source.push("* E4 F4 G4 A4\n") } }
+    let a = App.new("", [Entry { slug: "tune", path: "", song: parse_song(source)?, text: "" }], Progress { done: [], best: [] }, .Pretend)
+    a.open(.Song("tune", true))
+    a
+}
+
+test "a tune is chosen on the board, played from the book, and ends on the board" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = tune_app()?
+        assert a.play.melody && a.song_page() && !a.in_book()
+        a.update(.PlayPause, 0.0)
+        a.set_stage()
+        assert a.in_book() && a.play.session.running
+        a.play.session.done = true
+        assert !a.in_book() && a.song_page()
+    }
+}
+
+test "going back from a playing tune stops it on the board" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = tune_app()?
+        a.update(.PlayPause, 0.0)
+        a.set_stage()
+        let (_, back) = a.way_back()
+        a.update(back, 0.0)
+        a.set_stage()
+        assert a.song_page() && !a.play.session.running
+    }
+}
+
+test "a tune has two lines of two bars on a page" {
+    let a = tune_app()?
+    a.play.session.beat = 32.0
+    assert book_first(a.play, 12, 2) == 8 && book_first(a.play, 12, 1) == 8
+    assert tune_bar(0, 2, 12, 0.1, 0.1) == 0
+    assert tune_bar(0, 2, 12, 0.4, 0.1) == 1
+    assert tune_bar(0, 2, 12, 0.1, 0.9) == 2
+    assert tune_bar(0, 2, 12, 0.9, 0.9) == 7
+    assert tune_bar(8, 2, 12, 0.9, 0.9) == 11
+}
+
+test "everything around the pages of a tune can be pressed" {
+    let a = tune_app()?
+    a.play.sheet = true
+    assert answers(a.clone(), 60.0, 62.0, 1120.0, 96.0).contains("section")
+    assert answers(a.clone(), 460.0, 628.0, 1110.0, 656.0).contains("browse")
+    let tools = answers(move a, 80.0, 690.0, 1110.0, 736.0)
+    assert tools.contains("back") && tools.contains("practise")
+}
+
+test "the pages of a tune keep up while it runs" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = tune_app()?
+        a.play.sheet = true
+        a.play.staged = true
+        a.play.session.running = true
+        a.arrive()
+        let app = Pressed { a: move a }
+        let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+        let timer = std.time.Timer.start()
+        let times: Vec<u64> = []
+        for i in 0..240u64 {
+            app.a.play.session.beat = i.to_f32() * 0.05
+            let start = timer.elapsed_ns()
+            w.invalidate()
+            let _ = w.step(app, mut sh, text)
+            times.push(timer.elapsed_ns() - start)
+        }
+        times.sort()
+        std.sys.Stdio.eprintln("tune: median ${times[120] / 1000} us, p95 ${times[227] / 1000} us, worst ${times[239] / 1000} us")
+        assert times[120] < 4000000
+    }
+}
+
+test "freehand pencil circles, lines and ticks stay deterministic and bounded" {
+    let m = Marks { all: [] }
+    m.pencil_circle(50.0, 50.0, 18.0, 12.0, 131, ui.Color.from_rgb(0x514950u32, 0.85))
+    m.pencil_line(10.0, 80.0, 140.0, 80.0, 137, ui.Color.from_rgb(0x514950u32, 0.85))
+    m.pencil_tick(12.0, 42.0, 10.0, 193, ui.Color.from_rgb(0x514950u32, 0.80))
+    assert m.all.len() == 31
+    let m2 = Marks { all: [] }
+    m2.pencil_circle(50.0, 50.0, 18.0, 12.0, 131, ui.Color.from_rgb(0x514950u32, 0.85))
+    assert m2.all[0].x == m.all[0].x && m2.all[0].y == m.all[0].y
+}
+
+test "browsing songbook pages triggers a directional conical page turn" {
+    let a = book_app()?
+    assert a.play.book.turn_t == 1.0 && a.play.book.turn_dir == 0
+    a.book_action(.Browse(16))
+    assert a.play.book.turn_dir == 1 && a.play.book.turn_t == 0.0
+    a.sync_board_wipe(0.18)
+    assert a.play.book.turn_t > 0.4 && a.play.book.turn_t < 0.6
+    a.sync_board_wipe(0.25)
+    assert a.play.book.turn_t == 1.0
+    a.book_action(.Browse(0))
+    assert a.play.book.turn_dir == -1 && a.play.book.turn_t == 0.0
+}

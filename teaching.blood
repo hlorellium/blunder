@@ -1,0 +1,164 @@
+/// A strum can be recognizable even when one note is hard to hear. Keep that
+/// distinction here so the song, the drill and the lesson can respond differently.
+namespace blunder
+
+@derive(Copy)
+pub struct Attempt {
+    strings: [Evidence; 6] = [Evidence.Unknown; 6]
+    /// Only single, attributable problems get a correction.
+    focus: Option<u64> = .None
+    recognized: bool = false
+    faded: bool = false
+}
+
+pub fn Attempt.issue(a: Attempt) -> Evidence {
+    if a.focus is .Some(s) { a.strings[s] } else { .Unknown }
+}
+
+/// Select one useful action after grading. The complete assessment stays
+/// intact even if no single string would be fair to point to.
+pub fn Assessment.coach(a: Assessment) -> Attempt {
+    let tip = Attempt { strings: a.strings, recognized: a.recognized }
+    if !a.supported() { return tip }
+    let faults: u64 = 0
+    let weak: u64 = 0
+    for s in 0..6u64 {
+        let finding = a.strings[s]
+        if finding == .Extra { tip.focus = .Some(s); return tip }
+        if finding.definite() { faults += 1; tip.focus = .Some(s) }
+        if finding == .Faint && faults == 0 { weak += 1; tip.focus = .Some(s) }
+    }
+    // A late decay can change the advice without changing the grade.
+    if faults == 0 {
+        for s in 0..6u64 {
+            if a.sustain[s] == .Faded && tip.strings[s] != .Faint {
+                weak += 1
+                tip.strings[s] = .Faint
+                tip.focus = .Some(s)
+            }
+        }
+    }
+    if faults > 1 || (faults == 0 && weak > 1) { tip.focus = .None }
+    if tip.focus is .Some(s) { tip.faded = a.faded[s] || a.sustain[s] == .Faded }
+    tip
+}
+
+pub fn Judgement.advice(j: Judgement) -> Attempt { j.assessment.coach() }
+
+pub struct Teacher {
+    recent: [Attempt; 8] = [Attempt {}; 8]
+    count: u64 = 0
+    /// During the repair the lesson points at this string, then returns to strumming.
+    repair: Option<u64> = .None
+    verified: Option<u64> = .None
+    restored: Option<u64> = .None
+    rest_until: u64 = 0
+    /// One short clip, in memory only, replaced on the next whole chord.
+    clip: Vec<f32> = []
+}
+
+pub fn Teacher.last(t: Teacher) -> Attempt { t.recent[(t.count + 7) % 8] }
+
+pub fn Teacher.remember(mut t: Teacher, a: Attempt) {
+    t.recent[t.count % 8] = a
+    t.count += 1
+    t.restored = .None
+    if t.verified is .Some(s) && a.recognized && a.strings[s] == .Present {
+        t.restored = .Some(s)
+        t.verified = .None
+    }
+    t.consider(a)
+}
+
+pub fn Lesson.refine(mut l: Lesson, j: Judgement, clip: Vec<f32>) {
+    if j.chord != l.chord || l.teaching.count == 0 || j.strum != l.heard.strum { return }
+    l.heard = j
+    let tip = j.advice()
+    l.teaching.recent[(l.teaching.count + 7) % 8] = tip
+    if !clip.is_empty() && !l.teaching.clip.is_empty() { l.teaching.clip = clip.clone() }
+    if tip.faded {
+        l.teaching.consider(tip)
+        if l.teaching.repair is .Some(s) { l.string = s }
+    }
+}
+
+priv fn Teacher.consider(mut t: Teacher, a: Attempt) {
+    let .Some(s) = a.focus else { return }
+    if a.issue() == .Extra || t.count <= t.rest_until { return }
+    let repeats: u64 = 0
+    for age in 0..std.num.min(t.count, 4) {
+        let past = t.recent[(t.count + 7 - age) % 8]
+        if past.strings[s] == .Present { break }
+        if past.focus == .Some(s) && past.issue() == a.issue() { repeats += 1 }
+    }
+    if repeats >= 2 { t.repair = .Some(s); t.verified = .None }
+}
+
+pub fn Attempt.hint(a: Attempt, c: Chord) -> str {
+    let .Some(s) = a.focus else { return "" }
+    let name = STRING_NAMES[s]
+    match a.issue() {
+        .Faint => if a.faded { "The $name faded quickly. Let it ring through the strum." }
+            else { "I couldn't pick out the $name string. Brush across it again." }
+        .Open => "The $name rang open. Set finger ${c.fingers[s]} just behind fret ${c.frets[s]}."
+        .Off(f) => "I hear fret $f on the $name. Aim for fret ${c.frets[s]}."
+        .Extra => {
+            let last = s
+            let count: u64 = 0
+            for i in 0..6u64 {
+                if c.frets[i] >= 0 {
+                    let start = STRING_NAMES[i]
+                    if count == 2 { return "Skip the $name and ${STRING_NAMES[last]}. Start on the $start string." }
+                    if count > 2 { return "Start on the $start string. Brush the ${c.strings_used()} thinnest strings." }
+                    return "I hear the $name too. Start on the $start string."
+                }
+                if a.strings[i] == .Extra { last = i; count += 1 }
+            }
+            ""
+        }
+        _ => ""
+    }
+}
+
+/// A suggestion to test, since a microphone cannot see the player's hand.
+pub fn adjustment(c: Chord, s: u64, tries: u64) -> str {
+    if tries >= 3 { return "Relax your hand, make ${c.name} again and try just this string." }
+    if c.frets[s] > 0 {
+        if tries >= 2 { return "Try resting on the tip of finger ${c.fingers[s]}. Let the note ring." }
+        return "Set finger ${c.fingers[s]} just behind the wire at fret ${c.frets[s]}."
+    }
+    if tries >= 2 { return "Lift the nearby fingers a little. Can you hear it ring now?" }
+    let number = demo_finger(c, s)
+    if number > 0 {
+        let finger = match number { 1u8 => "index", 2u8 => "middle", 3u8 => "ring", _ => "little" }
+        return "Try curling your $finger finger to give the ${STRING_NAMES[s]} room."
+    }
+    "Leave this string open. Check that nothing is touching it."
+}
+
+/// Lift and replace just one finger. An open string can need clearance on
+/// either side. Use the same neighbour as the written suggestion.
+pub fn demo_finger(c: Chord, s: u64) -> u8 {
+    if s >= 6 { return 0u8 }
+    if c.frets[s] > 0 { return c.fingers[s] }
+    for i in 0..6u64 {
+        if (i + 1 == s || s + 1 == i) && c.frets[i] > 0 && c.fingers[i] > 0 { return c.fingers[i] }
+    }
+    0u8
+}
+
+/// What to say about it. A clean strum can still come with advice.
+pub fn Judgement.say(j: Judgement) -> str {
+    let c = shape(j.chord, j.easy)
+    let hint = j.advice().hint(c)
+    match j.verdict {
+        .Clean => hint
+        .Partial => if hint != "" { "You've got ${c.name}. $hint" }
+            else { "You've got ${c.name}. Check the fretted strings one at a time." }
+        .Wrong => if hint != "" { hint }
+            else if j.assessment.other is .Some(o) { "That was ${chord_name(o)}. Now ${c.name}." }
+            else if j.reason == .OpenStrings { "Those were open strings. Hold ${c.name}, then strum." }
+            else { "Check the shape of ${c.name} and try again." }
+        .Unsure => if hint != "" { hint } else { "I'm not sure about that one. Try ${c.name} again, slowly." }
+    }
+}

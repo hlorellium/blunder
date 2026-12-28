@@ -1,0 +1,42 @@
+/// The microphone, the speaker (see `native/audio_mac.m`) and the note transcription network.
+namespace blunder
+
+pub extern service Sound {
+    fn listen() -> i32 = "blunder_listen"
+    fn pick_input() -> i32 = "blunder_pick_input"
+    fn set_muted(muted: i32) = "blunder_set_muted"
+    fn heard(mut out: [f32]) -> u64 = "blunder_heard"
+    fn say(samples: [f32]) -> u64 = "blunder_say"
+    fn timing_delay() -> f32 = "blunder_timing_delay"
+    fn unsaid() -> u64 = "blunder_unsaid"
+    fn hush() = "blunder_hush"
+    /// Something in the room is touched (see `contact.blood`). It sounds at once, over whatever plays.
+    fn touch(samples: [f32]) = "blunder_touch"
+    /// Whether the Mac is set to play sounds for what you press.
+    fn wants_touch() -> i32 = "blunder_wants_touch"
+    /// The club next door has a queue of its own (see `club.blood`). At level 0 it fades, and drops what it had ready.
+    fn club_say(samples: [f32]) -> u64 = "blunder_club_say"
+    fn club_unsaid() -> u64 = "blunder_club_unsaid"
+    fn club_level(level: f32) = "blunder_club_level"
+    /// Whether Blunder is the app in front.
+    fn in_front() -> i32 = "blunder_in_front"
+}
+
+/// The note transcription network (see `native/listen_mac.m`).
+pub extern service Network {
+    fn warm() = "blunder_network_warm"
+    fn status() -> i32 = "blunder_network_status"
+    fn ready() -> i32 = "blunder_network_ready"
+    fn notes(samples: [f32], lowest: i64, mut out: [f32]) -> i32 = "blunder_network_notes"
+    fn submit(token: u64, samples: [f32], lowest: i64, count: u64) -> i32 = "blunder_network_submit"
+    fn poll(token: u64, mut out: [f32]) -> i32 = "blunder_network_poll"
+}
+
+@derive(Copy, Eq)
+pub enum Mic { Asking, Denied, Listening, Missing, Muted, Pretend }
+
+pub fn Mic.of(code: i32) -> Mic {
+    match code { 0i32 => .Asking, 1i32 => .Denied, 2i32 => .Listening, 4i32 => .Muted, _ => .Missing }
+}
+
+pub fn Mic.active(m: Mic) -> bool { m == .Listening || m == .Pretend }

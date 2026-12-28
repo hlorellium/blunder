@@ -1,0 +1,235 @@
+/// What things in the room sound like when they are touched. Nothing here is a recording and nothing is a beep: a sound
+/// follows from what the thing is made of and what a hand does to it.
+///
+/// Three things happen between objects (van den Doel, Kry and Pai, "FoleyAutomatic", 2001). A **strike** makes a thing
+/// ring in its own few tones: how long the two touch says how hard they are. A **rub** is the roughness of a surface,
+/// higher and louder the faster the hand goes. And paper **crackles**: many tiny buckles, a few of them much louder than
+/// the rest (Houle and Sethna, 1996). docs/sounds.md says how to add one.
+namespace blunder
+
+/// A thing a hand does in the club room.
+@derive(Copy, Eq)
+pub enum Touch { Chalk, Eraser, Card, Page, Sheets, Knob, Switch, Key, Cassette, GuitarDown }
+
+/// One of the tones a thing rings in: its pitch, seconds until it is 60 dB down, and how loud.
+@derive(Copy)
+struct Partial { hz: f32, rings: f32, loud: f32 }
+
+/// Chance that is the same for the same seed.
+@derive(Copy)
+pub struct Dice { s: u64 }
+
+/// From 0 to 1.
+pub fn Dice.roll(mut d: Dice) -> f32 {
+    d.s = (d.s * 1664525 + 1013904223) % 4294967296
+    (d.s >> 8).to_f32() / 16777216.0
+}
+
+/// From -1 to 1.
+pub fn Dice.swing(mut d: Dice) -> f32 { d.roll() * 2.0 - 1.0 }
+
+/// Mostly near 0, seldom beyond 2: how far people are off.
+pub fn Dice.slip(mut d: Dice) -> f32 { (d.roll() + d.roll() + d.roll() + d.roll() - 2.0) * 1.7 }
+
+const SLATE: [Partial; 6] = [
+    Partial { hz: 212.0, rings: 0.08, loud: 0.26 }, Partial { hz: 391.0, rings: 0.07, loud: 0.36 }, Partial { hz: 655.0, rings: 0.05, loud: 0.24 }
+    Partial { hz: 1140.0, rings: 0.032, loud: 0.20 }, Partial { hz: 2430.0, rings: 0.014, loud: 0.34 }, Partial { hz: 4050.0, rings: 0.009, loud: 0.20 }
+]
+const TABLE: [Partial; 4] = [
+    Partial { hz: 158.0, rings: 0.09, loud: 0.60 }, Partial { hz: 327.0, rings: 0.05, loud: 0.32 }, Partial { hz: 610.0, rings: 0.03, loud: 0.16 }, Partial { hz: 1220.0, rings: 0.015, loud: 0.08 }
+]
+const DETENT: [Partial; 4] = [
+    Partial { hz: 540.0, rings: 0.026, loud: 0.40 }, Partial { hz: 1370.0, rings: 0.017, loud: 0.42 }, Partial { hz: 2860.0, rings: 0.010, loud: 0.26 }, Partial { hz: 4600.0, rings: 0.006, loud: 0.10 }
+]
+/// The amp is a big wooden box behind its panel. A laptop can't play its lowest tone, so the ones above carry it.
+const CABINET: [Partial; 5] = [
+    Partial { hz: 116.0, rings: 0.12, loud: 0.22 }, Partial { hz: 233.0, rings: 0.09, loud: 0.46 }, Partial { hz: 604.0, rings: 0.04, loud: 0.38 }
+    Partial { hz: 1780.0, rings: 0.018, loud: 0.34 }, Partial { hz: 3500.0, rings: 0.009, loud: 0.12 }
+]
+const RECORDER: [Partial; 5] = [
+    Partial { hz: 172.0, rings: 0.08, loud: 0.26 }, Partial { hz: 418.0, rings: 0.06, loud: 0.44 }, Partial { hz: 975.0, rings: 0.035, loud: 0.38 }
+    Partial { hz: 2080.0, rings: 0.018, loud: 0.32 }, Partial { hz: 3250.0, rings: 0.010, loud: 0.10 }
+]
+const PLASTIC: [Partial; 4] = [
+    Partial { hz: 740.0, rings: 0.036, loud: 0.42 }, Partial { hz: 1610.0, rings: 0.024, loud: 0.36 }, Partial { hz: 2680.0, rings: 0.016, loud: 0.22 }, Partial { hz: 4150.0, rings: 0.009, loud: 0.10 }
+]
+const GUITAR: [Partial; 5] = [
+    Partial { hz: 98.0, rings: 0.30, loud: 0.20 }, Partial { hz: 201.0, rings: 0.24, loud: 0.46 }, Partial { hz: 293.0, rings: 0.16, loud: 0.40 }
+    Partial { hz: 462.0, rings: 0.10, loud: 0.28 }, Partial { hz: 958.0, rings: 0.05, loud: 0.07 }
+]
+
+/// Something is hit, `at` seconds in. `touch` is how many milliseconds the two are together: 0.3 for a click of metal,
+/// 6 for a thing set down with care.
+priv fn strike(mut out: Vec<f32>, at: f32, body: [Partial], touch: f32, loud: f32, mut dice: Dice) {
+    let from = (at * RATE_F).to_u64()
+    let push = std.num.max(3, (touch * (1.0 + 0.12 * dice.swing()) * 48.0).to_u64())
+    // No two touches land on the same spot, so each brings out the tones a little differently.
+    let shift = 1.0 + 0.012 * dice.swing()
+    for m in body {
+        let hz = m.hz * shift * (1.0 + 0.006 * dice.swing())
+        let r = std.f32.exp(-6.9078 / (m.rings * RATE_F))
+        let w = std.f32.TAU * hz / RATE_F
+        let (c, s) = (2.0 * r * std.f32.cos(w), -r * r)
+        let gain = m.loud * loud * (1.0 + 0.18 * dice.swing()) * std.f32.sin(w) / push.to_f32() * 2.0
+        let (y1, y2): (f32, f32) = (0.0, 0.0)
+        let last = std.num.min(out.len(), from + push + (m.rings * 1.4 * RATE_F).to_u64())
+        for i in from..last {
+            let k = i - from
+            let x = if k < push { 1.0 - std.f32.cos(std.f32.TAU * k.to_f32() / push.to_f32()) } else { 0.0 }
+            let y = c * y1 + s * y2 + x * gain
+            y2 = y1
+            y1 = y
+            out[i] += y
+        }
+    }
+}
+
+/// A hand strokes something for `secs`. `hz` is where the roughness is heard at full speed, and `wide` how much of a hiss
+/// it is: 0.6 for felt, 2 for a chalk that squeaks a little.
+priv fn rub(mut out: Vec<f32>, at: f32, secs: f32, hz: f32, wide: f32, loud: f32, mut dice: Dice) {
+    let from = (at * RATE_F).to_u64()
+    let n = (secs * RATE_F).to_u64()
+    let grain = Biquad.bandpass(hz, wide)
+    let (low, uneven, want): (f32, f32, f32) = (0.0, 1.0, 1.0)
+    for i in 0..n {
+        if from + i >= out.len() { break }
+        let t = i.to_f32() / n.to_f32()
+        // Quickest a little before the middle.
+        let speed = std.f32.sin(std.f32.PI * std.f32.sqrt(t) * (1.0 - 0.12 * (1.0 - t)))
+        if i % 240 == 0 {
+            want = 1.0 + 0.35 * dice.swing()
+            grain = grain.moved(hz * (0.45 + 0.55 * speed), wide)
+        }
+        uneven += 0.004 * (want - uneven)
+        // Real surfaces are rough at every size, the large more than the small.
+        low += 0.45 * (dice.swing() - low)
+        out[from + i] += grain.step(low) * std.f32.sqrt(std.num.max(speed, 0.0)) * speed * uneven * loud
+    }
+}
+
+/// Paper gives: `many` buckles a second at first and `later` at the end.
+priv fn crackle(mut out: Vec<f32>, at: f32, secs: f32, many: f32, later: f32, loud: f32, mut dice: Dice) {
+    let from = (at * RATE_F).to_u64()
+    let n = (secs * RATE_F).to_u64()
+    for i in 0..n {
+        let t = i.to_f32() / n.to_f32()
+        if dice.roll() > (many + (later - many) * t) / RATE_F { continue }
+        // Energies fall off as a power law, so most are hardly there. The loudest is 30 times the quietest.
+        let e = std.f32.exp2(-std.f32.log2(1.0 - dice.roll() * 0.985) * 0.8)
+        let hz = 1700.0 + 2900.0 * dice.roll()
+        let w = std.f32.TAU * hz / RATE_F
+        let sign: f32 = if dice.roll() < 0.5 { -1.0 } else { 1.0 }
+        let long: f32 = 40.0 + 70.0 * dice.roll()
+        for k in 0..320u64 {
+            if from + i + k >= out.len() { break }
+            let x = k.to_f32()
+            out[from + i + k] += sign * loud * 0.03 * e * std.f32.sin(w * x) * std.f32.exp(-x / long) * std.num.min(1.0, x / 6.0)
+        }
+    }
+}
+
+/// How loud each is at its loudest. All of them stay well under the guitar.
+priv fn Touch.peak(t: Touch) -> f32 {
+    match t {
+        .Chalk => 0.060, .Eraser => 0.040, .Card => 0.055, .Page => 0.045, .Sheets => 0.050
+        .Knob => 0.045, .Switch => 0.085, .Key => 0.080, .Cassette => 0.065, .GuitarDown => 0.085
+    }
+}
+
+priv fn Touch.secs(t: Touch) -> f32 {
+    match t {
+        .Chalk => 0.16, .Eraser => 0.40, .Card => 0.18, .Page => 0.34, .Sheets => 0.46
+        .Knob => 0.06, .Switch => 0.24, .Key => 0.24, .Cassette => 0.34, .GuitarDown => 1.7
+    }
+}
+
+/// How much higher a thing sounds when it is turned up, on or opened, and lower the other way: a tone and a half.
+const LEAN: f32 = 0.125
+
+/// The sound of it. Another `seed` is another time the same hand does it. `lean` says which way the hand goes: 1 for in,
+/// on and up, -1 for back, off and down. The thing stays itself, a little lighter or heavier.
+pub fn Touch.sound(t: Touch, seed: u64, lean: f32) -> Vec<f32> {
+    let plain = t.plain(seed)
+    if lean == 0.0 { return plain }
+    let step = std.f32.exp2(LEAN * lean)
+    let n = ((plain.len() - 2).to_f32() / step).to_u64()
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let gain = from_db(if lean < 0.0 { 2.0 * lean } else { 0.0 })
+    for i in 0..n {
+        let x = i.to_f32() * step
+        let k = x.to_u64()
+        out.push((plain[k] + (plain[k + 1] - plain[k]) * (x - k.to_f32())) * gain)
+    }
+    out
+}
+
+priv fn Touch.plain(t: Touch, seed: u64) -> Vec<f32> {
+    let dice = Dice { s: (seed * 7919 + 40503) % 4294967296 }
+    for _ in 0..4u64 { let _ = dice.roll() }
+    let out: Vec<f32> = Vec.filled((t.secs() * RATE_F).to_u64(), 0.0)
+    match t {
+        .Chalk => {
+            strike(mut out, 0.0, SLATE, 0.22, 1.0, mut dice)
+            rub(mut out, 0.004, 0.055, 2900.0, 1.5, 0.55, mut dice)
+        }
+        .Eraser => {
+            rub(mut out, 0.0, 0.21, 880.0, 0.7, 1.0, mut dice)
+            rub(mut out, 0.17, 0.21, 760.0, 0.7, 0.8, mut dice)
+        }
+        .Card => {
+            rub(mut out, 0.0, 0.07, 2300.0, 0.8, 0.35, mut dice)
+            crackle(mut out, 0.0, 0.06, 420.0, 80.0, 0.9, mut dice)
+            strike(mut out, 0.030, TABLE, 3.0, 0.8, mut dice)
+        }
+        .Page => {
+            rub(mut out, 0.0, 0.25, 2500.0, 0.7, 0.8, mut dice)
+            crackle(mut out, 0.02, 0.24, 160.0, 620.0, 0.7, mut dice)
+            strike(mut out, 0.245, TABLE, 5.0, 0.35, mut dice)
+        }
+        // Paper takes 0.3 seconds to land (`LANDS_IN`), and that is when the table is heard.
+        .Sheets => {
+            rub(mut out, 0.0, 0.29, 1900.0, 0.7, 0.8, mut dice)
+            crackle(mut out, 0.10, 0.22, 120.0, 460.0, 0.6, mut dice)
+            strike(mut out, 0.285, TABLE, 4.0, 0.7, mut dice)
+            strike(mut out, 0.325, TABLE, 4.0, 0.3, mut dice)
+        }
+        .Knob => {
+            strike(mut out, 0.0, DETENT, 0.35, 0.5, mut dice)
+            strike(mut out, 0.008, DETENT, 0.30, 1.0, mut dice)
+        }
+        .Switch => {
+            strike(mut out, 0.0, DETENT, 0.5, 0.35, mut dice)
+            strike(mut out, 0.017, CABINET, 0.7, 1.0, mut dice)
+            strike(mut out, 0.029, DETENT, 0.4, 0.18, mut dice)
+        }
+        .Key => {
+            strike(mut out, 0.0, PLASTIC, 1.2, 0.22, mut dice)
+            strike(mut out, 0.034, RECORDER, 1.0, 1.0, mut dice)
+            strike(mut out, 0.047, DETENT, 0.4, 0.30, mut dice)
+        }
+        .Cassette => {
+            strike(mut out, 0.0, PLASTIC, 0.6, 0.55, mut dice)
+            strike(mut out, 0.052 + 0.006 * dice.roll(), PLASTIC, 0.8, 0.40, mut dice)
+            strike(mut out, 0.140, RECORDER, 1.4, 0.9, mut dice)
+            strike(mut out, 0.150, PLASTIC, 0.5, 0.30, mut dice)
+        }
+        // The box knocks on its stand, and the open strings answer.
+        .GuitarDown => {
+            strike(mut out, 0.0, GUITAR, 3.0, 1.0, mut dice)
+            strike(mut out, 0.115, GUITAR, 5.0, 0.35, mut dice)
+            for s in 0..6u64 {
+                let string = Plucked.new()
+                string.pluck(midi_hz(TUNING[s].to_f32()), 0.06 + 0.03 * dice.roll(), 0.42, 1.0, seed + s * 131)
+                for i in 240..out.len() { out[i] += string.step() * 0.45 }
+            }
+        }
+    }
+    let top: f32 = 0.00001
+    for x in out { top = std.num.max(top, x.abs()) }
+    // The same hand is never quite as strong twice.
+    let gain = t.peak() * (0.86 + 0.14 * dice.roll()) / top
+    let n = out.len()
+    let tail: f32 = if t == .GuitarDown { 24000.0 } else { 960.0 }
+    for i in 0..n { out[i] *= gain * std.num.min(1.0, (n - i).to_f32() / tail) }
+    out
+}

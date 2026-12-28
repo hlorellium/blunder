@@ -1,0 +1,38 @@
+/// The club table, seen from above. The songs lie on it as sheets of music: one that is picked up opens where it lies,
+/// and goes back there. The picture below is native/table.png, and its light falls on the paper too.
+namespace blunder
+
+pub fn draw_table(a: App, mut v: ui.View<Msg>) {
+    if a.workshop { draw_workshop(a, mut v) } else if a.in_book() { draw_book(a, mut v) } else if a.home_tab == .Diary { draw_diary(a, mut v) } else { draw_songs(a, mut v) }
+}
+
+priv fn draw_songs(a: App, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let g = grown(w, h)
+    let edge = 26.0 * g
+    let note = 236.0 * g
+    v.stack("table", ui.Box { h: .Fill }) { mut v =>
+        v.row("papers", ui.Box { h: .Fill, pad: ui.Insets { left: edge + note + 30.0 * g, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.scroll("pile", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                v.spacer("above", .Hug, .Fixed { pt: 40.0 * g })
+                song_sheets(a, mut v, w - edge * 2.0 - note - 30.0 * g, g)
+                v.spacer("below", .Hug, .Fixed { pt: 30.0 * g })
+            }
+        }
+        v.col("side", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: edge, top: 34.0 * g, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let said = if a.note != "" { a.note.clone() } else { "You can also drop song files here, or a whole folder." }
+            let tall = written_height(mut v, said, note / g - 34.0, 16.0, .Pencil)
+            sheet(mut v, "note", 0, Sheet { w: note / g, h: 234.0 + tall, g, seed: 7, lean: -1.1, lands: a.lands(0) }, .None) { mut v, p =>
+                let (left, room) = (18.0f32, note / g - 34.0)
+                p.press(mut v, "back", "← blunder", left, 20.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
+                let _ = p.write(mut v, "title", "Songs", left, 48.0, room, 41.0, .Marker, c_ink())
+                let _ = p.write(mut v, "sub", "Pick one up and play it.", left, 92.0, room, 17.0, .Pencil, c_ink_dim())
+                p.press(mut v, "add", "Add a song", left, 127.0, 17.5, .Marker, c_ink(), false, .AddSongs)
+                p.press(mut v, "lyrics", if a.fetching_lyrics { "Getting lyrics…" } else { "Get missing lyrics" }, left, 155.0, 17.5, .Marker, c_ink(), false, .GetLyrics)
+                p.press(mut v, "folder", "Open the songs folder", left, 183.0, 17.5, .Marker, c_ink(), false, .ShowSongs)
+                let _ = p.write_all(mut v, "how", said, left, 217.0, room, 16.0, .Pencil, if a.note != "" { c_ink() } else { c_ink_dim() })
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Home))
+}

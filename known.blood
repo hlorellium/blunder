@@ -1,0 +1,311 @@
+/// Strums with a known answer: strum a chord, hold still, then pluck each of its strings. A single string is much
+/// easier to hear than six at once, and it is heard another way (by its pitch, as the tuner does). So the plucks
+/// say which of the corrections after the strum were fair.
+///
+/// Each strum is kept in `known-strums` in the app's folder, with its plucks and what they said. `--bench-known`
+/// scores them again after a change to the listening.
+///
+/// Two things it can't tell. A string can ring by itself and still have been missed by the strum. And no pluck says
+/// whether the strum touched a string that isn't in the chord.
+namespace blunder
+
+/// How a correction compares with the plucks.
+@derive(Copy, Eq)
+pub enum Fairness {
+    /// The string named (or, when none was, some string) really had a problem.
+    Fair
+    /// It rang by itself.
+    Unfair
+    /// Clean, said the judge, but a string was dead.
+    Missed
+    /// Clean, and every string rang.
+    Agreed
+    /// About something that plucks can't tell.
+    Unchecked
+}
+
+/// One strum and its plucks. `judged` has the judgement of each engine.
+pub struct Round {
+    at: u64
+    chord: u64
+    plucks: [Pluck; 6]
+    judged: [Option<Judgement>; 3]
+    /// The path of its files, without `_strum.wav`, `_s0.wav` or `.json`.
+    path: str = ""
+    summary: [str; 3] = ["", "", ""]
+}
+
+@derive(std.Json)
+pub struct KnownPluck { string: u64, heard: str }
+
+@derive(std.Json)
+pub struct KnownStrum { chord: str, plucks: Vec<KnownPluck> }
+
+/// What a pluck turned out to be, from the readings after its attack.
+@derive(Copy)
+pub struct PluckTrace {
+    key: u64 = 0
+    age: u64 = 0
+    last: Pluck = .Nothing
+    held: u64 = 0
+    heard: Pluck = .Nothing
+    /// The last reading at which the right note still rang.
+    rang_to: u64 = 0
+}
+
+/// The exercise as it goes. `string` is the one to pluck, or 6 while a strum is asked for.
+pub struct Rounds {
+    on: bool = false
+    guided: bool = false
+    session: str = ""
+    chords: Vec<u64> = []
+    at: u64 = 0
+    string: u64 = 6
+    strum: Vec<f32> = []
+    sounds: Vec<Vec<f32>> = []
+    plucks: [Pluck; 6] = [Pluck.Nothing; 6]
+    /// A pluck that didn't ring is asked for once more. This is what the first one was.
+    first: Pluck = .Nothing
+    others: u64 = 0
+    trace: PluckTrace = PluckTrace {}
+    results: Vec<Round> = []
+}
+
+/// Readings (21 ms) for which a string has to ring. A choked one starts clearly and stops before this.
+const RINGS_FOR: u64 = 12
+/// Plucks of some other string before this one is left out.
+const OTHERS: u64 = 3
+
+pub fn PluckTrace.observe(mut t: PluckTrace, ear: Ear, c: Chord, s: u64) {
+    let key = ear.strums * 100000 + ear.since_strum
+    if key == t.key { return }
+    t.key = key
+    t.age += 1
+    // The attack has no pitch yet.
+    if t.age < 3 { return }
+    if ear.pitch is .Some(p) && ear.clarity >= 0.8 && ear.level >= ear.quiet() {
+        let now = judge(c, s, p)
+        t.held = if now == t.last { t.held + 1 } else { 1 }
+        t.last = now
+        if t.held < SURE { return }
+        if now == .Right { t.heard = now; t.rang_to = t.age }
+        else if t.heard == .Nothing || t.heard == .Other { t.heard = now }
+    } else { t.held = 0; t.last = .Nothing }
+}
+
+pub fn PluckTrace.result(t: PluckTrace) -> Pluck {
+    match t.heard {
+        .Nothing => .Muted
+        .Right => if t.rang_to >= RINGS_FOR { .Right } else { .Short }
+        _ => t.heard
+    }
+}
+
+/// The exercise: the first five chords, twice. Any part of it is worth having, so it can stop anywhere.
+pub fn Check.plucks(ear: Ear) -> Check {
+    let r = Rounds { on: true }
+    for _ in 0..2u64 { for name in ["Em", "Am", "D", "C", "G"] { if chord_index(name) is .Some(ix) { r.chords.push(ix) } } }
+    Check { rounds: move r, seen_strums: ear.strums, rest: 1.0 }
+}
+
+pub fn Rounds.chord(r: Rounds) -> u64 { r.chords[std.num.min(r.at, r.chords.len() - 1)] }
+
+pub fn Rounds.plucking(r: Rounds) -> bool { r.on && r.string < 6 }
+
+/// Back to the strum of this chord.
+pub fn Rounds.restart(mut r: Rounds) {
+    r.string = 6
+    r.strum = []
+    r.sounds = []
+    r.plucks = [.Nothing; 6]
+    r.first = .Nothing
+    r.others = 0
+}
+
+/// Takes in a sound that was asked for. Returns what to say next, and whether that was the last string.
+pub fn Rounds.take(mut r: Rounds, clip: Vec<f32>) -> (str, bool) {
+    let c = shape(r.chord(), false)
+    if r.string == 6 {
+        r.strum = clip.clone()
+        if r.guided {
+            if !r.verify() { return ("", true) }
+            r.string = intent_at(r.at).string()
+            return ("Quiet the strings. Keep the same grip.", false)
+        }
+        r.string = 0
+        while c.frets[r.string] < 0 { r.string += 1 }
+        return ("Now quiet the strings with your strumming hand.", false)
+    }
+    let s = r.string
+    let got = r.trace.result()
+    if r.guided {
+        r.sounds.push(clip.clone())
+        r.plucks[s] = got
+        r.string = 6
+        return ("", true)
+    }
+    if got == .Other {
+        r.others += 1
+        if r.others < OTHERS { return ("That sounded like another string. Quiet them all, then pluck just the ${STRING_NAMES[s]}.", false) }
+        got = .Nothing
+    } else if got != .Right && r.first == .Nothing {
+        r.first = got
+        return ("Once more, exactly the same.", false)
+    }
+    // A finger that brushes a string sounds like a muted pluck, so anything more definite wins.
+    if got == .Muted && r.first != .Nothing { got = r.first }
+    r.plucks[s] = got
+    r.sounds.push(clip.clone())
+    r.first = .Nothing
+    r.others = 0
+    r.string += 1
+    while r.string < 6 && c.frets[r.string] < 0 { r.string += 1 }
+    ("Got it.", r.string == 6)
+}
+
+pub fn known_dir(home: str) -> str { std.path.join(home, "known-strums") }
+
+pub fn heard_word(p: Pluck) -> str {
+    match p {
+        .Right => "rings"
+        .RangOpen => "open"
+        .Fret(f) => "fret $f"
+        .Muted => "muted"
+        .Short => "short"
+        _ => "unclear"
+    }
+}
+
+priv fn heard_of(word: str) -> Pluck {
+    if word == "rings" { return .Right }
+    if word == "open" { return .RangOpen }
+    if word == "muted" { return .Muted }
+    if word == "short" { return .Short }
+    if word.starts_with("fret ") { return .Fret(std.num.parse_i64(word[5..word.len()].clone()) ?? 0) }
+    .Nothing
+}
+
+/// Judges the strum that all strings have now answered for, keeps its files and goes on to the next chord.
+pub fn Rounds.finish(mut r: Rounds, home: str) needs { std.sys.Fs, Network } fails { std.sys.IoError } {
+    if r.guided { return r.save_trial(home)? }
+    let ix = r.chord()
+    let judged: [Option<Judgement>; 3] = [.None; 3]
+    for i in 0..ENGINES.len { judged[i] = first_judgement(ENGINES[i], false, ix, r.strum.view_of()) }
+    let dir = known_dir(home)
+    let n: u64 = 1
+    let path = std.path.join(dir, "$n-${chord_name(ix)}")
+    while std.sys.Fs.exists("$path.json") ?? false { n += 1; path = std.path.join(dir, "$n-${chord_name(ix)}") }
+    let plucks: Vec<KnownPluck> = []
+    let c = shape(ix, false)
+    for s in 0..6u64 { if c.frets[s] >= 0 { plucks.push(KnownPluck { string: s, heard: heard_word(r.plucks[s]) }) } }
+    let strum = r.strum.clone()
+    let sounds = r.sounds.clone()
+    r.results.push(Round { at: r.at, chord: ix, plucks: r.plucks, judged, path: path.clone() })
+    r.restart()
+    r.at += 1
+    std.sys.Fs.make_dir_all(dir)?
+    write_wav("${path}_strum.wav", strum)?
+    for i in 0..plucks.len() { write_wav("${path}_s${plucks[i].string}.wav", sounds[i])? }
+    // Last, so that a chord with this file has all of the others.
+    std.sys.write_text("$path.json", std.json.encode(KnownStrum { chord: chord_name(ix), plucks: move plucks }))?
+}
+
+pub fn write_wav(path: str, sound: Vec<f32>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pcm: Vec<u8> = []
+    push_pcm16(mut pcm, sound.view_of())
+    std.sys.Fs.write_atomic(path, wav_bytes(pcm).view_of())?
+}
+
+/// Starts this chord over, or drops the last one when this one hasn't begun.
+pub fn Rounds.redo(mut r: Rounds) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if r.string < 6 || r.results.is_empty() { r.restart(); return }
+    let last = r.results[r.results.len() - 1].clone()
+    r.results.truncate(r.results.len() - 1)
+    r.restart()
+    r.at = last.at
+    std.sys.Fs.remove("${last.path}.json")?
+    std.sys.Fs.remove("${last.path}_strum.wav")?
+    if r.guided {
+        let s = intent_at(last.at).string()
+        if std.sys.Fs.exists("${last.path}_s$s.wav")? { std.sys.Fs.remove("${last.path}_s$s.wav")? }
+        return
+    }
+    let c = shape(last.chord, false)
+    for s in 0..6u64 { if c.frets[s] >= 0 { std.sys.Fs.remove("${last.path}_s$s.wav")? } }
+}
+
+/// The first string that didn't ring by itself.
+priv fn dead_string(plucks: [Pluck; 6]) -> Option<u64> {
+    for s in 0..6u64 { match plucks[s] { .Nothing | .Right | .Other => {}, _ => { return .Some(s) } } }
+    .None
+}
+
+pub fn fairness(j: Judgement, plucks: [Pluck; 6]) -> Fairness {
+    let dead = dead_string(plucks) is .Some(_)
+    let tip = j.advice()
+    if tip.focus is .Some(s) {
+        if tip.issue() == .Extra { return .Unchecked }
+        return match plucks[s] { .Right => .Unfair, .Nothing | .Other => .Unchecked, _ => .Fair }
+    }
+    if j.verdict == .Clean { return if dead { .Missed } else { .Agreed } }
+    if dead { .Fair } else { .Unfair }
+}
+
+/// `(fair, unfair, missed)` corrections of one engine.
+pub fn Rounds.tally(r: Rounds, engine: u64) -> (u64, u64, u64) {
+    let (fair, unfair, missed) = (0u64, 0u64, 0u64)
+    for x in r.results {
+        if x.judged[engine] is .Some(j) {
+            match fairness(j, x.plucks) { .Fair => { fair += 1 }, .Unfair => { unfair += 1 }, .Missed => { missed += 1 }, _ => {} }
+        }
+    }
+    (fair, unfair, missed)
+}
+
+priv fn how_it_was(p: Pluck) -> str {
+    match p { .RangOpen => "rang open", .Fret(f) => "sounded at fret $f", .Short => "stopped early", .Muted => "was muted", _ => "rang" }
+}
+
+/// What was said about a strum, and what its plucks say about that.
+pub fn verdict_words(j: Judgement, plucks: [Pluck; 6]) -> str {
+    let tip = j.advice()
+    if tip.focus is .Some(s) {
+        let name = STRING_NAMES[s]
+        let said = match tip.issue() {
+            .Extra => { return "I heard an extra $name. Listen: is it there?" }
+            .Open => "I said the $name rang open"
+            .Off(f) => "I said the $name was at fret $f"
+            _ => if tip.faded { "I said the $name faded" } else { "I couldn't hear the $name" }
+        }
+        return match plucks[s] {
+            .Right => "$said, but it rings"
+            .Nothing | .Other => "$said. The pluck wasn't clear"
+            _ => "$said, and it ${how_it_was(plucks[s])}"
+        }
+    }
+    let dead = dead_string(plucks)
+    if j.verdict == .Clean {
+        return if dead is .Some(s) { "I missed that the ${STRING_NAMES[s]} ${how_it_was(plucks[s])}" } else { "Every string rings, and I agreed" }
+    }
+    if dead is .Some(s) { "I wasn't happy, and the ${STRING_NAMES[s]} ${how_it_was(plucks[s])}" } else { "I wasn't happy, but every string rings" }
+}
+
+/// Scores saved strums again, from their `.json` files.
+pub fn bench_known(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Network } fails { std.sys.IoError } {
+    for engine in [Engine.Strings, Engine.Neural] {
+        if engine == .Neural && Network.ready() == 0i32 { std.sys.Stdio.eprintln("Skipped the neural engine: its model is unavailable"); continue }
+        let counts: [u64; 5] = [0; 5]
+        for path in paths {
+            let k = std.json.decode<KnownStrum>(std.sys.Fs.read_text(path)?) catch { _ => continue }
+            let .Some(ix) = chord_index(k.chord) else { continue }
+            let plucks: [Pluck; 6] = [.Nothing; 6]
+            for p in k.plucks { if p.string < 6 { plucks[p.string] = heard_of(p.heard) } }
+            let sound = read_wav_pcm16(path.replace(".json", "_strum.wav"))?
+            let .Some(j) = first_judgement(engine, false, ix, sound.view_of()) else { continue }
+            counts[match fairness(j, plucks) { .Fair => 0u64, .Unfair => 1u64, .Missed => 2u64, .Agreed => 3u64, .Unchecked => 4u64 }] += 1
+            std.sys.Stdio.write_out("${engine.name()} ${k.chord}: ${verdict_words(j, plucks)}\n")?
+        }
+        std.sys.Stdio.write_out("${engine.name()}: ${counts[0]} fair, ${counts[1]} unfair, ${counts[2]} missed, ${counts[3]} agreed, ${counts[4]} not checked\n")?
+    }
+    0u8
+}

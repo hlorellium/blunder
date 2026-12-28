@@ -1,0 +1,96 @@
+/// The settled inputs to assessment. Both engines produce the same observations.
+/// No FFT bins, model weights, decision thresholds or coaching choices cross this seam.
+namespace blunder
+
+/// What sounded, before asking about any particular shape. Levels are
+/// relative to the strongest detected note, starting at LOWEST in concert pitch.
+@derive(Copy)
+pub struct Listening {
+    engine: Engine = .Strings
+    capo: i64 = 0
+    candidate: Option<u64> = .None
+    open: bool = false
+    enough: bool = false
+    complete: bool = false
+    levels: [f32; 32] = [0.0; 32]
+}
+
+pub fn Listening.at(l: Listening, midi: i64) -> f32 {
+    if midi < LOWEST || midi >= LOWEST + NOTES.to_i64() { return 0.0 }
+    l.levels[(midi - LOWEST).to_u64()]
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum Presence { Unknown, Faint, Clear }
+
+@derive(std.Json, Copy, Eq)
+pub enum Onset { Unknown, Fresh, Lingering }
+
+/// A hypothesis for one physical string. An unknown fret is different
+/// from an open string. A faint pitch is insufficient to infer a mute.
+@derive(std.Json, Copy)
+pub struct StringObservation {
+    fret: Option<i64> = .None
+    presence: Presence = .Unknown
+    onset: Onset = .Unknown
+    faded: bool = false
+    sustain: Sustain = .Unknown
+    initial: f32 = 0.0
+    retained_363: Option<f32> = .None
+    retained_661: Option<f32> = .None
+    measured_ms: u64 = 0
+}
+
+@derive(Copy)
+pub struct Heard {
+    strum: u64 = 0
+    chord: u64 = 0
+    easy: bool = false
+    listening: Listening = Listening {}
+    /// The requested chord held for enough consecutive readings.
+    recognized: bool = false
+    strings: [StringObservation; 6] = [StringObservation {}; 6]
+}
+
+/// Follows the latest strum until there is enough of it.
+pub struct Hearing {
+    strum: u64 = 0
+    want: Option<u64> = .None
+    held: u64 = 0
+    known: bool = false
+    settled: bool = true
+}
+
+/// Readings (21 ms) until all of the ear's snapshots of a strum are in.
+const WHOLE: u64 = 12
+/// Readings a strum gets to turn into the chord.
+const GIVE_UP: u64 = 21
+/// Readings in a row that make sure of something.
+pub const SURE: u64 = 3
+
+/// Leaves out what sounds now: it was meant for something else.
+pub fn Hearing.skip(mut g: Hearing, ear: Ear) {
+    g.strum = ear.strums
+    g.want = .None
+    g.settled = true
+}
+
+/// Returns each strum once, when it settles. `want` only matters when a strum begins, because the next chord can be
+/// up while this one still rings.
+pub fn Hearing.follow(mut g: Hearing, ear: Ear, readings: u64, want: Option<u64>) -> Option<Heard> {
+    if ear.strums != g.strum {
+        g.strum = ear.strums
+        g.want = want
+        g.held = 0
+        g.known = false
+        g.settled = want is .None
+    }
+    let .Some(ix) = g.want else { return .None }
+    if g.settled || readings == 0 { return .None }
+    g.held = if ear.is_chord(ix) { g.held + readings } else { 0 }
+    if g.held >= SURE { g.known = true }
+    if ear.since_strum < (if g.known { WHOLE } else { GIVE_UP }) { return .None }
+    if !g.known && (g.held > 0 || ear.notes.pending) { return .None }
+    g.settled = true
+    .Some(ear.heard(ix, g.known))
+}

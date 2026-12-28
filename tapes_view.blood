@@ -1,0 +1,204 @@
+/// The recordings, by the tape recorder on the floor. Each is a cassette, and one that is put in opens as a page in a
+/// notebook, with every strum on a line of its own. native/tapes.png has the recorder; its keys and reels work here.
+namespace blunder
+
+const SHELLS: [u32; 5] = [0xe8944au32, 0x4f8fa6u32, 0xe8bf52u32, 0x9a6fa0u32, 0x6f9a8au32]
+
+pub fn draw_tapes(a: App, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let g = grown(w, h)
+    let open = a.screen != .Home
+    v.stack("tapes", ui.Box { h: .Fill }) { mut v =>
+        v.col("right", ui.Box { h: .Fill, pad: ui.Insets { left: 392.0 * on_picture(w, h) + 24.0 * g, top: 34.0 * g, right: 20.0 * g, bottom: 0.0 } }) { mut v =>
+            if a.screen == .Check { notebook(mut v, g, a.lands(0)) { mut v, room => checked_page(a, mut v, room, g) } }
+            else if open { notebook(mut v, g, a.lands(0)) { mut v, room => take_page(a, mut v, a.review.takes[a.review.take], room, g) } } else { cassettes(a, mut v, g) }
+        }
+        recorder(a, mut v)
+    }
+    v.key(.Escape, ui.Mods {}, if open { Msg.ShowList } else { Msg.Go(.Home) })
+    v.key(.Space, ui.Mods {}, .TapeKey(if a.review.playing() { .Stop } else { .Play }))
+}
+
+/// What moves on the recorder: its keys, the reels, and the name of what is in it.
+priv fn recorder(a: App, mut v: ui.View<Msg>) {
+    let s = on_picture(v.width(), v.height())
+    let takes = a.review.takes
+    let turn = a.review.play_from.to_f32() / 48000.0 * 2.6
+    let on = a.review.playing()
+    v.canvas("signs", ui.Size { w: 392.0 * s, h: 720.0 * s }) { mut c, _ =>
+        let pale = ui.Color.from_rgb(0xf4ead0u32, 1.0)
+        let dark = ui.Color.from_rgb(0x3a3440u32, 1.0)
+        for (x, y) in [(132.0f32, 479.0f32), (220.0f32, 482.0f32)] {
+            disc(mut c, x * s, y * s, 18.5 * s, dark)
+            disc(mut c, x * s, y * s, 16.0 * s, pale)
+            disc(mut c, x * s, y * s, 9.5 * s, dark)
+            for i in 0..3u64 {
+                let t = turn + i.to_f32() * 2.0944
+                let (dx, dy) = (std.f32.cos(t) * s, std.f32.sin(t) * s)
+                c.line(pt(x * s + dx * 6.0, y * s + dy * 6.0), pt(x * s + dx * 10.5, y * s + dy * 10.5), pen(3.4 * s, pale))
+            }
+        }
+        for d in [-11.0f32, 1.0f32] { c.tri(pt((76.0 + d + 11.0) * s, 642.0 * s), pt((76.0 + d + 11.0) * s, 660.0 * s), pt((76.0 + d - 1.0) * s, 651.0 * s), pale, pale, pale, 0u32) }
+        c.tri(pt(156.0 * s, 643.0 * s), pt(156.0 * s, 664.0 * s), pt(174.0 * s, 653.5 * s), c_ink(), c_ink(), c_ink(), 0u32)
+        brush(mut c, 241.0 * s, 657.0 * s, 258.0 * s, 657.0 * s, 16.0 * s, pale)
+        // The little lamp is lit while it plays.
+        if on { for i in 0..8u64 { disc(mut c, 275.0 * s, 587.0 * s, (9.0 + i.to_f32() * 2.2) * s, ui.Color.from_rgb(0xffb04au32, 0.09)) }; disc(mut c, 275.0 * s, 587.0 * s, 7.0 * s, ui.Color.from_rgb(0xffe9a8u32, 1.0)) }
+    }
+    // With nothing in it, there is nothing to play.
+    let testing = a.screen == .Check
+    if if testing { a.check.count() == 0 } else { takes.is_empty() } { return }
+    let name = if testing { "Test strums" } else { takes[if a.screen == .Review { a.review.take } else { 0 }].title.clone() }
+    pin_w(mut v, "in", 0, name, 124.0 * s, 580.0 * s, 150.0 * s, std.num.min(14.0, 210.0 / std.num.max(name.len(), 1).to_f32()) * s, MARKER_FACE, c_ink())
+    press_spot(mut v, "rewind", "Back to the start", 77.0, 650.0, 80.0, 62.0, 4.0, .TapeKey(.Rewind))
+    press_spot(mut v, "play", "Play", 163.0, 653.0, 80.0, 62.0, 4.0, .TapeKey(.Play))
+    press_spot(mut v, "stop", "Stop", 249.0, 657.0, 80.0, 62.0, 4.0, .TapeKey(.Stop))
+}
+
+priv fn cassettes(a: App, mut v: ui.View<Msg>, g: f32) {
+    let room = v.width() - 392.0 * on_picture(v.width(), v.height()) - 44.0 * g
+    let none = a.review.takes.is_empty()
+    tapes_note(a, mut v, none, g)
+    if none { return }
+    let gap = 22.0 * g
+    let per = std.num.max(1.0, std.f32.floor((room + gap) / (226.0 * g + gap))).to_u64()
+    let w = std.num.min(244.0 * g, (room - gap * (per - 1).to_f32()) / per.to_f32() - 6.0 * g)
+    v.scroll("pile", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        v.spacer("above", .Hug, .Fixed { pt: 22.0 * g })
+        for r in 0..(a.review.takes.len() + per - 1) / per {
+            v.row_ix(r, ui.Box { w: .Hug, gap, pad: ui.Insets { left: 6.0 * g, top: 0.0, right: 0.0, bottom: gap } }) { mut v =>
+                for i in r * per..std.num.min(a.review.takes.len(), (r + 1) * per) { cassette(mut v, i, a.review.takes[i], w, a.lands(1 + i)) }
+            }
+        }
+    }
+}
+
+/// What this place is, and what else can be done here.
+priv fn tapes_note(a: App, mut v: ui.View<Msg>, none: bool, g: f32) {
+    let w: f32 = if none { 350.0 } else { 306.0 }
+    let room = w - 38.0
+    let said = if a.note != "" { a.note.clone() } else if none { "Nothing here yet. Songs record themselves while you play. In a lesson or a drill, open the options and choose Record. Recordings stay on this Mac." } else { "" }
+    let tall = if said.is_empty() { 0.0f32 } else { written_height(mut v, said, room, 16.0, .Pencil) + 6.0 }
+    sheet(mut v, "title", 0, Sheet { w, h: 172.0 + tall, g, seed: 19, lean: -0.7, lands: a.lands(0) }, .None) { mut v, p =>
+        let left: f32 = 19.0
+        p.press(mut v, "back", "← blunder", left, 17.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
+        let _ = p.write(mut v, "t", "Recordings", left, 44.0, room, 34.0, .Marker, c_ink())
+        if !said.is_empty() { let _ = p.write_all(mut v, "said", said, left, 80.0, room, 16.0, .Pencil, if a.note != "" { c_ink() } else { c_ink_dim() }) }
+        p.press(mut v, "test", "Test with my guitar", left, 86.0 + tall, 16.5, .Marker, c_ink(), false, .StartCheck)
+        p.press(mut v, "strokes", "Stroke Check", left + 152.0, 138.0 + tall, 16.5, .Marker, club_blue(), false, .StartStrokes)
+        p.press(mut v, "strings", "String Check · D", left, 138.0 + tall, 16.5, .Marker, club_blue(), false, .StartStrings)
+        p.press(mut v, "plucks", "Are your corrections fair?", left, 112.0 + tall, 16.5, .Marker, c_ink(), false, .StartPlucks)
+        if !none { p.press(mut v, "files", "Show files", left + 172.0, 86.0 + tall, 16.5, .Marker, c_ink(), false, .ShowTakes) }
+    }
+}
+
+/// One recording, with its name, day and score on the label.
+priv fn cassette(mut v: ui.View<Msg>, i: u64, t: Take, w: f32, lands: f32) {
+    v.stack_at("tape-at", i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: w * 0.64 } }) { mut v =>
+        on_its_way(mut v, lands, v.height(), if i % 2 == 0 { 6.0 } else { -6.0 }, w, w * 0.64) { mut v => tape(mut v, i, t, w) }
+    }
+}
+
+priv fn tape(mut v: ui.View<Msg>, i: u64, t: Take, w: f32) {
+    let (g, h) = (w / 244.0, w * 0.64)
+    let dark = ui.Color.from_rgb(0x4a4350u32, 1.0)
+    let shell = v.style(ui.Style {
+        bg: .Some(dark), hover_bg: .Some(ui.Color.from_rgb(0x655c6cu32, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0x38323du32, 1.0)), radius: 9.0 * g
+        shadow_blur: 7.0, shadow_dy: 4.0, shadow_alpha: 0.42, rotation: [-1.4f32, 0.9, -0.5, 1.6, -0.9, 0.6, 1.1][i % 7]
+    })
+    let band = ui.Color.from_rgb(SHELLS[i % SHELLS.len], 1.0)
+    v.stack_at("tape", i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: shell }) { mut v =>
+        v.on_click(.OpenTake(i))
+        v.canvas_static("made", ui.Size { w, h }) { mut c =>
+            let deep = ui.Color.from_rgb(0x3a3440u32, 1.0)
+            for (x, y) in [(9.0 * g, 9.0 * g), (w - 9.0 * g, 9.0 * g), (9.0 * g, h - 9.0 * g), (w - 9.0 * g, h - 9.0 * g)] { disc(mut c, x, y, 2.6 * g, ui.Color.from_rgb(0x837a86u32, 1.0)) }
+            brush(mut c, 15.0 * g, 63.0 * g, w - 15.0 * g, 63.0 * g, 98.0 * g, c_paper())
+            brush(mut c, 15.0 * g, 84.0 * g, w - 15.0 * g, 84.0 * g, 40.0 * g, band)
+            brush(mut c, 15.0 * g, 60.0 * g, w - 15.0 * g, 60.0 * g, 2.4 * g, band)
+            brush(mut c, w * 0.27, 85.0 * g, w * 0.73, 85.0 * g, 28.0 * g, deep)
+            for x in [w * 0.35, w * 0.65] { disc(mut c, x, 85.0 * g, 10.0 * g, c_paper()); disc(mut c, x, 85.0 * g, 5.4 * g, deep) }
+            brush(mut c, w * 0.18, h - 9.0 * g, w * 0.82, h - 9.0 * g, 18.0 * g, ui.Color.from_rgb(0x3f3946u32, 1.0))
+            for x in [w * 0.27, w * 0.73] { disc(mut c, x, h - 9.0 * g, 3.6 * g, ui.Color.from_rgb(0x2a2530u32, 1.0)) }
+        }
+        sheet(mut v, "label", 0, Sheet { w: 244.0, h: h / g, g, seed: 0, stock: .Bare }, .None) { mut v, p =>
+            p.write_mid(mut v, "t", t.title, 122.0, 21.0, 206.0, 21.0, .Marker, c_ink())
+            p.write_mid(mut v, "s", if t.auto { "${day_words(t.when)} · ${t.score_words()}" } else { "${t.when} · ${t.good()} of ${t.strums.len()} good" }, 122.0, 43.0, 208.0, 14.0, .Pencil, c_ink())
+            p.write_mid(mut v, "l", clock_time(t.secs), 122.0, h / g - 13.0, 60.0, 12.5, .Marker, ui.Color.from_rgb(0xe6dccfu32, 1.0))
+        }
+    }
+}
+
+/// A page of the notebook. `page` is told how wide its lines can be.
+priv fn notebook(mut v: ui.View<Msg>, g: f32, lands: f32, page: |mut ui.View<Msg>, f32| -> ()) {
+    // As wide as there is room for, and longer than the window: the rest of the page is out of sight.
+    let w = std.num.min(660.0, (v.width() - 392.0 * on_picture(v.width(), v.height())) / g - 44.0)
+    let h = v.height() / g + 40.0
+    sheet(mut v, "page", 0, Sheet { w, h, g, seed: 43, bend: 0.35, lands }, .None) { mut v, p =>
+        p.draw(mut v, "margin") { mut m =>
+            m.line(47.0, 0.0, 47.0, h, 1.3, ui.Color.from_rgb(0x8fb4c4u32, 0.9))
+            let n = std.f32.floor(h / 92.0).to_u64()
+            for i in 0..n { let y = 46.0 + 92.0 * i.to_f32(); m.dot(23.0, y, 8.6, ui.Color.from_rgb(0x8a4f2eu32, 1.0)); m.dot(23.6, y + 1.4, 7.4, ui.Color.from_rgb(0xb97340u32, 1.0)) }
+        }
+        v.col("words", ui.Box { h: .Fixed { pt: (h - 74.0) * g }, gap: 1.0 * g, pad: ui.Insets { left: 58.0 * g, top: 14.0 * g, right: 18.0 * g, bottom: 0.0 } }) { mut v => page(mut v, (w - 80.0) * g) }
+    }
+}
+
+/// The page for one recording. Pressing a line plays that strum.
+priv fn take_page(a: App, mut v: ui.View<Msg>, t: Take, room: f32, g: f32) {
+    written_btn(mut v, "back", "← all recordings", 16.0 * g, .Marker, c_ink_dim(), .ShowList)
+    v.row("head", ui.Box { align: .End, gap: 14.0 * g }) { mut v =>
+        written(mut v, "t", t.title, room - 150.0 * g, 33.0 * g, .Marker, c_ink())
+        written(mut v, "w", "${t.when} · ${clock_time(t.secs)}", 140.0 * g, 16.0 * g, .Pencil, c_ink_dim())
+    }
+    written(mut v, "good", if t.auto { t.score_words() } else { "${t.good()} of ${t.strums.len()} strums were good" }, room, 21.0 * g, .Marker, c_ink())
+    if first_like(a.review.takes, t) is .Some(then) {
+        written_btn(mut v, "then", "▶ The first time, ${day_words(then.when)}: ${then.score_words()}", 17.0 * g, .Marker, club_blue(), .OpenTape(then.file.clone()))
+    } else {
+        // This is the first one: how it is now is the other end.
+        for o in a.review.takes { if o.like(t) && o.file != t.file { written_btn(mut v, "latest", "▶ The latest, ${day_words(o.when)}: ${o.score_words()}", 17.0 * g, .Marker, club_blue(), .OpenTape(o.file.clone())); break } }
+    }
+    let by = ""
+    for (name, good, all) in t.chords() { by.push("$name $good/$all   ") }
+    written(mut v, "by", by, room, 17.0 * g, .Marker, club_blue())
+    if t.trouble() is .Some((what, n)) { written(mut v, "trouble", "Most often: $what ($n times)", room, 17.0 * g, .Marker, c_ink_red()) }
+    if a.note != "" { written(mut v, "said", a.note, room, 16.0 * g, .Pencil, c_ink_dim()) }
+    pace_row(a, mut v, room, g)
+    v.row("fate", ui.Box { w: .Hug, gap: 22.0 * g }) { mut v =>
+        if t.auto { written_btn(mut v, "hold", if t.kept { "✓ Kept for good" } else { "Keep for good" }, 16.0 * g, .Marker, c_ink_dim(), .HoldTape) }
+        written_btn(mut v, "drop", if a.review.sure { "Yes, throw it away" } else { "Throw away" }, 16.0 * g, .Marker, if a.review.sure { c_ink_red() } else { c_ink_dim() }, .DropTape)
+    }
+    v.spacer("air", .Hug, .Fixed { pt: 6.0 * g })
+    v.scroll("strums", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        for i in 0..t.strums.len() { strum_row(a, mut v, t, i, room, g) }
+        v.spacer("below", .Hug, .Fixed { pt: 30.0 * g })
+    }
+}
+
+priv fn strum_row(a: App, mut v: ui.View<Msg>, t: Take, i: u64, room: f32, g: f32) {
+    let s = t.strums[i]
+    // Up to the next strum, so each line plays only its own.
+    let end = if i + 1 < t.strums.len() { t.strums[i + 1].at_ms } else { t.secs * 1000 + 1000 }
+    let from = if s.at_ms > 150 { s.at_ms - 150 } else { 0 }
+    let at = a.review.play_from / 48
+    let now = a.review.playing() && at >= from && at < end
+    let press: Option<Msg> = .None
+    if !a.review.sound.is_empty() { press = .Some(.PlayTake(from, std.num.min(end, s.at_ms + 3000))) }
+    judged_line(mut v, i, clock_time(s.at_ms / 1000), s.chord, if s.good { "✓ good" } else if s.note == "" { "missed" } else { s.note.clone() }, if s.good { c_ink_green() } else if s.almost { on_paper(c_amber()) } else { c_ink_red() }, now, move press, room, g)
+}
+
+/// One strum on a line of the notebook: which one, its chord and how it went. With `press` it can be played.
+pub fn judged_line(mut v: ui.View<Msg>, i: u64, which: str, chord: str, how: str, ink: ui.Color, now: bool, move press: Option<Msg>, room: f32, g: f32) {
+    let heard = press is .Some(_)
+    let st = v.style(ui.Style { bg: .Some(if now { c_paper_gold().with_alpha(0.75) } else { c_paper().with_alpha(0.0) }), hover_bg: .Some(if now { c_paper_gold() } else { c_ink().with_alpha(0.07) }), pressed_bg: .Some(c_ink().with_alpha(0.14)), pad: ui.Insets.xy(8.0 * g, 5.0 * g) })
+    v.col_ix(i, ui.Box { h: .Hug }) { mut v =>
+        v.row("line", ui.Box { h: .Hug, align: .Center, gap: 14.0 * g, style: st }) { mut v =>
+            if move press is .Some(msg) { v.on_click(move msg) }
+            v.col("time", ui.Box { w: .Fixed { pt: 44.0 * g } }) { mut v => written(mut v, "t", which, 44.0 * g, 16.0 * g, .Pencil, c_ink_dim()) }
+            v.col("chord", ui.Box { w: .Fixed { pt: 70.0 * g } }) { mut v => written(mut v, "t", chord, 68.0 * g, 19.0 * g, .Marker, club_blue()) }
+            written(mut v, "how", how, room - 250.0 * g, 16.5 * g, .Marker, ink)
+            v.space()
+            if heard { written(mut v, "play", if now { "playing" } else { "▶" }, 60.0 * g, 14.0 * g, .Marker, c_ink_dim()) }
+        }
+        let rule = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x8fb4c4u32, 0.55)) })
+        v.col("rule", ui.Box { h: .Fixed { pt: 1.2 }, style: rule }) { mut v => v.decorative() }
+    }
+}

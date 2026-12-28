@@ -1,0 +1,194 @@
+/// The small notes in a picture. A note says what is on it, row by row, and the paper is cut to fit:
+///
+///     note(mut v, "live", 0.0, -0.7) { mut n =>
+///         n.draw(62.0, 30.0) { mut m => ... }
+///         n.beside(); n.line("Listening", 19.0, .Marker, c_ink())
+///         n.beside(); n.press("mute", 15.0, .ToggleMute)
+///     }
+///
+/// How it is written, bent and pressed is in page.blood.
+namespace blunder
+
+/// What is on a note so far.
+pub struct Note { rows: Vec<Row>, joined: bool = false, hung: bool = false }
+
+priv struct Row { bits: Vec<Bit>, press: Option<Msg> = .None, on: bool = false }
+
+priv enum Bit {
+    /// In a cell as wide as `cell`, unless that is 0.
+    Words { text: str, size: f32, hand: Hand, ink: ui.Color, press: Option<Msg>, on: bool, cell: f32 = 0.0 }
+    Chord { c: Chord, w: f32 }
+    Drawing { w: f32, h: f32, marks: Marks }
+    /// The room that is left goes here. After the last one things are at the right edge.
+    Gap
+}
+
+/// It hangs from a piece of tape.
+pub fn Note.hang(mut n: Note) { n.hung = true }
+
+/// The next thing goes on the same row as the last one.
+pub fn Note.beside(mut n: Note) { n.joined = !n.rows.is_empty() }
+
+/// The same, when `yes`.
+pub fn Note.beside_if(mut n: Note, yes: bool) { if yes { n.beside() } }
+
+pub fn Note.line(mut n: Note, text: str, size: f32, hand: Hand, ink: ui.Color) { n.add(.Words { text: text.clone(), size, hand, ink, press: .None, on: false }) }
+
+/// Small print that can be pressed.
+pub fn Note.press(mut n: Note, text: str, size: f32, move msg: Msg) { n.add(.Words { text: text.clone(), size, hand: .Marker, ink: c_ink_dim(), press: .Some(msg), on: false }) }
+
+pub fn Note.draw(mut n: Note, w: f32, h: f32, body: |mut Marks| -> ()) {
+    let m = Marks { all: [] }
+    body(mut m)
+    n.add(.Drawing { w, h, marks: move m })
+}
+
+/// A word in a row of cells of the same width, in the middle of its own. One that is `on` is in highlighter.
+pub fn Note.cell(mut n: Note, text: str, w: f32, size: f32, ink: ui.Color, on: bool) { n.add(.Words { text: text.clone(), size, hand: .Marker, ink, press: .None, on, cell: w }) }
+
+/// The same, to press.
+pub fn Note.choice(mut n: Note, text: str, w: f32, size: f32, on: bool, move msg: Msg) { n.add(.Words { text: text.clone(), size, hand: .Marker, ink: if on { c_ink() } else { c_ink_dim() }, press: .Some(msg), on, cell: w }) }
+
+/// How to hold a chord.
+pub fn Note.chord(mut n: Note, c: Chord, w: f32) { n.add(.Chord { c: c.clone(), w }) }
+
+/// What is added to this row after it goes to the right edge.
+pub fn Note.gap(mut n: Note) { n.beside(); n.add(.Gap) }
+
+/// The whole last row can be pressed. One that is `on` is in highlighter.
+pub fn Note.pick(mut n: Note, on: bool, move msg: Msg) {
+    let at = n.rows.len() - 1
+    n.rows[at].press = .Some(msg)
+    n.rows[at].on = on
+}
+
+/// How loud it is, as six bars.
+pub fn Note.level(mut n: Note, lit: f32) {
+    n.draw(38.0, 14.0) { mut m => for i in 0..6u64 { let x = 2.5 + i.to_f32() * 6.6; m.line(x, 2.0, x, 12.0, 3.2, if lit * 6.0 > i.to_f32() + 0.3 { ui.Color.from_rgb(0xb8503au32, 1.0) } else { c_ink_dim().with_alpha(0.32) }) } }
+}
+
+/// Stars for a goal, one for each. The newest one lands bigger.
+pub fn Note.stars(mut n: Note, done: u64, all: u64, age: f32) {
+    let step: f32 = if all > 8 { 19.0 } else { 26.0 }
+    let pop = std.num.clamp(1.0 - age / 0.35, 0.0, 1.0)
+    n.draw(step * all.to_f32() + 4.0, 26.0) { mut m =>
+        for i in 0..all {
+            let x = 2.0 + step * (i.to_f32() + 0.5)
+            if i < done { m.star(x, 13.5, step * 0.42 + (if i + 1 == done { 4.0 * pop } else { 0.0 })) } else { m.goal(x, 13.5, step * 0.42) }
+        }
+    }
+}
+
+priv fn Note.add(mut n: Note, move b: Bit) {
+    if !n.joined { n.rows.push(Row { bits: [] }) }
+    n.joined = false
+    let at = n.rows.len() - 1
+    n.rows[at].bits.push(b)
+}
+
+const SIDE: f32 = 17.0
+const EDGE: f32 = 12.0
+const BETWEEN: f32 = 11.0
+const APART: f32 = 4.0
+
+/// Puts down a note `w` wide, or as wide as what is on it if `w` is 0. `lean` is in degrees, and small: it was put down,
+/// not dropped.
+pub fn note(mut v: ui.View<Msg>, key: str, w: f32, lean: f32, body: |mut Note| -> ()) {
+    let n = Note { rows: [] }
+    body(mut n)
+    let g = note_scale(v.width(), v.height())
+    let most = v.width() / g - 80.0
+    let inner = w - SIDE * 2.0
+    if w <= 0.0 {
+        inner = 0.0
+        for r in n.rows { inner = std.num.max(inner, r.width(mut v)) }
+        inner = std.num.min(inner, most)
+    }
+    let tall = EDGE * 2.0 - APART
+    for r in n.rows { tall += r.height(mut v, inner) + APART }
+    let k = Sheet { w: inner + SIDE * 2.0, h: tall, g, seed: paper_seed(key), lean, bend: 0.7 }
+    sheet(mut v, key, 0, k, .None) { mut v, p =>
+        n.put(mut v, p, SIDE, EDGE, inner)
+        if n.hung { p.hang(mut v, k.seed) }
+    }
+}
+
+/// The same rows, on a page that is already there. The first one starts at `y`, and they are `room` wide.
+pub fn Page.rows(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, room: f32, body: |mut Note| -> ()) {
+    let n = Note { rows: [] }
+    body(mut n)
+    v.stack(key, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v => n.put(mut v, p, x, y, room) }
+}
+
+priv fn Note.put(n: Note, mut v: ui.View<Msg>, p: Page, x: f32, top: f32, room: f32) {
+    let y = top
+    for i in 0..n.rows.len() {
+        let h = n.rows[i].height(mut v, room)
+        v.stack_at("row", i, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v => n.rows[i].put(mut v, p, x, y, h, room) }
+        y += h + APART
+    }
+}
+
+priv fn Bit.width(b: Bit, mut v: ui.View<Msg>) -> f32 {
+    match b { .Words { text, size, hand, cell, .. } => if cell > 0.0 { cell } else { line_width(mut v, text, size, hand) }, .Chord { w, .. } => w, .Drawing { w, .. } => w, .Gap => 0.0 }
+}
+
+priv fn Row.width(r: Row, mut v: ui.View<Msg>) -> f32 {
+    let w = BETWEEN * (r.bits.len() - 1).to_f32()
+    for b in r.bits { w += b.width(mut v) }
+    // Room for the rounding of what is measured twice.
+    w + 0.5
+}
+
+/// Words that have a row to themselves take as many lines as they need. Others take one.
+priv fn Row.height(r: Row, mut v: ui.View<Msg>, room: f32) -> f32 {
+    let h: f32 = 0.0
+    for b in r.bits {
+        h = std.num.max(h, match b {
+            .Words { text, size, hand, press, .. } => if r.bits.len() == 1 && press is .None { written_height(mut v, text, room, size, hand) } else { size * 1.36 }
+            .Chord { w, .. } => w * 0.84, .Drawing { h, .. } => h, .Gap => 0.0
+        })
+    }
+    if r.press is .Some(_) { h + 4.0 } else { h }
+}
+
+priv fn Row.put(r: Row, mut v: ui.View<Msg>, p: Page, from: f32, y: f32, h: f32, room: f32) {
+    if r.press is .Some(msg) { p.band(mut v, "band", from - 7.0, y, room + 14.0, h, r.on, msg.clone()) }
+    let x = from
+    let gaps: f32 = 0.0
+    for b in r.bits { if b is .Gap { gaps += 1.0 } }
+    let left = (room - r.width(mut v)) / std.num.max(gaps, 1.0)
+    for i in 0..r.bits.len() {
+        let b = r.bits[i]
+        match b {
+            .Words { text, size, hand, ink, press, on, cell } => {
+                let top = y + (h - size * CAP) * 0.5
+                if cell > 0.0 && press is .Some(msg) { p.press_mid(mut v, "w$i", text, x + cell * 0.5, top, size, hand, ink, on, msg.clone()) }
+                else if cell > 0.0 {
+                    let w = std.num.min(line_width(mut v, text, size, hand), cell)
+                    if on { p.swipe(mut v, "on$i", x + (cell - w) * 0.5, top, w, size) }
+                    p.write_mid(mut v, "w$i", text, x + cell * 0.5, top, cell, size, hand, ink)
+                } else
+                if press is .Some(msg) { p.press(mut v, "w$i", text, x, top, size, hand, ink, on, msg.clone()) }
+                else if r.bits.len() == 1 { let _ = p.write_all(mut v, "w$i", text, x, y + size * 0.24, room, size, hand, ink) }
+                else { let _ = p.write(mut v, "w$i", text, x, top, from + room - x + 1.0, size, hand, ink) }
+            }
+            .Chord { c, w } => p.chord(mut v, c, x + w * 0.5, y, w)
+            .Drawing { h: tall, marks, .. } => p.put_marks(mut v, "d$i", marks, x, y + (h - tall) * 0.5)
+            .Gap => { x += std.num.max(left, 0.0) }
+        }
+        x += b.width(mut v) + BETWEEN
+    }
+}
+
+/// A slip of paper to press. The gold one is the way on, and there is never more than one.
+pub fn paper_btn(mut v: ui.View<Msg>, key: str, text: str, gold: bool, lean: f32, move msg: Msg) { slip(mut v, key, text, gold, lean, 1.0, msg) }
+
+/// The same on something that is drawn at scale `g`.
+pub fn slip(mut v: ui.View<Msg>, key: str, text: str, gold: bool, lean: f32, g: f32, move msg: Msg) {
+    let size: f32 = if gold { 21.0 } else { 19.0 }
+    let w = line_width(mut v, text, size, .Marker) + 36.0
+    let h: f32 = if gold { 46.0 } else { 41.0 }
+    let k = Sheet { w, h, g, seed: paper_seed(key), stock: if gold { .Card(.Gold) } else { .Cut }, lean, bend: 0.55 }
+    sheet(mut v, key, 0, k, .Some(msg)) { mut v, p => p.write_mid(mut v, "t", text, w * 0.5, (h - size * CAP) * 0.5, w, size, .Marker, c_ink()) }
+}

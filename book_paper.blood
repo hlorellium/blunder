@@ -1,0 +1,124 @@
+/// A page of the club's songbook: bound at the spine, with the block of pages and the cover showing around it.
+/// It lies flat, so the words on it are easy to read. How to write on it is in page.blood.
+namespace blunder
+
+priv fn terra() -> ui.Color { ui.Color.from_rgb(0xa9482eu32, 1.0) }
+priv fn pine() -> ui.Color { ui.Color.from_rgb(0x216955u32, 1.0) }
+
+/// A flat-ended brush, also used to lay down the coloured paper tape.
+priv fn brush(mut c: ui.canvas.Ctx, x: f32, y: f32, to: f32, end: f32, width: f32, ink: ui.Color) {
+    c.line(pt(x,y), pt(to,end), ui.canvas.StrokeStyle { width, ink, caps: 0u32 })
+}
+
+priv fn falloff(mut c: ui.canvas.Ctx, x: f32, to: f32, h: f32, left: ui.Color, right: ui.Color) {
+    c.tri(pt(x,0.0), pt(to,0.0), pt(x,h), left,right,left,0u32)
+    c.tri(pt(to,0.0), pt(to,h), pt(x,h), right,right,left,0u32)
+}
+
+priv fn writing_leaf(mut v: ui.View<Msg>, size: ui.Size, seed: u64, g: f32, side: Side) -> WritingSurface {
+    let (w, h) = (size.w, size.h)
+    let k = cut_leaf(w, h, 0.0, seed, 0.0)
+    let paper = ui.Color.from_rgb(0xfff3d9u32, 1.0)
+    v.col("stock", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(paper), shadow_alpha: 0.48, shadow_blur: 9.0, shadow_dy: 6.0 }) }) { mut v => v.decorative() }
+    if v.begin_memo("leaf", ui.Stamp.stamp(((w, h, g), (seed, side == .Left, side == .Right)))) is .Some(group) {
+        v.canvas_static("light", size) { mut c =>
+            // Darker into the spine, and a little at a free edge.
+            let edge = ui.Color.from_rgb(0xd38c47u32, 0.30)
+            let shade = ui.Color.from_rgb(0x683311u32, 0.58)
+            for (x, d, bound) in [(0.0f32, 1.0f32, side == .Right), (w, -1.0, side == .Left)] {
+                if bound {
+                    falloff(mut c, x, x + d * w * 0.026, h, shade, shade.with_alpha(0.17))
+                    falloff(mut c, x + d * w * 0.026, x + d * w * 0.12, h, shade.with_alpha(0.17), c_clear())
+                } else { falloff(mut c, x, x + d * w * 0.29, h, edge, c_clear()) }
+            }
+            let sun = ui.Color.from_rgb(0xfffcdeu32, 0.44)
+            falloff(mut c, 0.0, w * 0.32, h, c_clear(), sun)
+            falloff(mut c, w * 0.32, w, h, sun, c_clear())
+        }
+        v.canvas_static("fibres", size) { mut c => paper_fibres(k, mut c) }
+        v.canvas_static("edges", size) { mut c =>
+            let left = side != .Right
+            let x = if left { 0.0f32 } else { w }
+            let sign = if left { -1.0f32 } else { 1.0f32 }
+            let single = side == .Loose
+            let fold = if single { 0.0f32 } else { 10.0 * g }
+            let spine = w - x
+            if !single {
+                c.tri(pt(x, -fold), pt(spine, 0.0), pt(x, 0.0), paper, paper, paper, 0u32)
+                c.tri(pt(x, h), pt(spine, h), pt(spine, h + fold), paper, paper, paper, 0u32)
+                brush(mut c, spine, 0.0, spine, h + fold, 1.6 * g, ui.Color.from_rgb(0xa67247u32, 1.0))
+            }
+            for i in 0..4u64 {
+                let d = (i.to_f32() + 1.0) * 2.1 * g
+                let color = if i == 3 { ui.Color.from_rgb(0x713b29u32, 1.0) } else if i == 1 { c_paper() } else { ui.Color.from_rgb(0xd19a5fu32, 1.0) }
+                let thick = if i == 3 { 6.0f32 } else { 2.4f32 }
+                brush(mut c, x + sign * d, h + d, spine, h + d + fold, thick * g, color)
+                brush(mut c, x + sign * d, -fold - d * 0.45, x + sign * d, h + d, thick * g, color)
+                if single { brush(mut c, w + d, -d, w + d, h + d, thick * g, color) }
+            }
+        }
+        v.end_memo(move group)
+    }
+    WritingSurface { scale: g, page: .Some(k) }
+}
+
+/// 3Book dual-process conical page turn (Hong, Card & Chen): rotates the leaf
+/// around the spine while curling its outer corner in a sweeping cone, casting
+/// a moving soft shadow onto the spread beneath. `dir` is +1 forward, -1 back.
+priv fn draw_page_turn(mut v: ui.View<Msg>, w: f32, h: f32, g: f32, dir: i64, t: f32) {
+    if t >= 1.0 || dir == 0 { return }
+    let u = t * t * (3.0 - 2.0 * t)
+    let phi = if dir > 0 { u * 3.14159265 } else { (1.0 - u) * 3.14159265 }
+    let spine = w * 0.5
+    let lw = w * 0.5
+    let lift_peak = std.f32.sin(phi)
+    v.canvas("turn", ui.Size { w, h }) { mut c, _ =>
+        // Moving soft shadow ahead of the turning crest.
+        let cos_p = std.f32.cos(phi)
+        let tip_x = spine + lw * cos_p
+        let sh_dir = if cos_p >= 0.0 { 1.0f32 } else { -1.0f32 }
+        let sh_w = lw * (0.14 + 0.24 * lift_peak)
+        let dark = ui.Color.from_rgb(0x301c3du32, 0.26 * lift_peak)
+        let clear = dark.with_alpha(0.0)
+        c.tri(pt(spine, 0.0), pt(tip_x + sh_dir * sh_w, 0.0), pt(spine, h), dark.with_alpha(0.18 * lift_peak), clear, dark.with_alpha(0.18 * lift_peak), 0u32)
+        c.tri(pt(tip_x + sh_dir * sh_w, 0.0), pt(tip_x + sh_dir * sh_w, h), pt(spine, h), clear, clear, dark.with_alpha(0.18 * lift_peak), 0u32)
+        // Curved turning leaf in 10 vertical strips with conical bottom-corner lift.
+        let base = ui.Color.from_rgb(0xfff3d9u32, 1.0)
+        let shade = ui.Color.from_rgb(0xdac6b7u32, 1.0)
+        let glint = ui.Color.from_rgb(0xfffef2u32, 1.0)
+        let strips: u64 = 10
+        let prev_top = pt(spine, 0.0)
+        let prev_bot = pt(spine, h)
+        let prev_c = shade
+        for i in 1..strips + 1 {
+            let s = i.to_f32() / strips.to_f32()
+            // Conical curl: outer edge trails slightly behind spine rotation and lifts higher at bottom.
+            let curl = phi - 0.32 * lift_peak * s * s
+            let x_top = spine + lw * s * std.f32.cos(curl)
+            let x_bot = spine + lw * s * std.f32.cos(curl - 0.14 * lift_peak * s)
+            let lift_top = 18.0 * g * lift_peak * std.f32.sin(s * 1.5708)
+            let lift_bot = 32.0 * g * lift_peak * std.f32.sin(s * 1.5708)
+            let qt = pt(x_top, -lift_top)
+            let qb = pt(x_bot, h - lift_bot)
+            // Crest catches warm room light; spine trough cools into shadow.
+            let crest = std.f32.sin(s * 3.14159265) * lift_peak
+            let depth = std.num.clamp(0.42 * (1.0 - s) + 0.28 * (1.0 - lift_peak) * (1.0 - s), 0.0, 0.65)
+            let sheen = std.num.clamp(0.45 * crest, 0.0, 0.55)
+            let a = (1.0 - depth) * (1.0 - sheen)
+            let b = depth * (1.0 - sheen)
+            let col = ui.Color {
+                r: base.r * a + shade.r * b + glint.r * sheen
+                g: base.g * a + shade.g * b + glint.g * sheen
+                b: base.b * a + shade.b * b + glint.b * sheen
+                a: 1.0
+            }
+            c.tri(prev_top, qt, prev_bot, prev_c, col, prev_c, 0u32)
+            c.tri(qt, qb, prev_bot, col, col, prev_c, 0u32)
+            prev_top = qt
+            prev_bot = qb
+            prev_c = col
+        }
+        // Leading cut edge of the turning leaf.
+        c.line(prev_top, prev_bot, pen(1.2 * g, ui.Color.from_rgb(0xb8967au32, 0.85)))
+    }
+}

@@ -1,0 +1,243 @@
+/// The page for learning a tune: the hand on the neck shows one note at a time, a strip of music paper lies below it,
+/// and a slip in the corner has the bits of the line. What happens on it is in reading.blood.
+namespace blunder
+
+/// How high the strip is, and where the bottom line of its staff is.
+pub const MUSIC_H: f32 = 204.0
+const MUSIC_LOW: f32 = 152.0
+/// How much bigger the notes are than in the book, and so how far apart the lines are.
+const MUSIC_BIG: f32 = 1.3
+const MUSIC_GAP: f32 = STAFF_GAP * MUSIC_BIG
+const MUSIC_LEFT: f32 = 30.0
+/// The room for the ways on, beside it.
+const WAYS_W: f32 = 212.0
+
+pub fn draw_reading(a: App, mut v: ui.View<Msg>) {
+    let r = a.reading
+    let song = a.songs[a.play.song].song
+    let g = note_scale(v.width(), v.height())
+    let room = (v.width() - 52.0) / grown(v.width(), v.height()) / g
+    at_the_neck(a, mut v, { mut v =>
+        music_strip(a, mut v, song, room - WAYS_W - 14.0, g)
+        v.col("ways-on", ui.Box { w: .Fixed { pt: WAYS_W * g }, h: .Hug, gap: 9.0 * g, align: .Center }) { mut v => reading_ways(a, mut v, song, g) }
+    }, { mut v =>
+        listening_slip(a, mut v, 0)
+        if a.neck.options { draw_options(a, mut v) } else { bits_slip(a, mut v) }
+    }, { mut v =>
+        neck_back_row(mut v)
+        let size = std.num.clamp(44.0 * 316.0 / std.num.max(v.measure_text(song.title, ui.Font.sized(44.0, CHALK_FACE)), 1.0), 20.0, 44.0)
+        v.row("title-at", ui.Box { w: .Hug, h: .Fixed { pt: 67.0 }, align: .Center }) { mut v => edged(mut v, "title", song.title, size, CHALK_FACE, c_chalk()) }
+        chalk_rule(mut v, "rule", std.num.min(330.0, v.measure_text(song.title, ui.Font.sized(size, CHALK_FACE)) + 14.0), c_chalk_yellow())
+        let line = reading_line(r)
+        let fit = std.num.min(1.0, 330.0 / std.num.max(v.measure_text(line, ui.Font.sized(17.0, MARKER_FACE)), 1.0))
+        edged(mut v, "where", line, 17.0 * fit, MARKER_FACE, c_chalk())
+    })
+    // The same as the golden way on, or a stop.
+    v.key(.Space, ui.Mods {}, match r.turn {
+        .Ready => Msg.Read(if r.bit() is .Line(_) { .Again } else { .Hear })
+        .Over => .Read(.Again)
+        _ => .Read(.Stop)
+    })
+}
+
+priv fn neck_back_row(mut v: ui.View<Msg>) {
+    v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => chalk_btn(mut v, "back", "← songs", 19.0, c_chalk(), .SetTab(.Songs)) }
+}
+
+/// Where a note is when one was asked about, and otherwise where in the tune this is.
+priv fn reading_line(r: Reading) -> str {
+    let told = r.pressed is .Some(_) || (r.bit() is .Notes(_) && r.turn == .Hear)
+    if told && r.shown() is .Some(i) { return where_is(r.page[i].note) }
+    let line = r.line_of(r.bit())
+    let (from, to) = r.lines[line]
+    let place = if r.lines.len() > 1 { "line ${line + 1} of ${r.lines.len()}" } else { "a tune of ${to - from} ${if to - from == 1 { "bar" } else { "bars" }}" }
+    match r.bit() {
+        .Notes(_) => "$place, one bar at a time"
+        .Bar(b) => "$place, bar ${b - from + 1} of ${to - from}"
+        .Line(_) => "$place, all of it"
+    }
+}
+
+/// The bits of this line, to go to any of them.
+priv fn bits_slip(a: App, mut v: ui.View<Msg>) {
+    let r = a.reading
+    let line = r.line_of(r.bit())
+    note(mut v, "bits", 262.0, 0.7) { mut n =>
+        if r.lines.len() > 1 {
+            n.line("Line ${line + 1} of ${r.lines.len()}", 16.0, .Pencil, c_ink_dim())
+            n.gap()
+            if line > 0 { n.beside(); n.press("‹", 19.0, .Read(.Pick(r.first_of(line - 1)))) }
+            if line + 1 < r.lines.len() { n.beside(); n.press("›", 19.0, .Read(.Pick(r.first_of(line + 1)))) }
+        } else { n.line("Bit by bit", 16.0, .Pencil, c_ink_dim()) }
+        let bars = false
+        for i in 0..r.bits.len() {
+            let b = r.bits[i]
+            if r.line_of(b) != line { continue }
+            if b is .Bar(bar) {
+                n.beside_if(bars)
+                bars = true
+                n.choice("Bar ${bar + 1}", 52.0, 17.0, i == r.at, .Read(.Pick(i)))
+                continue
+            }
+            let done = b is .Line(k) && a.line_read(k)
+            n.line(if done { "✓ ${r.bit_name(b)}" } else { r.bit_name(b) }, 19.0, .Marker, if i == r.at { c_ink() } else if done { c_ink_green() } else { c_ink_dim() })
+            n.pick(i == r.at, .Read(.Pick(i)))
+        }
+        n.choice("notes only", 108.0, 16.0, !r.letters, .Read(.Letters(false)))
+        n.beside()
+        n.choice("with letters", 108.0, 16.0, r.letters, .Read(.Letters(true)))
+        if !a.songs[a.play.song].song.hits.is_empty() { n.press("the chords", 15.0, .Read(.Chords)); n.gap(); n.beside() }
+        n.press("whole sheet ↗", 15.0, .Read(.Book))
+        if !a.note.is_empty() { n.line(a.note, 15.0, .Pencil, c_ink_dim()) }
+    }
+}
+
+/// The first bit of a line.
+pub fn Reading.first_of(r: Reading, line: u64) -> u64 {
+    for i in 0..r.bits.len() { if r.line_of(r.bits[i]) == line { return i } }
+    0
+}
+
+/// What the way to the next bit says.
+pub fn Reading.next_words(r: Reading) -> str {
+    if r.at + 1 >= r.bits.len() { return "The whole tune →" }
+    let b = r.bits[r.at + 1]
+    if r.line_of(b) != r.line_of(r.bit()) { return "The next line →" }
+    "${r.bit_name(b)} →"
+}
+
+/// What there is to do now. The golden one is the way on.
+priv fn reading_ways(a: App, mut v: ui.View<Msg>, song: Song, g: f32) {
+    let r = a.reading
+    let whole = r.bit() is .Line(_)
+    match r.turn {
+        .Ready => {
+            if whole {
+                slip(mut v, "hear", "▶ Hear it", false, -0.6, g, .Read(.Hear))
+                slip(mut v, "go", "Play it →", true, 0.8, g, .Read(.Again))
+            } else {
+                slip(mut v, "skip", "Skip", false, -0.6, g, .Read(.Next))
+                slip(mut v, "go", "Hear it →", true, 0.8, g, .Read(.Hear))
+            }
+        }
+        .Over => {
+            let short = whole && r.session.percent() < LINE_WELL
+            slip(mut v, "again", "Again", false, -0.6, g, .Read(.Again))
+            let fix: Option<(u64, u64)> = .None
+            if short && r.hard_bar() is .Some(b) && r.bit_for(song, b) is .Some(i) { fix = .Some((b, i)) }
+            if fix is .Some((b, i)) {
+                slip(mut v, "on", "Leave it", false, 0.5, g, .Read(.Next))
+                slip(mut v, "go", "Bar ${b + 1} again →", true, 0.8, g, .Read(.Pick(i)))
+            } else { slip(mut v, "go", r.next_words(), true, 0.8, g, .Read(.Next)) }
+        }
+        _ => {
+            if r.turn != .Hear { slip(mut v, "hear", "▶ Hear it", false, -0.6, g, .Read(.Hear)) }
+            slip(mut v, "skip", if whole { "Stop" } else { "Skip" }, false, 0.6, g, .Read(if whole { .Stop } else { .Next }))
+        }
+    }
+}
+
+/// Where things are across the strip: each note of the page, and where each bar ends.
+priv struct Across { notes: Vec<f32>, ends: Vec<f32>, start: f32 }
+
+/// A long note gets more room than a quick one, though not as much more as it lasts, as printers do it.
+priv fn across(r: Reading, song: Song, w: f32) -> Across {
+    let start = MUSIC_LEFT + 56.0
+    let room = w - 24.0 - start
+    let out = Across { notes: [], ends: [], start }
+    if r.bit() is .Notes(_) {
+        let each = std.num.min(128.0, room / std.num.max(r.page.len(), 1).to_f32())
+        for i in 0..r.page.len() { out.notes.push(start + (i.to_f32() + 0.5) * each) }
+        return out
+    }
+    let (from, to) = r.lines[r.line_of(r.bit())]
+    let bar_w = room / (to - from).to_f32()
+    for b in from..to {
+        let x = start + (b - from).to_f32() * bar_w
+        let all: f32 = 0.0
+        for t in r.page { if t.bar == b { all += std.f32.sqrt(t.beats) } }
+        let at = x + 22.0
+        for t in r.page { if t.bar == b { out.notes.push(at); at += std.f32.sqrt(t.beats) / std.num.max(all, 0.1) * (bar_w - 24.0) } }
+        out.ends.push(x + bar_w)
+    }
+    out
+}
+
+/// Where beat `at` of the song is: on its note, or on the way to the next.
+priv fn Across.beat(x: Across, r: Reading, at: f32) -> f32 {
+    let out = x.start
+    for i in 0..r.page.len() {
+        let t = r.page[i]
+        if t.beat > at { break }
+        let to = if i + 1 < x.notes.len() { x.notes[i + 1] } else if x.ends.is_empty() { x.notes[i] } else { x.ends[x.ends.len() - 1] }
+        out = x.notes[i] + (to - x.notes[i]) * std.num.min(1.0, (at - t.beat) / std.num.max(t.beats, 0.1))
+    }
+    out
+}
+
+/// The music, with what to do above it.
+priv fn music_strip(a: App, mut v: ui.View<Msg>, song: Song, w: f32, g: f32) {
+    let r = a.reading
+    let s = r.session
+    let low = MUSIC_LOW
+    let x = across(r, song, w)
+    let (from, to) = r.lines[r.line_of(r.bit())]
+    let due = r.shown()
+    sheet(mut v, "music", 0, Sheet { w, h: MUSIC_H, g, seed: 7, stock: .Torn, lean: -0.35, bend: 0.2 }, .None) { mut v, p =>
+        let (head, more) = r.words(song)
+        let (head_ink, more_ink) = if !a.mic.active() { (c_ink_red(), c_ink_dim()) } else if r.wrong is .Some(_) { (c_ink_red(), c_ink()) } else { (c_ink(), c_ink_dim()) }
+        if !a.mic.active() { let (line, _) = mic_line(a.mic); head = line; more = "You can still hear the notes and look at them." }
+        let hw = p.write(mut v, "head", head, MUSIC_LEFT, 19.0, w - 60.0, 26.0, .Marker, head_ink)
+        // Beside it when there is room, and below it when there isn't.
+        let mw = line_width(mut v, more, 17.5, .Marker)
+        if MUSIC_LEFT + hw + 22.0 + mw < w - 28.0 { let _ = p.write(mut v, "more", more, MUSIC_LEFT + hw + 22.0, 24.5, w, 17.5, .Marker, more_ink) }
+        else { let _ = p.write(mut v, "more", more, MUSIC_LEFT, 49.0, w - 60.0, 17.5, .Marker, more_ink) }
+
+        if r.bit() is .Bar(b) {
+            let left = if b > from { x.ends[b - from - 1] } else { x.start }
+            p.wash(mut v, "bit", left + 3.0, low - 66.0, x.ends[b - from] - left - 6.0, 88.0, c_paper_gold().with_alpha(0.30))
+        }
+        if due is .Some(i) { p.wash(mut v, "due", x.notes[i] - 17.0, low - 68.0, 34.0, 94.0, c_paper_gold().with_alpha(0.85)) }
+        p.draw(mut v, "staff") { mut m =>
+            m.clef(MUSIC_LEFT / MUSIC_BIG - 5.0, low / MUSIC_BIG - STAFF_GAP, c_ink())
+            m.grow(MUSIC_BIG)
+            for i in 0..5u64 { let y = low - i.to_f32() * MUSIC_GAP; m.line(MUSIC_LEFT, y, w - 24.0, y, 1.1, c_ink_dim()) }
+            for end in x.ends { m.line(end, low - 4.0 * MUSIC_GAP, end, low, 1.6, c_ink_dim()) }
+        }
+        p.write_mid(mut v, "8", "8", MUSIC_LEFT + 22.0, low + 24.0, 20.0, 13.0, .Marker, c_ink_dim())
+        p.draw(mut v, "tones") { mut m =>
+            for i in 0..r.page.len() {
+                let t = r.page[i]
+                let at = x.notes[i] / MUSIC_BIG
+                let ink = match r.mark(i) { .Good => c_ink_green(), .Missed => c_ink_red(), .Open => if r.asked.contains(i) { c_ink() } else { c_ink_dim().with_alpha(0.45) } }
+                if t.note < 0 { m.rest(at, low / MUSIC_BIG - 2.0 * STAFF_GAP, t.beats, ink) } else { m.note(at, low / MUSIC_BIG, t, ink) }
+            }
+            m.grow(MUSIC_BIG)
+        }
+        for i in 0..r.page.len() {
+            let t = r.page[i]
+            if t.note < 0 || !r.lettered(i) { continue }
+            p.write_mid(mut v, "l$i", note_name(t.note), x.notes[i], 71.0, 40.0, 18.0, .Marker, if r.helped.contains(i) { c_ink_red() } else { pine() })
+        }
+        // It never rests, so it isn't kept like the drawings are.
+        if r.moving() && s.beat >= 0.0 && !(r.bit() is .Notes(_)) {
+            let at = r.zero(song.meter) + s.beat
+            let nx = x.beat(r, at)
+            v.canvas("now", p.size) { mut c, _ => c.line(p.at(nx, low - 62.0), p.at(nx, low + 16.0), pen(2.2 * p.surface.scale, terra().with_alpha(0.75))) }
+        }
+        if !r.moving() {
+            for i in 0..r.page.len() {
+                let t = r.page[i]
+                if t.note < 0 { continue }
+                // Halfway to its neighbours, so no two notes share a place to press.
+                let wide: f32 = 60.0
+                for k in 0..x.notes.len() { if k != i { wide = std.num.min(wide, (x.notes[k] - x.notes[i]).abs()) } }
+                v.stack_at("press", i, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v =>
+                    let at = p.at(x.notes[i] - 8.0, low - 20.0)
+                    told(mut v, where_is(t.note), at.x, at.y, 16.0 * g, 16.0 * g)
+                    p.band(mut v, "b", x.notes[i] - wide * 0.5, 66.0, wide, MUSIC_H - 78.0, false, .Read(.Note(i)))
+                }
+            }
+        }
+    }
+}

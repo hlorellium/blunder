@@ -1,0 +1,360 @@
+namespace blunder
+
+priv fn observe(e: Ear, c: Chord, recognized: bool) -> Attempt {
+    let h = e.heard_shape(c)
+    h.recognized = recognized
+    h.compare(c).coach()
+}
+
+priv fn teach_clip(mut l: Lesson, mut e: Ear, clip: Vec<f32>) {
+    let at: u64 = 0
+    let j = Judge { hearing: Hearing { strum: e.strums } }
+    while at < clip.len() {
+        let end = std.num.min(clip.len(), at + 800)
+        let n = e.feed(clip.view_of()[at..end])
+        let want: Option<u64> = if l.string == 6 { .Some(l.chord) } else { .None }
+        let judged = j.follow(e, n, want)
+        l.tick(e, n)
+        if judged is .Some(got) { l.take(got, e.last_clip()) }
+        at = end
+    }
+}
+
+test "teaching clean chords never interrupts the player" {
+    for ix in 0..BASICS {
+        for easy in [true, false] {
+            let e = Ear.new()
+            e.easy = easy
+            let l = Lesson.new(ix, easy, e)
+            l.string = 6
+            for i in 0..4u64 {
+                teach_clip(mut l, mut e, strum(shape(ix, easy), 0.6, i))
+                assert l.teaching.last().focus is .None
+                assert l.teaching.repair is .None
+                assert l.strums == i + 1
+            }
+            assert l.done
+        }
+    }
+}
+
+test "teaching full C isolates G then returns to the same set" {
+    let e = Ear.new()
+    e.easy = false
+    e.keep_clip = true
+    let l = Lesson.new(C_MAJOR, false, e)
+    l.string = 6
+    let c = shape(C_MAJOR, false)
+    teach_clip(mut l, mut e, strum(c, 0.6, 42))
+    assert l.strums == 1
+    let missing = shape(C_MAJOR, false)
+    missing.frets[3] = -1
+    teach_clip(mut l, mut e, strum(missing, 0.6, 43))
+    assert l.teaching.last().focus == .Some(3)
+    assert l.teaching.last().issue() == .Faint
+    assert l.string == 6
+    let kept = l.strums
+    teach_clip(mut l, mut e, strum(missing, 0.6, 44))
+    assert l.string == 3 && l.teaching.repair == .Some(3)
+    // A string that is hard to hear is worth a look, but takes no star away.
+    assert l.strums == kept + 1
+    kept = l.strums
+    assert !l.teaching.clip.is_empty()
+    assert adjustment(c, 3, 1).contains("middle")
+    assert demo_finger(c, 3) == 2u8
+    teach_clip(mut l, mut e, render([(55.0, 0.0)], 0.6, 45))
+    assert l.teaching.verified == .Some(3)
+    assert l.string == 6 && l.strums == kept
+    teach_clip(mut l, mut e, strum(c, 0.6, 46))
+    assert l.teaching.restored == .Some(3) && l.strums == kept + 1
+}
+
+test "teaching uncertain notes never invent a fingering" {
+    let c = shape(C_MAJOR, false)
+    let e = Ear.new()
+    assert observe(e, c, false).focus is .None
+    e.notes.count = 1
+    for s in 0..6u64 {
+        if c.note(s) is .Some(m) { e.notes.level[(m - LOWEST).to_u64()] = 1.0 }
+    }
+    assert observe(e, c, true).focus is .None
+    e.notes.level[0] = 0.6
+    assert observe(e, c, true).focus is .None
+    e.spec[14] = 0.5
+    // A strong pitch without attack evidence could still be ringing from before.
+    assert observe(e, c, true).focus is .None
+    e.notes.level[0] = 0.0
+    e.notes.level[15] = 0.0
+    e.notes.level[12] = 0.0
+    assert observe(e, c, false).focus is .None
+    e.notes.level[12] = 1.0
+    e.notes.level[20] = 0.0
+    e.notes.level[15] = 1.0
+    e.notes.level[19] = 1.0
+    let slip = observe(e, c, false)
+    assert slip.focus == .Some(4) && slip.issue() == .Open
+    let t = Teacher {}
+    t.remember(slip)
+    assert t.repair is .None
+    t.remember(slip)
+    assert t.repair == .Some(4)
+}
+
+test "teaching a string check can be skipped without granting a strum or immediately repeating" {
+    let l = Lesson.new(C_MAJOR, false, Ear.new())
+    let a = Attempt { focus: .Some(3), recognized: true }
+    a.strings[3] = .Faint
+    for _ in 0..2u64 { l.teaching.remember(a) }
+    l.string = 3
+    l.strums = 2
+    l.resume(11, false)
+    assert l.strums == 2 && l.seen_strums == 11 && l.string == 6
+    assert l.teaching.verified is .None
+    for _ in 0..3u64 { l.teaching.remember(a); assert l.teaching.repair is .None }
+}
+
+test "teaching comparison stops with the lesson and leaves the microphone guarded" {
+    let b = Band.new()
+    b.compare(render([(55.0, 0.0)], 0.3, 5), shape(C_MAJOR, false), .Some(3))
+    assert b.comparing && b.busy > 96000
+    let sound = b.mix(12000)
+    let peak: f32 = 0.0
+    for x in sound { peak = std.num.max(peak, x.abs()) }
+    assert peak > 0.01 && peak <= 0.51
+    b.silence()
+    assert !b.comparing && b.busy == 0 && b.fx.is_empty()
+}
+
+test "teaching rhythm quarters alone cannot pass Pop Groove or count twice" {
+    let e = Ear.new()
+    let r = RhythmDrill.new(1, e)
+    r.running = true
+    let dt = 60.0 / PATTERNS[1].bpm
+    let _ = r.tick(e, 4.0 * dt)
+    for _ in 0..20u64 {
+        e.strums += 1
+        assert r.tick(e, 0.0)
+        e.strums += 1
+        assert !r.tick(e, 0.01)
+        let _ = r.tick(e, dt - 0.01)
+    }
+    assert r.good == 20 && !r.done && r.complete == 0 && r.missed == .Some(5)
+    for _ in 0..2u64 {
+        for s in 0..8u64 {
+            if PATTERNS[1].strum.byte(s) != '-' { e.strums += 1; assert r.tick(e, 0.0) }
+            let _ = r.tick(e, dt * 0.5)
+        }
+    }
+    assert r.done && r.complete == 2
+}
+
+test "teaching direction advice needs several examples and ignores long breaks" {
+    let a = Direction {}
+    let b = Direction {}
+    for _ in 0..2u64 { a.add(false, 2.0); b.add(true, 1.0) }
+    assert !a.harder(b)
+    a.add(true, 22.0)
+    b.add(true, 1.0)
+    assert a.timed == 2 && a.harder(b) && !b.harder(a)
+    let s = Session { late: 3, on_time: 2 }
+    assert s.timing_tip().contains("late")
+    s.restart(Ear.new())
+    assert s.timing_tip() == ""
+}
+
+test "teaching timestamps include samples delivered in the same frame" {
+    let e = Ear.new()
+    e.device_delay = 0.06
+    let _ = e.feed(render([(55.0, 0.0)], 0.11, 3))
+    assert e.strums == 1
+    assert e.attack_delay(0.0) > 0.13 && e.attack_delay(0.0) < 0.18
+}
+
+test "teaching calibration only relaxes the threshold and does not drift on a ringing note" {
+    let p = StringProfile {}
+    p.sample(3, 1, 10, 0.02, 2.0)
+    p.sample(3, 1, 26, 0.009, -10.0)
+    assert p.level[3] == 0.02 && p.sustain[3] > 0.3 && p.cents[3] == 2.0
+    p.sample(1, 2, 10, 0.1, 0.0)
+    assert p.faint(3) < p.faint(1)
+}
+
+test "teaching an isolated note that dies early cannot verify the repair" {
+    let e = Ear.new()
+    let l = Lesson.new(C_MAJOR, false, e)
+    l.string = 3
+    l.teaching.repair = .Some(3)
+    e.strums = 1
+    e.level = 0.1
+    e.pitch = .Some(55.0)
+    e.clarity = 0.99
+    for i in 3..7u64 { e.since_strum = i; l.tick(e, 1) }
+    e.level = 0.0
+    e.pitch = .None
+    for i in 7..17u64 { e.since_strum = i; l.tick(e, 1) }
+    assert l.last == .Short && l.tries == 1 && l.string == 3
+    assert l.teaching.verified is .None
+}
+
+test "teaching a new mic ends a repair without sending the player back to step one" {
+    provide { std.sys.Host } {
+        let a = App.new("", [], Progress { done: [], best: [] }, .Listening)
+        a.open(.Learn(C_MAJOR))
+        a.lesson.string = 3
+        a.lesson.strums = 2
+        a.lesson.teaching.repair = .Some(3)
+        a.lesson.teaching.clip = [0.2]
+        a.ear.profile.voices[3].samples = 1
+        a.reset_input()
+        assert a.ear.profile.voices[3].samples == 0
+        assert a.lesson.string == 6 && a.lesson.strums == 2
+        assert a.lesson.teaching.clip.is_empty() && a.lesson.teaching.repair is .None
+    }
+}
+
+test "teaching the live hand lifts only the requested neighbour and keeps the others planted" {
+    let a = App.new("", [], Progress { done: [], best: [], full: true }, .Listening)
+    a.open(.Learn(C_MAJOR))
+    a.lesson.string = 3
+    a.lesson.show = 1.0
+    a.lesson.teaching.repair = .Some(3)
+    let f = neck_frame(a, [0.0, 0.0, 1180.0, 780.0], true)
+    assert f.pose == 1.0 && f.tint[3] == TINT_TARGET
+    assert f.fingers[2] == 2u8 && f.fingers[8] == 0u8
+    for i in [1u64, 3, 4, 5] { assert f.fingers[i] == f.fingers[i + 6] }
+}
+
+test "teaching an extra stroke on every rest cannot pass steady quarters" {
+    let e = Ear.new()
+    let r = RhythmDrill.new(0, e)
+    r.running = true
+    let _ = r.tick(e, 3.2)
+    for _ in 0..40u64 {
+        e.strums += 1
+        let _ = r.tick(e, 0.0)
+        let _ = r.tick(e, 0.4)
+    }
+    assert r.good >= RHYTHM_GOAL && !r.done && r.complete == 0
+    assert r.advice().contains("dots")
+}
+
+test "teaching the final guitar prompts score the string independently of chord recognition" {
+    provide { Network } {
+        let k = Check.new(Ear.new())
+        for i in k.prompts.len() - 3..k.prompts.len() {
+            let p = k.prompts[i]
+            let audio = strum(p.shape(), 0.7, 42)
+            let .Some(a) = first_advice(.Strings, false, p.chord, audio.view_of()) else { assert false; return }
+            assert a.focus == p.changed && a.matches_label(p.what)
+        }
+    }
+}
+
+test "teaching projects a heard fret without moving the target, and hides it in focus" {
+    let a = App.new("", [], Progress { done: [], best: [], full: true }, .Listening)
+    a.open(.Learn(C_MAJOR))
+    a.lesson.string = 6
+    let missed = Attempt { focus: .Some(4) }
+    missed.strings[4] = .Off(2)
+    a.lesson.teaching.remember(missed)
+    let f = neck_frame(a, [0.0, 0.0, 1180.0, 780.0], true)
+    assert f.heard[4] == 2 && f.frets[4] == 1
+    a.neck.focus = true
+    let plain = neck_frame(a, [0.0, 0.0, 1180.0, 780.0], true)
+    assert plain.heard[4] == -1
+}
+
+test "teaching marks the whole bass overshoot and highlights where to start" {
+    let a = App.new("", [], Progress { done: [], best: [], full: true }, .Listening)
+    let ix = chord_index("D") ?? 2
+    a.open(.Learn(ix))
+    a.lesson.string = 6
+    let d = shape(ix, false)
+    let all = shape(ix, false)
+    all.frets[0] = 0
+    all.frets[1] = 0
+    teach_clip(mut a.lesson, mut a.ear, strum(all, 0.6, 43))
+    let heard = a.lesson.teaching.last()
+    assert heard.issue() == .Extra && heard.strings[0] == .Extra && heard.strings[1] == .Extra
+    // The low E isn't in D at all, so this is more than a slip.
+    assert a.lesson.heard.verdict == .Wrong && a.lesson.strums == 0
+    assert heard.hint(d).contains("low E and A") && heard.hint(d).contains("Start on the D")
+    let f = neck_frame(a, [0.0, 0.0, 1180.0, 780.0], true)
+    assert f.tint[0] == TINT_RETRY && f.tint[1] == TINT_RETRY && f.tint[2] == TINT_TARGET
+    a.lesson.teaching.remember(heard)
+    assert a.lesson.teaching.repair is .None
+    teach_clip(mut a.lesson, mut a.ear, strum(d, 0.6, 44))
+    assert a.lesson.teaching.last().focus is .None && a.lesson.strums == 1
+}
+
+test "teaching fresh bass must rise over a previous chord" {
+    let e = Ear.new()
+    let c = shape(C_MAJOR, false)
+    let all = shape(C_MAJOR, false)
+    all.frets[0] = 0
+    let _ = e.feed(strum(all, 0.33, 39))
+    assert e.stroke.frames == 3
+    assert observe(e, c, false).issue() == .Extra
+    e.stroke.before[14] = e.stroke.peak[1] + e.stroke.peak[2]
+    assert observe(e, c, false).focus is .None
+    e.forget()
+    assert e.stroke.frames == 0
+}
+
+test "teaching learns a clear pluck once and keeps the open and fretted spectra separate" {
+    let e = Ear.new()
+    let _ = e.feed(render([(55.0, 0.0)], 0.32, 19))
+    e.learn_tone(3, 55)
+    e.learn_tone(3, 55)
+    assert e.profile.voices[3].samples == 1
+    assert e.profile.voices[3].partial[0] == 1.0 && e.profile.voices[3].partial[1] > 0.0
+    e.forget()
+    let _ = e.feed(render([(57.0, 0.0)], 0.32, 20))
+    e.learn_tone(3, 55)
+    assert e.profile.voices[3].samples == 1
+    e.learn_tone(3, 57)
+    assert e.profile.voices[9].note == 57 && e.profile.voices[3].note == 55
+    assert e.voices(shape(C_MAJOR, false))[3].calibrated
+}
+
+test "teaching separates an upper octave from the partials of a lower string" {
+    let e = Ear.new()
+    let c = shape(C_MAJOR, false)
+    let missing = shape(C_MAJOR, false)
+    missing.frets[4] = -1
+    let _ = e.feed(render([(48.0, 0.0)], 0.28, 19))
+    e.learn_tone(1, 48)
+    e.forget()
+    let _ = e.feed(strum(missing, 0.34, 79))
+    let a = observe(e, c, true)
+    assert a.strings[4] == .Faint && a.focus == .Some(4)
+    e.stroke.frames = 2
+    assert observe(e, c, true).strings[4] != .Faint
+    e.forget()
+    let _ = e.feed(strum(c, 0.34, 79))
+    assert observe(e, c, true).focus is .None
+}
+
+test "teaching a slow sweep keeps the initial attack reference" {
+    let e = Ear.new()
+    let c = shape(C_MAJOR, true)
+    let sound = render([(40.0, 0.0), (50.0, 0.054), (55.0, 0.081), (60.0, 0.108), (64.0, 0.135)], 0.49, 61)
+    let _ = e.feed(sound)
+    let a = observe(e, c, false)
+    assert a.issue() == .Extra && a.strings[1] == .Unknown
+    assert a.strings[0] == .Extra && a.strings[2] == .Extra
+    assert a.hint(c).contains("low E and D")
+}
+
+test "teaching a disappearing string has different advice from a skipped one" {
+    let e = Ear.new()
+    let c = shape(C_MAJOR, false)
+    let g = render([(55.0, 0.04)], 0.33, 55)
+    let missing = shape(C_MAJOR, false)
+    missing.frets[3] = -1
+    let stroke = strum(missing, 0.33, 59)
+    for i in 0..6000u64 { stroke[i] += g[i] * std.num.min(1.0, (6000 - i).to_f32() / 480.0) }
+    let _ = e.feed(stroke)
+    let heard = observe(e, c, true)
+    assert heard.focus == .Some(3) && heard.hint(c).contains("faded")
+}

@@ -1,0 +1,229 @@
+/// How the club plays what is written: a score and who plays go in, notes at times in seconds come out.
+///
+/// Exact notes sound like a machine. What people do instead has been measured (the performance rules of KTH, Friberg,
+/// Bresin and Sundberg). Used here: a phrase starts gently, moves on and settles down again; the end of a piece slows
+/// like a runner who stops; long notes are held and short ones are light; and the club is never quite together. All of it
+/// is small. If you can point at it, it's too much.
+namespace blunder
+
+@derive(Copy, Eq)
+pub enum Who { Guitar, Bass, Melodica, Keys, Brushes }
+
+/// The place of each in a `[f32; 5]`.
+pub fn Who.ix(w: Who) -> u64 { match w { .Guitar => 0, .Bass => 1, .Melodica => 2, .Keys => 3, .Brushes => 4 } }
+
+@derive(Copy, Eq)
+pub enum Does { Melody, Picking, Roots, Chords, Time }
+
+@derive(Copy)
+pub struct Seat {
+    who: Who
+    does: Does
+    loud: f32 = 1.0
+    /// Plays along all the time, and is heard only where the room asks for more of them (see `Near`).
+    guest: bool = false
+}
+
+/// One go at a part of a tune.
+pub struct Go {
+    tune: u64
+    from: u64
+    to: u64
+    seats: Vec<Seat>
+    /// How fast it goes, as a part of the tune's own speed.
+    pace: f32 = 1.0
+    /// The beat, counted from the start of the go, where somebody loses it and everyone stops.
+    lost: Option<f32> = .None
+    /// Whether this is the end of the piece.
+    ends: bool = false
+    /// Seconds of nothing after it.
+    rest: f32 = 3.0
+}
+
+/// A note of the performance. `midi` is what the brushes do for the brushes: 0 a tap, 1 a sweep.
+@derive(Copy)
+pub struct Played { at: f32, who: Who, midi: f32, secs: f32, loud: f32, string: u64 = 6 }
+
+/// Bars in a phrase, how much faster its middle is, and how much softer its ends are in dB.
+const PHRASE: u64 = 4
+const LEANS: f32 = 0.055
+const SWELLS: f32 = 3.2
+/// Where in a phrase it turns from moving on to settling down.
+const TURNS: f32 = 0.42
+/// The tune comes a little before what is under it, and nobody is steadier than this. In seconds.
+const LEADS: f32 = 0.016
+const LOOSE: f32 = 0.0065
+
+priv fn arch(x: f32) -> f32 {
+    let d = if x > TURNS { (x - TURNS) / (1.0 - TURNS) } else { (TURNS - x) / TURNS }
+    d * d
+}
+
+pub fn from_db(db: f32) -> f32 { std.f32.exp2(db / 6.0206) }
+
+/// The time of every eighth note of a go, in seconds from its start, with one more at the end.
+pub fn beat_times(song: Song, go: Go, mut dice: Dice) -> Vec<f32> {
+    let slots = song.meter.slots
+    let n = (go.to - go.from) * slots
+    let out: Vec<f32> = [0.0]
+    let plain = 60.0 / (song.bpm * go.pace) * 0.5
+    let (now, drift): (f32, f32) = (0.0, 0.0)
+    // The last two bars of a piece, and the last beats before somebody stops.
+    let slows = 2 * slots
+    for i in 0..n {
+        let phrase = PHRASE * slots
+        let x = (i % phrase).to_f32() / phrase.to_f32()
+        let speed = 1.0 + LEANS * (0.35 - arch(x))
+        if go.ends && i + slows >= n {
+            let y = (i + slows - n).to_f32() / slows.to_f32()
+            // Down to 0.55 of the speed, on the curve of a runner coming to a stop.
+            speed *= std.f32.cbrt(1.0 + (0.166 - 1.0) * y)
+        }
+        if go.lost is .Some(b) {
+            let left = b * 2.0 - i.to_f32()
+            if left < 3.0 { speed *= 0.86 }
+        }
+        if i % 2 == 0 { drift = drift * 0.8 + dice.slip() * 0.006 }
+        now += plain / speed * (1.0 + drift)
+        out.push(now)
+    }
+    if song.swing > 0.0 {
+        for i in 0..n { if i % 2 == 1 { out[i] += (out[i + 1] - out[i]) * song.swing * 2.0 } }
+    }
+    out
+}
+
+/// The time of `beat`, which can lie between two eighth notes.
+priv fn time_at(times: Vec<f32>, beat: f32) -> f32 {
+    let x = std.num.max(beat, 0.0) * 2.0
+    let i = std.num.min(x.to_u64(), times.len() - 2)
+    times[i] + (times[i + 1] - times[i]) * (x - i.to_f32())
+}
+
+/// How loud the phrase is there.
+priv fn swell(song: Song, beat: f32) -> f32 {
+    let whole = PHRASE.to_f32() * song.meter.beats
+    from_db(SWELLS * (0.4 - arch(std.f32.fract(beat / whole))))
+}
+
+/// The strings of a chord that sound, the lowest first.
+priv fn held(c: Chord) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
+    for s in 0..6u64 { if c.note(s) is .Some(n) { out.push((s, n.to_f32())) } }
+    out
+}
+
+/// The chance in one go. The same seed plays it the same way again.
+priv fn mood(seed: u64) -> Dice {
+    let dice = Dice { s: seed % 4294967296 }
+    for _ in 0..3u64 { let _ = dice.roll() }
+    dice
+}
+
+/// Seconds a go takes, up to where it ends or somebody loses it.
+pub fn go_secs(tune: Tune, go: Go, seed: u64) -> f32 {
+    let dice = mood(seed)
+    let times = beat_times(tune.song, go, mut dice)
+    if go.lost is .Some(b) { time_at(times, b) } else { times[times.len() - 1] }
+}
+
+pub fn perform(tune: Tune, go: Go, seed: u64) -> Vec<Played> {
+    let dice = mood(seed)
+    let song = tune.song
+    let times = beat_times(song, go, mut dice)
+    let zero = song.meter.start(go.from)
+    let stops = go.lost ?? ((go.to - go.from).to_f32() * song.meter.beats)
+    let out: Vec<Played> = []
+    for seat in go.seats {
+        match seat.does {
+            .Melody => for t in song.tones {
+                let beat = t.beat - zero
+                if t.note < 0 || beat < 0.0 || beat >= stops { continue }
+                let at = time_at(times, beat)
+                let long = time_at(times, beat + t.beats) - at
+                // Long notes sing, short ones pass.
+                let weight = from_db(std.num.clamp((t.beats - 1.0) * 1.3, -1.6, 1.6))
+                out.push(Played { at: at + dice.slip() * LOOSE * 0.5, who: seat.who, midi: t.note.to_f32(), secs: long * 0.96 - 0.02, loud: seat.loud * swell(song, beat) * weight * (1.0 + dice.slip() * 0.05) })
+            }
+            .Picking => for bar in go.from..go.to {
+                let hand = tune.pick(song.bars[bar].section)
+                for slot in 0..song.meter.slots {
+                    let beat = song.meter.start(bar) - zero + slot.to_f32() * 0.5
+                    if beat >= stops { break }
+                    let .Some(h) = song.hit_at(beat + zero) else { continue }
+                    let notes = held(shape(h.chord, false))
+                    let top = notes.len()
+                    if top < 3 { continue }
+                    let at = time_at(times, beat) + LEADS + dice.slip() * LOOSE
+                    if h.hold {
+                        // The last chord is spread from the thumb up, and rings.
+                        if slot == 0 { for k in 0..top { out.push(Played { at: at + k.to_f32() * 0.085, who: seat.who, midi: notes[k].1, secs: 6.0, loud: seat.loud * (0.72 - k.to_f32() * 0.03), string: notes[k].0 }) } }
+                        continue
+                    }
+                    let c = hand.byte(slot)
+                    let which: Vec<u64> = match c {
+                        'p' => [0], 'q' => [1], 'i' => [top - 3], 'm' => [top - 2], 'a' => [top - 1], 'M' => [top - 3, top - 2]
+                        _ => []
+                    }
+                    // The thumb carries, the fingers fill in, and the start of a bar weighs more than the middle.
+                    let weight: f32 = if c == 'p' { if slot == 0 { 1.0 } else { 0.86 } } else if slot % 2 == 0 { 0.66 } else { 0.58 }
+                    let k: u64 = 0
+                    for w in which {
+                        out.push(Played { at: at + k.to_f32() * 0.011, who: seat.who, midi: notes[w].1, secs: 3.0, loud: seat.loud * weight * swell(song, beat) * (1.0 + dice.slip() * 0.09), string: notes[w].0 })
+                        k += 1
+                    }
+                }
+            }
+            .Roots => for bar in go.from..go.to {
+                let beat = song.meter.start(bar) - zero
+                if beat >= stops { break }
+                let .Some(h) = song.hit_at(beat + zero) else { continue }
+                let root = held(shape(h.chord, false))[0].1
+                while root > 40.0 { root -= 12.0 }
+                while root < 28.0 { root += 12.0 }
+                let at = time_at(times, beat) + LEADS + 0.004 + dice.slip() * LOOSE
+                let whole = song.meter.beats
+                let next = song.hit_at(beat + zero + whole)
+                // Long notes, and now and then a step towards the next one.
+                let steps = whole == 4.0 && !h.hold && next is .Some(_) && dice.roll() < 0.45 && beat + 3.0 < stops
+                let long = time_at(times, std.num.min(beat + (if steps { 2.9 } else { whole - 0.15 }), times.len().to_f32() * 0.5 - 0.5)) - at
+                out.push(Played { at, who: seat.who, midi: root, secs: if h.hold { 5.0 } else { long }, loud: seat.loud * swell(song, beat) })
+                if steps {
+                    let turn = time_at(times, beat + 3.0) + LEADS + dice.slip() * LOOSE
+                    out.push(Played { at: turn, who: seat.who, midi: if root + 7.0 > 42.0 { root - 5.0 } else { root + 7.0 }, secs: time_at(times, beat + 3.9) - turn, loud: seat.loud * 0.66 })
+                }
+            }
+            .Chords => for h in song.hits {
+                let beat = h.beat - zero
+                if beat < 0.0 || beat >= stops { continue }
+                let notes = held(shape(h.chord, false))
+                let at = time_at(times, beat) + LEADS + dice.slip() * LOOSE
+                let long = time_at(times, std.num.min(beat + h.beats, times.len().to_f32() * 0.5 - 0.5)) - at
+                // The hand plays the upper notes close together. The lowest belongs to somebody else.
+                let n: u64 = 0
+                for k in 1..notes.len() {
+                    if n >= 4 { break }
+                    let midi = notes[k].1
+                    if midi < 52.0 { midi += 12.0 }
+                    out.push(Played { at: at + n.to_f32() * (0.007 + 0.006 * dice.roll()), who: seat.who, midi, secs: if h.hold { 6.0 } else { long * 0.97 }, loud: seat.loud * swell(song, beat) * (0.62 + 0.05 * dice.slip()) })
+                    n += 1
+                }
+            }
+            .Time => for bar in go.from..go.to {
+                let start = song.meter.start(bar) - zero
+                let taps = song.meter.beats.to_u64()
+                for b in 0..taps {
+                    let beat = start + b.to_f32()
+                    if beat >= stops || (go.ends && bar + 2 >= go.to) { break }
+                    let at = time_at(times, beat) + dice.slip() * LOOSE * 1.3
+                    let tap = if taps == 3 { b > 0 } else { b % 2 == 1 }
+                    if b % 2 == 0 { out.push(Played { at: at - 0.02, who: seat.who, midi: 1.0, secs: time_at(times, beat + 1.0) - at, loud: seat.loud * 0.5 }) }
+                    if tap { out.push(Played { at, who: seat.who, midi: 0.0, secs: 0.12, loud: seat.loud * (if taps == 3 && b == 2 { 0.6 } else { 0.85 }) * (1.0 + 0.08 * dice.slip()) }) }
+                }
+            }
+        }
+    }
+    for p in mut out { p.at = std.num.max(p.at, 0.0) }
+    out.sort_by { a, b => (a.at * RATE_F).to_u64().cmp((b.at * RATE_F).to_u64()) }
+    out
+}

@@ -1,0 +1,83 @@
+namespace blunder
+
+test "the starter songs parse" {
+    assert parse_song(SAILOR)?.bars.len() == 16 && parse_song(SAINTS)?.bars.len() == 16
+    assert parse_song(SAILOR)?.bars[1].words == "drunken sailor,"
+    let ode = parse_song(ODE)?
+    assert ode.bars.len() == 16
+    // Every melody bar holds exactly four beats.
+    let sums: Vec<f32> = Vec.filled(16, 0.0)
+    for t in ode.tones { sums[t.bar] = sums[t.bar] + t.beats }
+    for s in sums { assert s == 4.0 }
+}
+
+test "songs and progress survive a restart" {
+    provide { std.sys.MemFs } {
+        let songs = load_songs("/h")?
+        assert songs.len() == 3
+        assert songs[0].song.title == "Drunken Sailor" && songs[0].error == ""
+        let p = load_progress("/h")
+        assert p.finish("tune") && !p.finish("tune")
+        p.score("1-drunken-sailor", 70)
+        p.score("1-drunken-sailor", 40)
+        assert p.record_changes("change:Em-Am", 18)
+        assert !p.record_changes("change:Em-Am", 15)
+        assert p.record_changes("change:Em-Am", 24)
+        save_progress("/h", p)?
+        let q = load_progress("/h")
+        assert q.has("tune") && q.best_of("1-drunken-sailor") == 70 && q.best_changes_of("change:Em-Am") == 24
+    }
+}
+
+test "the choice of full shapes survives a restart" {
+    provide { std.sys.MemFs } {
+        // Makes the folder, as every launch does.
+        load_songs("/h")?
+        let p = load_progress("/h")
+        assert App.new("/h", [], p.clone(), .Listening).easy
+        p.full = true
+        save_progress("/h", p)?
+        assert !App.new("/h", [], load_progress("/h"), .Listening).easy
+    }
+}
+
+test "progress saved before the choice existed keeps everything and starts easy" {
+    let old = "{\"done\":[\"tune\",\"learn:Em\"],\"best\":[],\"best_changes\":[{\"song\":\"change:Em-Am\",\"percent\":12}]}"
+    provide { std.sys.MemFs } {
+        // Makes the folder, as every launch does.
+        load_songs("/h")?
+        std.sys.write_text("/h/progress.json", old)?
+        let p = load_progress("/h")
+        assert p.has("learn:Em") && p.best_changes_of("change:Em-Am") == 12 && !p.full
+    }
+}
+
+test "a starter song that was deleted stays deleted" {
+    provide { std.sys.MemFs } {
+        load_songs("/h")?
+        std.sys.Fs.remove("/h/songs/2-when-the-saints.song")?
+        assert load_songs("/h")?.len() == 2
+    }
+}
+
+test "songs come in from files and folders, and nothing is written over" {
+    provide { std.sys.MemFs } {
+        load_songs("/h")?
+        std.sys.Fs.make_dir_all("/in/pack/more")?
+        std.sys.write_text("/in/one.song", "title: One\nEm | D\n")?
+        std.sys.write_text("/in/pack/one.song", "title: Another one\nAm | C\n")?
+        std.sys.write_text("/in/pack/more/two.song", "chord: Cadd9 x32030\nCadd9 | G\n")?
+        std.sys.write_text("/in/pack/bad.song", "title: Bad\nEm | Zed\n")?
+        std.sys.write_text("/in/pack/readme.md", "hello")?
+        std.sys.write_text("/in/photo.png", "x")?
+        let r = add_songs("/h", ["/in/one.song"])
+        assert r.say() == "Added One."
+        assert add_songs("/h", ["/in/one.song"]).say() == "You already have that song."
+        let all = add_songs("/h", ["/in/pack", "/in/photo.png", "/in/none.song"])
+        assert all.titles.len() == 2 && all.wrong.len() == 3
+        assert all.wrong[0].starts_with("bad.song, line 2: I don't know the chord Zed")
+        assert std.sys.Fs.read_text("/h/songs/one.song")?.contains("title: One")
+        assert std.sys.Fs.read_text("/h/songs/one-2.song")?.contains("Another one")
+        assert load_songs("/h")?.len() == 6
+    }
+}

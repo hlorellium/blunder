@@ -1,0 +1,120 @@
+/// Recordings from before Blunder remembered days are listened to once more, so those days count too. That takes a few
+/// seconds of work, so another Blunder does it out of sight and leaves what it heard in a file.
+namespace blunder
+
+pub fn relistened_path(home: str) -> str { std.path.join(home, "relistened.json") }
+
+/// Days since 1970 of a date.
+pub fn day_of(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// The date of a day since 1970: year, month and day.
+pub fn date_of(day: i64) -> (i64, i64, i64) {
+    let z = day + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1i64 } else { 0i64 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+
+/// The day of playing that "2026-12-27 20:11:31" belongs to. The small hours are still the evening before.
+pub fn played_on(when: str) -> Option<i64> {
+    if when.len() < 13 { return .None }
+    let y = std.num.parse_u64(part(when, 0, 4)) ?? 0
+    let m = std.num.parse_u64(part(when, 5, 7)) ?? 0
+    let d = std.num.parse_u64(part(when, 8, 10)) ?? 0
+    let h = std.num.parse_u64(part(when, 11, 13)) ?? 12
+    if y < 1970 || m == 0 || m > 12 || d == 0 || d > 31 { return .None }
+    .Some(day_of(y.to_i64(), m.to_i64(), d.to_i64()) - (if h < 4 { 1i64 } else { 0i64 }))
+}
+
+/// Adds what was heard in one recording to a day. `heard` has each judgement with the strum it belongs to.
+pub fn Progress.remember_take(mut p: Progress, take: Take, heard: Vec<(u64, Judgement)>, day: i64) {
+    let seen: Option<u64> = .None
+    let last: Option<(u64, u64)> = .None
+    let stumbled = false
+    for (mine, j) in heard {
+        // A second attack in the same strum isn't another try.
+        if seen == .Some(mine) { continue }
+        seen = .Some(mine)
+        p.remember_strum(j, day)
+        let at = take.strums[mine].at_ms
+        if j.verdict == .Partial && take.rings(mine) { if j.slip() is .Some(s) { if s.sure { p.keep_example(Example { chord: chord_key(j.chord), easy: j.easy, slip: s, file: take.file.clone(), at_ms: at }) } } }
+        if j.interrupts_change() { stumbled = true }
+        if !j.earns_credit() { continue }
+        if last is .Some((from, then)) { if from != j.chord { p.remember_change(from, j.chord, j.easy, !stumbled, (at - std.num.min(at, then)).to_f32() / 1000.0, day) } }
+        last = .Some((j.chord, at))
+        stumbled = false
+    }
+}
+
+/// Whether this recording has to be heard again. Songs that recorded themselves were remembered as they were played.
+pub fn Take.unheard(t: Take, p: Progress) -> bool {
+    if t.auto || t.tune || t.mixed { return false }
+    let .Some(day) = played_on(t.when) else { return false }
+    for d in p.chord_days { if d.day == day { return false } }
+    for s in t.strums { if chord_index(s.chord) is .Some(_) { return true } }
+    false
+}
+
+/// Listens to them, and writes down what it heard. This is the other Blunder.
+pub fn relisten(home: str) -> u8 needs { std.sys.Fs, Network } fails { std.sys.IoError } {
+    if Network.ready() == 0i32 { return 1u8 }
+    let p = load_progress(home)
+    let out = Progress {}
+    let all = load_takes(home)
+    for i in 0..all.len() {
+        // Oldest first, as they were played.
+        let t = all[all.len() - 1 - i].clone()
+        if !t.unheard(p) { continue }
+        let sound = read_wav_pcm16(std.path.join(takes_dir(home), "${t.file}.wav")) catch { _ => continue }
+        out.remember_take(t, replay(t, t.easy, .Neural, sound.view_of()), played_on(t.when) ?? 0)
+    }
+    std.sys.write_text(relistened_path(home), std.json.encode(out))?
+    0u8
+}
+
+/// Asks another Blunder to do that, once.
+pub fn App.start_relisten(mut a: App) needs { std.sys.Fs, std.sys.Process } {
+    if a.progress.relistened { return }
+    let some = false
+    for t in load_takes(a.home) { if t.unheard(a.progress) { some = true } }
+    if !some { a.progress.relistened = true; a.unsaved = true; return }
+    let me = std.sys.Process.self_path() catch { _ => return }
+    let cmd = std.sys.command("/bin/sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, "BLUNDER_HOME=\"$1\" \"$0\" --relisten >/dev/null 2>&1 &")
+    std.sys.arg(mut cmd, me)
+    std.sys.arg(mut cmd, a.home)
+    a.relistening = try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+}
+
+/// Takes in what it heard, once that is there.
+pub fn App.tick_relisten(mut a: App, dt: f32) needs { std.sys.Fs } {
+    if !a.relistening { return }
+    a.relisten_in -= dt
+    if a.relisten_in > 0.0 { return }
+    a.relisten_in = 1.0
+    let text = std.sys.Fs.read_text(relistened_path(a.home)) catch { _ => return }
+    a.relistening = false
+    let read = read_as<Progress>(text)
+    if read is .Some(p) {
+        // A day that was remembered while it was played stays as it is.
+        let days: Vec<i64> = []
+        for d in a.progress.chord_days { if !days.contains(d.day) { days.push(d.day) } }
+        for d in p.chord_days { if !days.contains(d.day) { a.progress.keep_chord_day(d) } }
+        for d in p.change_days { if !days.contains(d.day) { a.progress.keep_change_day(d) } }
+        for e in p.examples { a.progress.keep_example(e) }
+        a.progress.relistened = true
+        a.save()
+    }
+    std.sys.Fs.remove(relistened_path(a.home)) catch { _ => {} }
+}

@@ -1,0 +1,280 @@
+/// The club's instruments, and the wall they are heard through. Blunder's player sits in the club room; the others are
+/// next door. That is why the music is quiet and soft without anybody playing timidly: the wall keeps the high tones.
+namespace blunder
+
+/// A melodica: air through a small brass tongue. Every school has a cupboard full of them.
+struct Reed {
+    on: bool = false
+    hz: f32 = 0.0
+    loud: f32 = 0.0
+    age: u64 = 0
+    /// Samples until the finger lifts.
+    left: u64 = 0
+    turn: f32 = 0.0
+    shake: f32 = 0.0
+    air: f32 = 0.0
+}
+
+/// An old electric piano: a hammer, a tine and a bar that hums along.
+@derive(Copy)
+struct Tine { on: bool = false, hz: f32 = 0.0, loud: f32 = 0.0, age: u64 = 0, left: u64 = 0, a: f32 = 0.0, b: f32 = 0.0, body: f32 = 1.0, strike: f32 = 1.0, lift: f32 = 1.0 }
+
+/// A sweep or a tap of the brushes.
+@derive(Copy)
+struct Brush { on: bool = false, tap: bool = false, loud: f32 = 0.0, age: u64 = 0, long: u64 = 1 }
+
+const TINES: u64 = 10
+/// Lines of the echo next door. They share no beat, so nothing rings.
+const ECHO: [u64; 4] = [1687, 2053, 2593, 3109]
+const ECHO_N: u64 = 4096
+
+/// How near each of them is: where the player is in the room decides who is heard best. The music itself goes on.
+/// 1 is as they play. Above 1 they are called forward, and then guests are heard too. In the order of `Who.ix`.
+@derive(Copy)
+pub struct Near {
+    who: [f32; 5] = [1.0; 5]
+    /// How much of the high tones gets through: 0.39 with the door ajar, more when it's open.
+    door: f32 = 0.39
+}
+
+/// About a second until everybody has moved. Quicker sounds like a switch, slower like nothing happened.
+const MOVES: f32 = 0.00008
+
+pub struct Players {
+    near: Near = Near {}
+    guest: [bool; 5] = [false; 5]
+    now: Near = Near {}
+    /// Six strings for the picking hand and three for the tune.
+    strings: Vec<Plucked>
+    /// How much of its swing each string still has, and what it keeps on every sample.
+    left: Vec<f32>
+    keep: Vec<f32>
+    level: Vec<f32>
+    /// What a string was doing when it was plucked again. A finger stops it in a moment, not at once.
+    was: Vec<f32>
+    rest: f32 = 0.0
+    turn: u64 = 0
+    wood: Vec<Biquad>
+    finger: f32 = 0.0
+    bass: Plucked
+    bass_left: u64 = 0
+    bass_loud: f32 = 0.0
+    bass_keep: f32 = 1.0
+    bass_a: f32 = 0.0
+    bass_b: f32 = 0.0
+    reeds: [Reed; 2]
+    reed: u64 = 0
+    breath: Biquad
+    tines: [Tine; 10]
+    tine: u64 = 0
+    brushes: [Brush; 3]
+    brush: u64 = 0
+    wire: Biquad
+    skin: Biquad
+    echo: Vec<Vec<f32>>
+    echo_at: u64 = 0
+    echo_low: [f32; 4] = [0.0; 4]
+    wall_a: f32 = 0.0
+    wall_b: f32 = 0.0
+    wall_low: f32 = 0.0
+    dice: Dice = Dice { s: 77 }
+}
+
+pub fn Players.new() -> Players {
+    let strings: Vec<Plucked> = []
+    for _ in 0..9u64 { strings.push(Plucked.new()) }
+    let echo: Vec<Vec<f32>> = []
+    for _ in 0..4u64 { echo.push(Vec.filled(ECHO_N, 0.0)) }
+    Players {
+        strings: move strings, left: Vec.filled(9, 0.0), keep: Vec.filled(9, 1.0), level: Vec.filled(9, 0.0), was: Vec.filled(9, 0.0)
+        wood: [Biquad.bandpass(102.0, 3.2), Biquad.bandpass(208.0, 2.8), Biquad.bandpass(410.0, 1.8)]
+        bass: Plucked.new()
+        reeds: [Reed {}, Reed {}]
+        breath: Biquad.bandpass(1900.0, 0.8)
+        tines: [Tine {}; 10]
+        brushes: [Brush {}; 3]
+        wire: Biquad.bandpass(3000.0, 0.7), skin: Biquad.bandpass(330.0, 1.6)
+        echo: move echo
+    }
+}
+
+/// Starts a note.
+pub fn Players.play(mut p: Players, n: Played) {
+    match n.who {
+        .Guitar => {
+            // The tune takes turns on strings of its own, so it doesn't cut off the chord.
+            let s = if n.string < 6 { n.string } else { p.turn = (p.turn + 1) % 3; 6 + p.turn }
+            if n.string >= 6 { for k in 6..9u64 { if k != s { p.keep[k] = 0.9990 } } }
+            p.rest += p.was[s]
+            // Bare fingers over the hole, nearer to it when it should be warmer.
+            p.strings[s].pluck(midi_hz(n.midi), std.num.clamp(0.30 + 0.26 * n.loud, 0.1, 0.8), 0.24 + 0.05 * p.dice.swing(), 0.75, (p.dice.roll() * 1000000.0).to_u64())
+            p.left[s] = 1.0
+            p.keep[s] = 1.0
+            p.level[s] = n.loud * (if n.string < 6 { 1.0 } else { 1.35 })
+        }
+        .Bass => {
+            p.bass.pluck(midi_hz(n.midi), 0.5, 0.30, 0.6, (n.midi * 17.0).to_u64())
+            p.bass_loud = n.loud
+            p.bass_left = (n.secs * RATE_F).to_u64()
+            p.bass_keep = 1.0
+        }
+        .Melodica => {
+            p.reeds[p.reed].left = std.num.min(p.reeds[p.reed].left, 700)
+            p.reed = 1 - p.reed
+            p.reeds[p.reed] = Reed { on: true, hz: midi_hz(n.midi), loud: n.loud, left: (std.num.max(n.secs, 0.06) * RATE_F).to_u64() }
+        }
+        .Keys => {
+            p.tine = (p.tine + 1) % TINES
+            p.tines[p.tine] = Tine { on: true, hz: midi_hz(n.midi), loud: n.loud, left: (std.num.max(n.secs, 0.1) * RATE_F).to_u64() }
+        }
+        .Brushes => {
+            p.brush = (p.brush + 1) % 3
+            p.brushes[p.brush] = Brush { on: true, tap: n.midi < 0.5, loud: n.loud, long: std.num.max(480, (n.secs * RATE_F).to_u64()) }
+        }
+    }
+}
+
+/// Hands on the strings, breath held.
+pub fn Players.stop(mut p: Players) {
+    for s in 0..9u64 { p.keep[s] = 0.9988 }
+    p.bass_keep = 0.9990
+    for i in 0..2u64 { p.reeds[i].left = std.num.min(p.reeds[i].left, 600) }
+    for i in 0..TINES { p.tines[i].left = std.num.min(p.tines[i].left, 200) }
+}
+
+priv fn Reed.step(mut r: Reed) -> f32 {
+    if !r.on { return 0.0 }
+    let secs = r.age.to_f32() / RATE_F
+    r.age += 1
+    if r.left > 0 { r.left -= 1 }
+    // The tongue needs a moment to get going, and starts a little flat.
+    let want: f32 = if r.left == 0 { 0.0 } else { 1.0 }
+    r.air += (want - r.air) * (if want > r.air { 0.00062 } else { 0.00085 })
+    if r.left == 0 && r.air < 0.002 { r.on = false; return 0.0 }
+    r.shake += std.f32.TAU * 5.1 / RATE_F
+    if r.shake > std.f32.TAU { r.shake -= std.f32.TAU }
+    let held = std.num.clamp((secs - 0.45) * 1.8, 0.0, 1.0)
+    let bent = 1.0 - 0.010 * std.f32.exp(-secs * 22.0) + 0.0022 * held * std.f32.sin(r.shake)
+    r.turn += std.f32.TAU * r.hz * bent / RATE_F
+    if r.turn > std.f32.TAU { r.turn -= std.f32.TAU }
+    // More breath, more edge.
+    let edge = (0.55 + 0.75 * r.loud) * (0.35 + 0.65 * r.air)
+    let s = std.f32.sin(r.turn + edge * std.f32.sin(r.turn)) * 0.70 + std.f32.sin(2.0 * r.turn + 0.9 * edge * std.f32.sin(r.turn)) * 0.22 * edge
+    s * r.air * r.air * r.loud * (1.0 + 0.07 * held * std.f32.sin(r.shake + 0.8))
+}
+
+priv fn Tine.step(mut t: Tine) -> f32 {
+    if !t.on { return 0.0 }
+    if t.age == 0 { t.body = 1.0; t.strike = 1.0; t.lift = 1.0 }
+    t.age += 1
+    if t.left > 0 { t.left -= 1 } else { t.lift *= 0.99965 }
+    // High notes die sooner.
+    t.body *= 1.0 - (0.55 + t.hz * 0.0016) / RATE_F
+    t.strike *= 0.99982
+    if t.body * t.lift < 0.0015 { t.on = false; return 0.0 }
+    let step = std.f32.TAU * t.hz / RATE_F
+    t.a += step
+    if t.a > std.f32.TAU { t.a -= std.f32.TAU }
+    t.b += step * 7.0
+    if t.b > std.f32.TAU { t.b -= std.f32.TAU }
+    let hum = std.f32.sin(t.a + (0.25 + 0.75 * t.loud) * (0.3 * t.body + 0.7 * t.strike) * std.f32.sin(t.a))
+    let ping = std.f32.sin(t.b) * t.strike * t.strike * t.strike * 0.07
+    (hum + ping) * t.body * t.lift * t.loud * std.num.min(1.0, t.age.to_f32() / 90.0)
+}
+
+priv fn Brush.step(mut b: Brush, noise: f32) -> f32 {
+    if !b.on { return 0.0 }
+    let t = b.age.to_f32() / b.long.to_f32()
+    b.age += 1
+    if t >= 1.0 { b.on = false; return 0.0 }
+    let shape = if b.tap { std.num.min(1.0, t * 60.0) * std.f32.exp(-t * 7.0) * (1.0 - t) } else { std.f32.sin(std.f32.PI * t) * std.f32.sin(std.f32.PI * t) * 0.32 }
+    noise * shape * b.loud
+}
+
+priv fn Players.asked_of(p: Players, k: u64) -> f32 { if p.guest[k] && p.near.who[k] <= 1.0 { 0.0 } else { p.near.who[k] } }
+
+/// Everybody is at once where they would move to. For when nothing sounds.
+pub fn Players.settle(mut p: Players) {
+    for k in 0..5u64 { p.now.who[k] = p.asked_of(k) }
+    p.now.door = p.near.door
+}
+
+/// The next sample of the room next door, before the wall.
+priv fn Players.step(mut p: Players) -> (f32, f32) {
+    let guitar: f32 = 0.0
+    for s in 0..9u64 {
+        if p.left[s] < 0.0008 { p.was[s] = 0.0; continue }
+        p.left[s] *= p.keep[s]
+        p.was[s] = p.strings[s].step() * p.left[s] * p.level[s]
+        guitar += p.was[s]
+    }
+    p.rest *= 0.988
+    guitar += p.rest
+    // Flesh, not a pick.
+    p.finger += 0.36 * (guitar - p.finger)
+    let wood = p.finger + p.wood[0].step(p.finger) * 0.30 + p.wood[1].step(p.finger) * 0.32 + p.wood[2].step(p.finger) * 0.16
+    let bass: f32 = 0.0
+    if p.bass_loud > 0.001 {
+        if p.bass_left > 0 { p.bass_left -= 1 } else { p.bass_keep = 0.9994 }
+        p.bass_loud *= p.bass_keep
+        p.bass_a += 0.085 * (p.bass.step() - p.bass_a)
+        p.bass_b += 0.085 * (p.bass_a - p.bass_b)
+        bass = p.bass_b * p.bass_loud
+    }
+    let reed = p.reeds[0].step() + p.reeds[1].step()
+    let blow = p.reeds[0].air * p.reeds[0].loud + p.reeds[1].air * p.reeds[1].loud
+    let hiss = p.dice.swing()
+    if blow > 0.001 { reed += p.breath.step(hiss) * blow * 0.035 }
+    let keys: f32 = 0.0
+    for i in 0..TINES { if p.tines[i].on { keys += p.tines[i].step() } }
+    let brush: f32 = 0.0
+    let knock: f32 = 0.0
+    for i in 0..3u64 {
+        let one = p.brushes[i].step(hiss)
+        brush += one
+        if p.brushes[i].tap { knock += one }
+    }
+    let drum = p.wire.step(brush) * 0.55 + p.skin.step(knock) * 0.9
+    for k in 0..5u64 { p.now.who[k] += (p.asked_of(k) - p.now.who[k]) * MOVES }
+    p.now.door += (p.near.door - p.now.door) * MOVES
+    let g = p.now.who
+    (wood * 0.38 * g[0] + bass * 0.66 * g[1] + keys * 0.155 * g[3] + reed * 0.185 * g[2], drum * 0.95 * g[4])
+}
+
+/// The next `n` samples, as they come through the wall.
+pub fn Players.mix(mut p: Players, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let (tones, drum) = p.step()
+        let dry = tones + drum
+        // Four echoes that feed each other, duller each time round.
+        let at = p.echo_at
+        let back: [f32; 4] = [0.0; 4]
+        for k in 0..4u64 {
+            let x = p.echo[k][(at + ECHO_N - ECHO[k]) % ECHO_N]
+            p.echo_low[k] += 0.34 * (x - p.echo_low[k])
+            back[k] = p.echo_low[k]
+        }
+        let all = (back[0] + back[1] + back[2] + back[3]) * 0.5
+        for k in 0..4u64 { p.echo[k][at] = dry * 0.42 + (all - back[k]) * 0.80 }
+        p.echo_at = (at + 1) % ECHO_N
+        let there = dry * 0.78 + (back[0] - back[1] + back[2] - back[3]) * 0.40
+        // The wall, and the small speaker of a laptop needs nothing below 70 Hz.
+        p.wall_a += p.now.door * (there - p.wall_a)
+        p.wall_b += p.now.door * (p.wall_a - p.wall_b)
+        p.wall_low += 0.0092 * (p.wall_b - p.wall_low)
+        out.push((p.wall_b - p.wall_low) * CLUB_GAIN)
+    }
+    out
+}
+
+/// How loud the club is in Blunder's room. The one number to change when it is too loud or too quiet.
+const CLUB_GAIN: f32 = 0.50
+
+/// Whether there is still something to hear.
+pub fn Players.silent(p: Players) -> bool {
+    for s in 0..9u64 { if p.left[s] > 0.01 && p.keep[s] >= 1.0 { return false } }
+    if p.reeds[0].on || p.reeds[1].on { return false }
+    for t in p.tines { if t.on { return false } }
+    true
+}

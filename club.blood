@@ -1,0 +1,368 @@
+/// The club next door, practising. It isn't a track that loops: they play a tune through, somebody goes over a part
+/// alone, loses it and starts again, and then nobody plays for a moment. "Play, get it wrong, play it again."
+///
+/// It is one rehearsal for the whole room. Going from one place to another never starts it again: it moves who is heard
+/// best (`App.near`). It's quiet only where Blunder listens for good or bad, and when the player touches the guitar.
+namespace blunder
+
+/// Samples of music kept ready. It has a queue of its own, so a slow frame is never heard and a touch is never late.
+const CLUB_AHEAD: u64 = 21600
+/// At most this much is played in one tick.
+const CLUB_STEP: u64 = 2400
+/// Seconds until the club is out of the room after it was told to stop. The fade itself is in native/audio_mac.m.
+const CLEARS: f32 = 0.45
+/// Seconds the club takes to come in (native/audio_mac.m).
+const COMES: f32 = 1.4
+/// Seconds without a note from the player before the club dares to start again.
+const WAITS: f32 = 12.0
+/// After this many seconds away they are somewhere else in the rehearsal.
+const MOVED_ON: f32 = 120.0
+/// Samples of the microphone that are kept while the club plays, so the strum that stops it is heard from its start.
+const HELD: u64 = 19200
+
+pub struct Club {
+    tunes: Vec<Tune> = []
+    players: Players
+    goes: Vec<Go> = []
+    go: u64 = 0
+    notes: Vec<Played> = []
+    note: u64 = 0
+    /// Samples since this go began, and how many it takes with the rest after it.
+    clock: u64 = 0
+    until: u64 = 0
+    /// Where they stop because somebody lost it. After `until` when nobody does.
+    stops: u64 = 0
+    /// Which rehearsal this is.
+    turn: u64 = 0
+    seed: u64 = 1
+    playing: bool = false
+    /// Seconds until the last of it is gone, and until it may start.
+    clearing: f32 = 0.0
+    away: f32 = 1.2
+    /// Seconds since it was last heard.
+    quiet: f32 = 0.0
+    /// The microphone's last moment, and whether the ear listens already while the club leaves.
+    held: Vec<f32> = []
+    let_in: bool = false
+    /// The player began to play here, so the place is theirs until they are done or go somewhere else.
+    theirs: Option<Screen> = .None
+    /// The loudest it was in the last second or so: as it was sent to the speaker, and as the microphone got it.
+    sent: f32 = 0.0
+    back: f32 = 0.0
+    /// How much of it comes back: near 0 with headphones, 1 and more with a loud speaker.
+    leak: f32 = 0.5
+    /// Seconds since it began to play, and for how long something was louder than the club can be.
+    risen: f32 = 0.0
+    over: f32 = 0.0
+}
+
+pub fn Club.new(seed: u64) -> Club { Club { players: Players.new(), seed: seed % 1000003, turn: seed % 3 } }
+
+priv fn seat(who: Who, does: Does, loud: f32) -> Seat { Seat { who, does, loud } }
+
+/// Whoever has nothing to do in this go plays along as a guest, so every place in the room can call them forward.
+priv fn playing(move seats: Vec<Seat>) -> Vec<Seat> {
+    let rest: [Seat; 3] = [seat(.Bass, .Roots, 0.72), seat(.Brushes, .Time, 0.55), seat(.Keys, .Chords, 0.30)]
+    for r in rest {
+        let there = false
+        for s in seats { if s.who == r.who { there = true } }
+        if !there { seats.push(Seat { who: r.who, does: r.does, loud: r.loud, guest: true }) }
+    }
+    seats
+}
+
+/// What they do until the next silence: the tune from beginning to end, and then somebody alone with the part that
+/// doesn't work yet. `hour` is the light in the window: 0 late morning, 0.34 after school, 0.67 sunset, 1 night. The
+/// tune stays the same all day; who plays it and how doesn't.
+pub fn rehearsal(tunes: Vec<Tune>, which: u64, hour: f32, seed: u64) -> Vec<Go> {
+    let out: Vec<Go> = []
+    if tunes.is_empty() { return out }
+    let tune = which % tunes.len()
+    let dice = Dice { s: (seed * 48271 + 11) % 4294967296 }
+    for _ in 0..3u64 { let _ = dice.roll() }
+    let (a, a_end) = tunes[tune].bars("A")
+    let (b2, b2_end) = tunes[tune].bars("A2")
+    let (b, b_end) = tunes[tune].bars("B")
+    let (e, e_end) = tunes[tune].bars("End")
+    let beats = tunes[tune].song.meter.beats
+    // Somewhere in the third or fourth bar.
+    let lost = beats * 2.0 + 1.0 + std.f32.floor(dice.roll() * (beats * 1.6)) + 0.5
+    let picks = seat(.Guitar, .Picking, 0.62)
+    let under = seat(.Guitar, .Picking, 0.50)
+    let bass = seat(.Bass, .Roots, 0.72)
+    let brushes = seat(.Brushes, .Time, 0.55)
+    let reed = seat(.Melodica, .Melody, 0.72)
+    let breath = 3.5 + 2.0 * dice.roll()
+    let long = 9.0 + 7.0 * dice.roll()
+    if hour < 0.2 {
+        // One of them is early, and has the guitar to themselves.
+        out.push(Go { tune, from: a, to: a_end, seats: playing([under, seat(.Guitar, .Melody, 0.74)]), pace: 0.95, rest: 0.0 })
+        out.push(Go { tune, from: b2, to: b2_end, seats: playing([under, seat(.Guitar, .Melody, 0.76), bass]), pace: 0.95, rest: 0.0 })
+        out.push(Go { tune, from: b, to: b_end, seats: playing([under, bass, seat(.Guitar, .Melody, 0.72)]), pace: 0.93, rest: 0.0 })
+        out.push(Go { tune, from: e, to: e_end, seats: playing([under, seat(.Guitar, .Melody, 0.76), bass]), pace: 0.95, ends: true, rest: breath })
+        out.push(Go { tune, from: b, to: b + 4, seats: [picks], pace: 0.88, lost: .Some(lost), rest: 1.6 + dice.roll() })
+        out.push(Go { tune, from: b, to: b_end, seats: playing([picks]), pace: 0.91, rest: long })
+    } else if hour < 0.52 {
+        // Everybody is there.
+        out.push(Go { tune, from: a, to: a_end, seats: playing([picks, bass, reed]), rest: 0.0 })
+        out.push(Go { tune, from: b2, to: b2_end, seats: playing([picks, bass, reed, brushes]), rest: 0.0 })
+        out.push(Go { tune, from: b, to: b_end, seats: [picks, bass, seat(.Keys, .Melody, 0.74), brushes], rest: 0.0 })
+        out.push(Go { tune, from: e, to: e_end, seats: [picks, bass, reed, brushes, seat(.Keys, .Chords, 0.27)], ends: true, rest: breath })
+        // The melodica isn't happy with one place.
+        out.push(Go { tune, from: a, to: a + 4, seats: [seat(.Melodica, .Melody, 0.60)], pace: 0.92, lost: .Some(lost), rest: 1.4 + dice.roll() })
+        out.push(Go { tune, from: a, to: a_end, seats: playing([picks, seat(.Melodica, .Melody, 0.64)]), pace: 0.96, rest: long })
+    } else if hour < 0.86 {
+        // Most have gone home. Two are left, and in no hurry.
+        out.push(Go { tune, from: a, to: a_end, seats: playing([seat(.Keys, .Chords, 0.36), seat(.Guitar, .Melody, 0.78)]), pace: 0.86, rest: 0.0 })
+        out.push(Go { tune, from: b2, to: b2_end, seats: playing([seat(.Keys, .Chords, 0.36), seat(.Guitar, .Melody, 0.80), bass]), pace: 0.86, rest: 0.0 })
+        out.push(Go { tune, from: b, to: b_end, seats: playing([picks, bass, seat(.Keys, .Melody, 0.70)]), pace: 0.86, rest: 0.0 })
+        out.push(Go { tune, from: e, to: e_end, seats: playing([seat(.Keys, .Chords, 0.33), seat(.Guitar, .Melody, 0.78), bass]), pace: 0.85, ends: true, rest: breath })
+        out.push(Go { tune, from: b, to: b + 4, seats: [seat(.Keys, .Melody, 0.60)], pace: 0.82, lost: .Some(lost), rest: 1.8 + dice.roll() })
+        out.push(Go { tune, from: b, to: b_end, seats: playing([picks, seat(.Keys, .Melody, 0.66)]), pace: 0.84, rest: long + 2.0 })
+    } else {
+        // One lamp, and somebody at the piano who should be home.
+        let left = seat(.Keys, .Chords, 0.23)
+        out.push(Go { tune, from: a, to: a_end, seats: playing([seat(.Keys, .Melody, 0.62), left]), pace: 0.74, rest: 0.0 })
+        out.push(Go { tune, from: b, to: b_end, seats: playing([seat(.Keys, .Melody, 0.60), left]), pace: 0.72, rest: 0.0 })
+        out.push(Go { tune, from: e, to: e_end, seats: playing([seat(.Keys, .Melody, 0.62), left]), pace: 0.74, ends: true, rest: breath + 3.0 })
+        out.push(Go { tune, from: b, to: b + 4, seats: [seat(.Keys, .Melody, 0.52)], pace: 0.68, lost: .Some(lost), rest: long + 6.0 })
+    }
+    out
+}
+
+/// The next go, or the next rehearsal when they have been through this one.
+priv fn Club.go_on(mut c: Club, hour: f32) {
+    c.go += 1
+    if c.go >= c.goes.len() {
+        c.turn += 1
+        c.seed = (c.seed * 31 + 17) % 1000003
+        c.goes = rehearsal(c.tunes, c.turn, hour, c.seed)
+        c.go = 0
+    }
+    c.begin()
+}
+
+/// This go, from its start.
+priv fn Club.begin(mut c: Club) {
+    c.note = 0
+    c.clock = 0
+    if c.goes.is_empty() { c.notes = []; c.until = 48000; c.stops = 48001; return }
+    let g = c.goes[c.go]
+    c.players.guest = [false; 5]
+    for st in g.seats { if st.guest { c.players.guest[st.who.ix()] = true } }
+    let seed = c.seed * 101 + c.go
+    c.notes = perform(c.tunes[g.tune], g, seed)
+    let whole = go_secs(c.tunes[g.tune], g, seed)
+    c.until = ((whole + g.rest) * RATE_F).to_u64()
+    c.stops = if g.lost is .Some(_) { ((whole + 0.10) * RATE_F).to_u64() } else { c.until + 1 }
+}
+
+/// They play again after they had to stop: the same part from its start, as people do, or the next one when it was nearly
+/// over. Going somewhere for a minute is no reason to begin the day anew.
+pub fn Club.pick_up(mut c: Club, hour: f32) {
+    c.players = Players.new()
+    if c.go >= c.goes.len() || c.quiet > MOVED_ON { c.go = c.goes.len(); c.go_on(hour) }
+    else if c.goes[c.go].lost is .Some(_) || c.clock * 5 > c.until * 3 { c.go_on(hour) }
+    else { c.begin() }
+    c.quiet = 0.0
+    c.risen = 0.0
+    c.over = 0.0
+    c.back = 0.0
+    c.sent = 0.0
+}
+
+/// The next `n` samples.
+pub fn Club.mix(mut c: Club, n: u64, hour: f32) -> Vec<f32> {
+    if c.tunes.is_empty() { c.tunes = club_tunes() }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    while out.len() < n {
+        if c.clock >= c.until { c.go_on(hour) }
+        while c.note < c.notes.len() && (c.notes[c.note].at * RATE_F).to_u64() <= c.clock { c.players.play(c.notes[c.note]); c.note += 1 }
+        if c.clock >= c.stops { c.players.stop(); c.stops = c.until + 1 }
+        let next = std.num.min(c.stops, if c.note < c.notes.len() { (c.notes[c.note].at * RATE_F).to_u64() } else { c.until })
+        let run = std.num.min(n - out.len(), std.num.max(c.clock + 1, std.num.min(next, c.until)) - c.clock)
+        for x in c.players.mix(run) { out.push(x) }
+        c.clock += run
+    }
+    let sum: f32 = 0.0
+    for x in out { sum += x * x }
+    c.sent = std.num.max(std.f32.sqrt(sum / std.num.max(n, 1).to_f32()), c.sent * std.num.max(0.0, 1.0 - n.to_f32() / RATE_F * 0.8))
+    out
+}
+
+/// Whether some of it may be in the room.
+pub fn Club.audible(c: Club) -> bool { c.playing || c.clearing > 0.0 }
+
+/// Hears the microphone while the club plays. True when somebody in this room plays: louder than the club can be, and
+/// not only for a moment, like a knock or a press. Blunder knows what it sent to the speaker, so only how much of that
+/// comes back has to be learned: quickly while the club comes in, and slowly after that, so a strum isn't taken for it.
+pub fn Club.outplayed(mut c: Club, level: f32, dt: f32) -> bool {
+    c.risen += dt
+    let fade = std.num.min(1.0, c.risen / COMES)
+    let here = c.sent * fade * fade
+    if level > std.num.max(0.012, here * c.leak * 1.8) && c.risen > COMES { c.over += dt }
+    else {
+        c.over = std.num.max(0.0, c.over - dt * 2.0)
+        c.back = std.num.max(level, c.back * (1.0 - dt))
+        if here > 0.002 {
+            let part = c.back / here
+            c.leak += (part - c.leak) * std.num.min(1.0, dt * (if part < c.leak { 1.5 } else if c.risen < COMES * 1.5 { 8.0 } else { 0.8 }))
+        }
+    }
+    c.over > 0.10
+}
+
+/// Keeps the last moment of the microphone while the club plays.
+pub fn Club.hold(mut c: Club, samples: [f32]) {
+    for x in samples { c.held.push(x) }
+    if c.held.len() > HELD { c.held = c.held.slice(c.held.len() - HELD, c.held.len()) }
+}
+
+/// They stop for the player, and wait. On a page where something is about to be played, until the player is done with it.
+pub fn Club.step_back(mut c: Club, at: Screen) {
+    c.away = WAITS
+    c.over = 0.0
+    c.let_in = true
+    if at != .Home { c.theirs = .Some(at) }
+}
+
+/// Whether nothing here is waiting to say good or bad about what the player does. A page where something can be started
+/// is at rest until it starts. A song at its own pace starts with the first strum, and that strum also stops the club.
+/// Single notes are too quiet to be sure of that.
+pub fn App.at_rest(a: App) -> bool {
+    match a.screen {
+        .Home => true
+        .Review => true
+        .Rhythm => !a.rhythm.running
+        .Jam => !a.jam.running
+        .Song => {
+            let s = a.play.session
+            s.done || !s.running || (s.mode == .Wait && !a.play.melody && s.count(.Good) == 0)
+        }
+        _ => false
+    }
+}
+
+/// The club plays wherever the room is at rest and nothing else sounds.
+pub fn App.may_play(a: App) -> bool {
+    let taping = a.recorder.on || (a.recorder.title != "" && a.recorder.open)
+    !a.progress.club_off && a.at_rest() && a.club.theirs != .Some(a.screen) && !a.workshop && !taping && !a.review.playing() && a.band.is_silent()
+}
+
+/// Who is heard best where the player is. The tune is always there; what is around it changes.
+pub fn App.near(a: App) -> Near {
+    match a.screen {
+        // Everybody, and the door is open: picking a song is looking forward to playing.
+        .Home => match a.home_tab {
+            .Songs => Near { who: [1.0, 1.15, 1.05, 1.1, 1.35], door: 0.52 }
+            // Chords are the guitar's.
+            .Chords => Near { who: [1.25, 0.8, 0.5, 0.5, 0.4], door: 0.44 }
+            // An evening with a notebook.
+            .Diary => Near { who: [0.6, 0.6, 0.45, 1.3, 0.2], door: 0.30 }
+            // Tapes are for listening, so the club is a room further away.
+            .Takes => Near { who: [0.8, 0.8, 0.6, 0.8, 0.4], door: 0.26 }
+            .Studio => Near {}
+        }
+        // The player's own song is on the paper now. The club leaves room for that tune.
+        .Song => Near { who: [0.75, 1.05, 0.3, 0.45, 1.05], door: 0.30 }
+        .Rhythm => Near { who: [0.7, 1.2, 0.35, 0.5, 1.8], door: 0.42 }
+        // A band without its guitar.
+        .Jam => Near { who: [0.4, 1.35, 0.4, 1.2, 1.6], door: 0.46 }
+        _ => Near { who: [0.8, 0.8, 0.6, 0.8, 0.4], door: 0.26 }
+    }
+}
+
+/// How long the room stays quiet after something ended there, so the last chord can ring out and a recording sink in.
+priv fn App.lets_ring(a: App) -> f32 { if a.screen == .Home { 1.0 } else { 4.0 } }
+
+pub fn App.tick_club(mut a: App, dt: f32) needs { Sound } {
+    if a.mic == .Pretend { return }
+    a.club.clearing = std.num.max(0.0, a.club.clearing - dt)
+    a.club.away = std.num.max(0.0, a.club.away - dt)
+    if !a.club.playing { a.club.quiet += dt }
+    if a.club.clearing <= 0.0 && !a.club.playing { a.club.let_in = false; a.club.held = [] }
+    if a.club.theirs is .Some(s) { if s != a.screen || !a.at_rest() { a.club.theirs = .None } }
+    // Whoever looks at another app doesn't want music from this one.
+    let may = a.may_play() && Sound.in_front() != 0i32
+    if a.club.playing && (!may || a.club.away > 0.0) {
+        a.club.playing = false
+        a.club.clearing = CLEARS
+        Sound.club_level(0.0)
+        return
+    }
+    if !may { a.club.away = std.num.max(a.club.away, a.lets_ring()); return }
+    a.club.players.near = a.near()
+    if !a.club.playing {
+        if a.club.away > 0.0 || a.club.clearing > 0.0 { return }
+        if a.club.tunes.is_empty() { a.club.tunes = club_tunes() }
+        a.club.pick_up(a.light.hour)
+        a.club.players.near = a.near()
+        a.club.players.settle()
+        a.club.playing = true
+        Sound.club_level(1.0)
+    }
+    let ready = Sound.club_unsaid()
+    if ready < CLUB_AHEAD { let _ = Sound.club_say(a.club.mix(std.num.min(CLUB_STEP, CLUB_AHEAD - ready), a.light.hour)) }
+}
+
+/// A different rehearsal each time the app opens.
+pub fn seed_of(text: str) -> u64 {
+    let out: u64 = 7
+    for i in 0..text.len() { out = (out * 31 + text.byte(i).to_u64()) % 1000003 }
+    out
+}
+
+priv fn save_sound(folder: str, name: str, sound: Vec<f32>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pcm: Vec<u8> = []
+    for x in sound {
+        let v = (std.num.clamp(x, -1.0, 1.0) * 32767.0).to_i64()
+        let u = (if v < 0 { v + 65536 } else { v }).to_u64()
+        pcm.push((u & 255).to_u8())
+        pcm.push((u >> 8).to_u8())
+    }
+    std.sys.Fs.write_atomic(std.path.join(folder, "$name.wav"), wav_bytes(pcm).view_of())?
+}
+
+/// Every touch, four times each, and a rehearsal at each hour of the day, to hear and to measure without the app.
+pub fn save_sounds(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let all: [(Touch, str); 10] = [
+        (.Chalk, "chalk"), (.Eraser, "eraser"), (.Card, "card"), (.Page, "page"), (.Sheets, "sheets")
+        (.Knob, "knob"), (.Switch, "switch"), (.Key, "key"), (.Cassette, "cassette"), (.GuitarDown, "guitar-down")
+    ]
+    for (t, name) in all {
+        let out: Vec<f32> = []
+        for seed in 1..5u64 {
+            for x in t.sound(seed, 0.0) { out.push(x) }
+            for _ in 0..21600u64 { out.push(0.0) }
+        }
+        save_sound(folder, "touch-$name", out)?
+    }
+    // A walk through the room, eight seconds in each place, to hear the club move without starting again.
+    let walk = App.new("/nowhere", [], Progress { done: [], best: [] }, .Listening)
+    walk.club.tunes = club_tunes()
+    walk.club.turn = 1
+    let around: Vec<f32> = []
+    let places: [(Screen, HomeTab); 8] = [(.Home, .Studio), (.Home, .Songs), (.Song, .Songs), (.Home, .Songs), (.Home, .Chords), (.Rhythm, .Studio), (.Jam, .Studio), (.Home, .Diary)]
+    for (screen, tab) in places {
+        walk.screen = screen
+        walk.home_tab = tab
+        walk.club.players.near = walk.near()
+        if around.is_empty() { walk.club.players.settle() }
+        for x in walk.club.mix(48000 * 8, 0.34) { around.push(x) }
+    }
+    save_sound(folder, "walk", around)?
+    let hours: [(f32, str); 4] = [(0.0, "1-morning"), (0.34, "2-after-school"), (0.67, "3-sunset"), (1.0, "4-night")]
+    for tune in 0..club_tunes().len() {
+        for (hour, name) in hours {
+            let c = Club.new(5)
+            c.tunes = club_tunes()
+            // `go_on` moves to the next turn before it begins.
+            c.turn = tune + 1
+            let secs: f32 = 1.0
+            let goes = rehearsal(c.tunes, tune, hour, (c.seed * 31 + 17) % 1000003)
+            for g in goes { secs += go_secs(c.tunes[tune], g, 1) + g.rest }
+            save_sound(folder, "club-${["after-class", "rain", "ten-to-four"][tune]}-$name", c.mix(((secs - 6.0) * RATE_F).to_u64(), hour))?
+        }
+    }
+}

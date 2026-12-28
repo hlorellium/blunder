@@ -1,0 +1,191 @@
+/// Single-string tuning runs on audio hops (21 ms), independently of the UI
+/// refresh rate. A held reading is display-only and never earns tuning credit.
+namespace blunder
+
+/// The tuner screen's own state: which strings have been in tune, smoothed cents, and pitch history.
+pub struct TunerState {
+    tuned: [bool; 6] = [false; 6]
+    trace_string: Option<u64> = .None
+    phase: f32 = 0.0
+    pitch_trace: Vec<Option<f32>> = []
+    /// Seconds since the last point of the trace.
+    trace_wait: f32 = 0.0
+    /// Where the end of the trace is now. It eases after the reading, so a hard pluck doesn't shake it.
+    trace_at: Option<f32> = .None
+}
+
+pub fn TunerState.reset(mut t: TunerState) {
+    t.tuned = [false; 6]
+    t.clear_trace()
+}
+
+pub fn TunerState.clear_trace(mut t: TunerState) {
+    t.trace_string = .None
+    t.pitch_trace = []
+    t.trace_at = .None
+}
+
+pub fn TunerState.all_tuned(t: TunerState) -> bool {
+    for ok in t.tuned { if !ok { return false } }
+    true
+}
+
+/// The tuner's line: how many points it keeps, and how many seconds apart. Together about six seconds.
+pub const TRACE_LEN: u64 = 90
+pub const TRACE_EVERY: f32 = 0.066
+
+pub fn App.tick_tuner(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
+    let cents = a.ear.tuner.cents()
+    if a.ear.tuner.pitch is .Some(p) {
+        let (s, _) = nearest_string(p)
+        if a.tuner.trace_string != .Some(s) {
+            a.tuner.trace_string = .Some(s)
+            a.tuner.trace_at = .None
+            a.tuner.pitch_trace = []
+        }
+        // Confirm silently so the laptop speaker cannot compete with the string.
+        if readings > 0 {
+            if a.ear.tuner.steady >= 8 {
+                a.tuner.tuned[s] = true
+                if !a.ear.tuner.poly() && a.ear.clarity >= 0.8 {
+                    a.ear.learn_tone(s, TUNING[s])
+                    a.ear.profile.sample(s, a.ear.strums, a.ear.since_strum, a.ear.level, (p - TUNING[s].to_f32()) * 100.0)
+                }
+            }
+            if a.ear.tuner.off_target >= 8 { a.tuner.tuned[s] = false }
+        }
+    }
+    a.tuner.trace_at = if cents is .Some(c) { if a.tuner.trace_at is .Some(at) { .Some(at + (c - at) * std.num.min(1.0, dt * 5.0)) } else { .Some(c) } } else { .None }
+    a.tuner.trace_wait += dt
+    if a.tuner.trace_wait >= TRACE_EVERY {
+        a.tuner.trace_wait = std.num.min(a.tuner.trace_wait - TRACE_EVERY, TRACE_EVERY)
+        a.tuner.pitch_trace.push(a.tuner.trace_at)
+        if a.tuner.pitch_trace.len() > TRACE_LEN {
+            let kept: Vec<Option<f32>> = []
+            for i in a.tuner.pitch_trace.len() - TRACE_LEN..a.tuner.pitch_trace.len() { kept.push(a.tuner.pitch_trace[i]) }
+            a.tuner.pitch_trace = move kept
+        }
+    }
+    if a.tuner.all_tuned() { a.finish(Step.Tune.id()); a.progress.plan.tuned = true }
+}
+
+pub struct Tuner {
+    pitch: Option<f32> = .None
+    candidate: Option<f32> = .None
+    repeats: u64 = 0
+    missed: u64 = 0
+    steady: u64 = 0
+    off_target: u64 = 0
+    multi: u64 = 0
+    recent: [f32; 5] = [0.0; 5]
+    samples: u64 = 0
+}
+
+pub fn Tuner.poly(t: Tuner) -> bool { t.multi >= 4 }
+
+pub fn Tuner.cents(t: Tuner) -> Option<f32> {
+    if t.pitch is .Some(p) {
+        let (_, cents) = nearest_string(p)
+        return .Some(cents)
+    }
+    .None
+}
+
+/// Locate a strong partial near the current pitch. The three-bin Hann
+/// estimator resolves fractional bins even on low E (only ~14 bins up).
+priv fn partial(mag: [f32], relative: [f32], pitch: f32, harmonic: f32) -> Option<(f32, f32)> {
+    let bin = RATE_F / FFT_N.to_f32()
+    let center = midi_hz(pitch) * harmonic / bin
+    let radius = 0.5 + center * 0.036
+    let lo = std.num.max(3.0, std.f32.ceil(center - radius)).to_u64()
+    let hi = std.num.min((relative.len - 4).to_f32(), std.f32.floor(center + radius)).to_u64()
+    let peak: Option<(f32, f32)> = .None
+    let strongest: f32 = 0.0
+    for i in lo..=hi {
+        let (a, b, c) = (mag[i-1], mag[i], mag[i+1])
+        // Absolute level, share of the spectrum, and local contrast all
+        // matter. Normalizing room noise alone would always give it a peak.
+        if b < 0.26 || b <= strongest || relative[i] < 0.13 || b <= a || b < c { continue }
+        if b < 4.0 * std.num.max(mag[i-3], mag[i+3]) { continue }
+        let offset = 2.0 * (c - a) / (a + 2.0 * b + c)
+        let note = hz_midi((i.to_f32() + offset) * bin / harmonic)
+        if (note - pitch).abs() <= 0.6 {
+            peak = .Some((note, relative[i]))
+            strongest = b
+        }
+    }
+    peak
+}
+
+/// Once acquired, follow the string even if the second harmonic becomes
+/// louder than the fundamental or broadband noise defeats the period detector.
+priv fn follow_pitch(mag: [f32], relative: [f32], pitch: f32) -> Option<f32> {
+    let first = partial(mag, relative, pitch, 1.0)
+    let second = partial(mag, relative, pitch, 2.0)
+    if first is .Some((p, a)) {
+        if second is .Some((q, b)) && (p - q).abs() < 0.12 {
+            return .Some(p + (q - p) * b / (2.0 * a + b))
+        }
+        if a >= 0.24 { return .Some(p) }
+    }
+    if second is .Some((q, b)) && b >= 0.32 { return .Some(q) }
+    .None
+}
+
+pub fn Tuner.observe(mut t: Tuner, raw: Option<f32>, clarity: f32, mag: [f32], relative: [f32], strings: u64) {
+    // A single low E also has partials near B and high E. Don't let those
+    // replace the needle with the six-string check during a clear pluck.
+    if strings >= 3 && clarity < 0.80 {
+        t.multi = std.num.min(6, t.multi + 1)
+    } else if t.multi > 0 { t.multi -= 1 }
+    let next: Option<f32> = .None
+    if !t.poly() && t.pitch is .Some(p) { next = follow_pitch(mag, relative, p) }
+    // Require a coherent period and a matching spectral peak to acquire a
+    // new string. Don't average the cents of two different pegs together.
+    if next is .None && !t.poly() && clarity >= 0.75 && raw is .Some(p) {
+        let (_, cents) = nearest_string(p)
+        if cents.abs() <= 180.0 && follow_pitch(mag, relative, p) is .Some(q) {
+            if (q - (t.candidate ?? 0.0)).abs() > 0.25 { t.repeats = 0 }
+            t.candidate = .Some(q)
+            t.repeats += 1
+            if t.repeats >= 3 {
+                t.pitch = .None
+                next = .Some(q)
+            }
+        } else { t.repeats = 0 }
+    } else { t.repeats = 0 }
+
+    // Nearby tones beat against each other as the string fades. Average
+    // over ~100 ms and decline a reading if the peaks disagree too much.
+    if next is .Some(sample) {
+        if t.pitch is .None { t.samples = 0 }
+        t.recent[t.samples % 5] = sample
+        t.samples += 1
+        let n = std.num.min(t.samples, 5)
+        let lo = sample
+        let hi = sample
+        let sum: f32 = 0.0
+        for i in 0..n {
+            lo = std.num.min(lo, t.recent[i])
+            hi = std.num.max(hi, t.recent[i])
+            sum += t.recent[i]
+        }
+        next = if hi - lo <= 0.35 { .Some(sum / n.to_f32()) } else { .None }
+    }
+    if next is .Some(q) {
+        let p = t.pitch ?? q
+        let alpha: f32 = if (p - q).abs() > 0.08 { 0.7 } else { 0.43 }
+        let smooth = p + alpha * (q - p)
+        t.pitch = .Some(smooth)
+        t.missed = 0
+        let (_, cents) = nearest_string(smooth)
+        let (_, measured) = nearest_string(q)
+        t.steady = if cents.abs() <= 10.0 && measured.abs() <= 10.0 { t.steady + 1 } else { 0 }
+        t.off_target = if cents.abs() > 14.0 && measured.abs() > 14.0 { t.off_target + 1 } else { 0 }
+    } else {
+        t.steady = 0
+        t.off_target = 0
+        t.missed += 1
+        if t.missed >= 12 || t.poly() { t.pitch = .None }
+    }
+}

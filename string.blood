@@ -1,0 +1,112 @@
+/// One plucked steel string. Its ring times and brightness are set against recordings of two real guitars.
+///
+/// A string swings in two directions. Across the top it drives the wood and dies fast; along the top it rings on.
+/// Each is a loop one period long that loses a little on every lap, the high notes in it most. The library's own
+/// string (`audio.PluckVoice`) stops within 4 seconds and starts from noise, so its overtones differ on every pluck.
+namespace blunder
+
+const LOOP_N: u64 = 2048
+const LOOP_MASK: u64 = 2047
+
+priv struct Loop {
+    ring: Vec<f32>
+    head: u64 = 0
+    len: u64 = 1
+    /// Tunes the loop between two whole samples.
+    fine: f32 = 0.0
+    x1: f32 = 0.0
+    y1: f32 = 0.0
+    side: f32 = 0.0
+    mid: f32 = 0.0
+}
+
+/// `t60`: seconds until the lowest tone is 60 dB down. `dull`: how fast the high tones go.
+priv fn Loop.tune(mut l: Loop, hz: f32, t60: f32, dull: f32) {
+    let period = RATE_F / hz
+    let whole = std.f32.floor(period - 0.5)
+    let rest = period - whole
+    let w = std.f32.TAU / period
+    l.len = whole.to_u64()
+    l.fine = std.f32.sin(0.5 * (1.0 - rest) * w) / std.f32.sin(0.5 * (1.0 + rest) * w)
+    // The same loss each second, whatever the pitch, so less each lap on a high string.
+    let s = std.num.clamp(dull / hz, 0.01, 0.48)
+    let keep = std.num.min(0.99998, std.f32.exp(-6.9078 / (hz * t60)) / (1.0 - s + s * std.f32.cos(w)))
+    l.side = keep * s * 0.5
+    l.mid = keep * (1.0 - s)
+}
+
+priv fn Loop.step(mut l: Loop) -> f32 {
+    let at = l.head + LOOP_N - l.len
+    let x = l.side * (l.ring[(at + 1) & LOOP_MASK] + l.ring[(at - 1) & LOOP_MASK]) + l.mid * l.ring[at & LOOP_MASK]
+    let y = l.fine * (x - l.y1) + l.x1
+    l.x1 = x
+    l.y1 = y
+    l.ring[l.head & LOOP_MASK] = y
+    l.head = (l.head + 1) & LOOP_MASK
+    y
+}
+
+pub struct Plucked {
+    across: Loop
+    along: Loop
+    on: bool = false
+    age: u64 = 0
+    /// The pick leaving the string.
+    pick: f32 = 0.0
+    pick_lp: f32 = 0.0
+    seed: u64 = 1
+}
+
+pub fn Plucked.new() -> Plucked {
+    Plucked { across: Loop { ring: Vec.filled(LOOP_N, 0.0) }, along: Loop { ring: Vec.filled(LOOP_N, 0.0) } }
+}
+
+pub fn Plucked.reset(mut p: Plucked) { p.on = false }
+
+/// Plucks it at `place`, a part of its length from the bridge. A harder pluck (`vel`) is louder and brighter.
+/// `ring` stretches how long it sounds.
+pub fn Plucked.pluck(mut p: Plucked, hz: f32, vel: f32, place: f32, ring: f32, seed: u64) {
+    // Low strings ring longer.
+    let long = 10.0 * std.f32.sqrt(std.f32.sqrt(110.0 / hz)) * ring
+    p.along.tune(hz, long, 15.0)
+    // Half a cent apart, so the two drift in and out of step.
+    p.across.tune(hz * 0.9997, long * 0.32, 40.0)
+    // A plucked string pushes the bridge one way for a part of each period and the other way for the rest.
+    let n = p.along.len + 2
+    let edge = place * n.to_f32()
+    let soft = 1.0 - std.f32.exp(-std.f32.TAU * (3000.0 + 6000.0 * vel) / RATE_F)
+    let (a, b): (f32, f32) = (0.0, 0.0)
+    for lap in 0..3u64 {
+        for i in 0..n {
+            let x = if i.to_f32() < edge { 1.0 - place } else { -place }
+            a += soft * (x - a)
+            b += soft * (a - b)
+            if lap == 2 { p.along.ring[i] = b * vel; p.across.ring[i] = b * vel }
+        }
+    }
+    for i in n..LOOP_N { p.along.ring[i] = 0.0; p.across.ring[i] = 0.0 }
+    p.along.head = n
+    p.across.head = n
+    p.along.x1 = 0.0
+    p.along.y1 = 0.0
+    p.across.x1 = 0.0
+    p.across.y1 = 0.0
+    p.age = 0
+    p.pick = vel * 0.60
+    p.pick_lp = 0.0
+    p.seed = seed
+    p.on = true
+}
+
+pub fn Plucked.step(mut p: Plucked) -> f32 {
+    if !p.on { return 0.0 }
+    let v = p.across.step() * 0.62 + p.along.step() * 0.38
+    if p.age >= 480 { return v }
+    // The first hundredth of a second: the string gets going, and the pick clicks off it.
+    p.age += 1
+    p.seed = (p.seed * 1664525 + 1013904223) % 4294967296
+    let noise = ((p.seed >> 16) & 0xffff).to_f32() / 32768.0 - 1.0
+    p.pick_lp += 0.50 * (noise - p.pick_lp)
+    p.pick *= 0.990
+    v * std.num.min(1.0, p.age.to_f32() / 36.0) + p.pick_lp * p.pick
+}

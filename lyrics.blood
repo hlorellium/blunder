@@ -1,0 +1,139 @@
+/// Offline lyrics live beside each chart, with the same base name.
+/// Supports both standard line-synced `.lrc` (`[mm:ss.xx]line`) and enhanced word-synced `.lrc`
+/// (`[mm:ss.xx]<mm:ss.xx>word <mm:ss.xx>word`), mapped onto the song's Beat Map.
+namespace blunder
+
+@derive(std.Json)
+pub struct LyricRequest { title: str, artist: str, path: str }
+
+priv fn lyric_path(path: str) -> str { "${part(path, 0, path.len() - 5)}.lrc" }
+
+priv fn has_words(song: Song) -> bool {
+    if !song.lyrics.is_empty() { return true }
+    for bar in song.bars { if !bar.words.is_empty() { return true } }
+    false
+}
+
+priv fn missing_lyrics(songs: Vec<Entry>) -> Vec<LyricRequest> needs { std.sys.Fs } {
+    let requests: Vec<LyricRequest> = []
+    for e in songs {
+        if !e.error.is_empty() || !e.path.ends_with(".song") || e.song.title.is_empty() || e.song.artist.is_empty() { continue }
+        if e.song.hits.is_empty() || !e.song.tones.is_empty() || has_words(e.song) { continue }
+        let path = lyric_path(e.path)
+        if std.sys.Fs.exists(path) ?? true { continue }
+        requests.push(LyricRequest { title: e.song.title.clone(), artist: e.song.artist.clone(), path: move path })
+    }
+    requests
+}
+
+/// Parses enhanced LRC word tags `<mm:ss.xx>word` inside a line. Returns empty if not enhanced.
+priv fn parse_enhanced_words(text: str) -> Vec<(f32, str)> {
+    let out: Vec<(f32, str)> = []
+    if !text.contains("<") || !text.contains(">") { return out }
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) != '<' { i += 1; continue }
+        let close = i + 1
+        while close < text.len() && text.byte(close) != '>' { close += 1 }
+        if close >= text.len() { break }
+        let ts = part(text, i + 1, close)
+        let next = close + 1
+        while next < text.len() && text.byte(next) != '<' { next += 1 }
+        let word = part(text, close + 1, next).trim()
+        if parse_timestamp(ts) is .Some(secs) && !word.is_empty() {
+            out.push((secs, word))
+        }
+        i = next
+    }
+    out
+}
+
+/// Strips enhanced `<mm:ss.xx>` tags into plain space-separated words.
+priv fn plain_from_enhanced(tagged: Vec<(f32, str)>) -> str {
+    let out = ""
+    for i in 0..tagged.len() {
+        if i > 0 { out.push(" ") }
+        out.push(tagged[i].1)
+    }
+    out
+}
+
+/// LRC times refer to a recording. Uses the song's Beat Map (`song.sync`) when present; otherwise
+/// anchors the first vocal after any marked `[Intro]` bars and converts using the chart's tempo.
+/// Populates both `song.lyrics` (fractional beat phrases/words) and `song.bars[b].words`.
+pub fn apply_lyrics(mut song: Song, lrc: str) {
+    if has_words(song) || song.bars.is_empty() { return }
+    let intro: u64 = 0
+    for bar in song.bars { if bar.section.lower() != "intro" { break }; intro += 1 }
+    let total_beats = song.beats()
+    // Each cue: `(beat, plain_text, enhanced_word_beats)`
+    let cues: Vec<(f32, str, Vec<(f32, str)>)> = []
+    let shift_beats: f32 = 0.0
+    let auto_anchor = song.sync.is_empty() && intro > 0 && intro < song.bars.len()
+    for raw in lrc.lines() {
+        let line = raw.trim()
+        if !line.starts_with("[") { continue }
+        let end = line.find("]") ?? 0
+        if end < 2 { continue }
+        let tag = part(line, 1, end)
+        let body = part(line, end + 1, line.len()).trim()
+        if tag.starts_with("ti:") && part(tag, 3, tag.len()).trim().lower() != song.title.lower() { return }
+        if tag.starts_with("ar:") && part(tag, 3, tag.len()).trim().lower() != song.artist.lower() { return }
+        if !tag.contains(":") || body.is_empty() { continue }
+        let .Some(secs) = parse_timestamp(tag) else { continue }
+        let beat = song.beat_of_secs(secs)
+        if cues.is_empty() && auto_anchor { shift_beats = song.meter.start(intro) - beat }
+        let at_beat = beat + shift_beats
+        let enhanced = parse_enhanced_words(body)
+        if !enhanced.is_empty() {
+            let timed: Vec<(f32, str)> = []
+            for (ws, wtext) in enhanced {
+                timed.push((song.beat_of_secs(ws) + shift_beats, wtext.clone()))
+            }
+            cues.push((at_beat, plain_from_enhanced(enhanced), move timed))
+        } else {
+            cues.push((at_beat, body, []))
+        }
+    }
+    for i in 0..cues.len() {
+        let (beat, plain, timed) = cues[i].clone()
+        if beat >= total_beats + 0.5 { continue }
+        let next_beat = if i + 1 < cues.len() { cues[i + 1].0 } else { total_beats }
+        let dur = std.num.clamp(next_beat - beat, 0.5, song.meter.beats * 2.0)
+        // Build beat-timed `Phrase` + `Word` entries.
+        let p_words: Vec<Word> = []
+        if !timed.is_empty() {
+            for j in 0..timed.len() {
+                let wb = timed[j].0
+                let w_end = if j + 1 < timed.len() { timed[j + 1].0 } else { beat + dur }
+                let wd = std.num.max(0.15, w_end - wb)
+                p_words.push(Word { text: timed[j].1.clone(), beat: wb, beats: wd })
+            }
+        } else {
+            let ws = words_of(plain)
+            if !ws.is_empty() {
+                let step = dur / ws.len().to_f32()
+                for j in 0..ws.len() { p_words.push(Word { text: ws[j].clone(), beat: beat + j.to_f32() * step, beats: step }) }
+            }
+        }
+        if !p_words.is_empty() {
+            song.lyrics.push(Phrase { beat, beats: dur, words: move p_words })
+        }
+        // Project into `bar.words` for bar-level views and backwards compatibility.
+        let bar = std.num.max(0.0, beat / song.meter.beats + 0.5).to_u64()
+        if bar >= song.bars.len() { continue }
+        let words = words_of(plain)
+        let span: u64 = 1
+        if i + 1 < cues.len() {
+            let next_bar = std.num.max(0.0, cues[i + 1].0 / song.meter.beats + 0.5).to_u64()
+            if next_bar >= bar + 2 && bar + 1 < song.bars.len() && words.len() > 2 { span = 2 }
+        }
+        for j in 0..words.len() {
+            let b = bar + j * span / words.len()
+            if b < song.bars.len() {
+                if !song.bars[b].words.is_empty() { song.bars[b].words.push(" ") }
+                song.bars[b].words.push(words[j])
+            }
+        }
+    }
+}

@@ -1,0 +1,238 @@
+/// What there is to pick up: a song is a sheet of music, a chord is a card. The cards lie by the board, which says
+/// what is there. The sheets lie on the club table (table.blood).
+namespace blunder
+
+pub fn App.on_shelf(a: App) -> bool { a.screen == .Home && (a.home_tab == .Songs || a.home_tab == .Chords) }
+
+/// How many of a song's chords the player knows, and how many there are.
+pub fn App.ready(a: App, song: Song) -> (u64, u64) {
+    let all = song.chords()
+    let n: u64 = 0
+    for c in all { if a.did(.Learn(c)) { n += 1 } }
+    (n, all.len())
+}
+
+/// The chords on the player's path, in its order, and any others they know.
+pub fn App.my_chords(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in a.path() { if s is .Learn(c) { if !out.contains(c) { out.push(c) } } }
+    for c in a.chord_list() { if a.did(.Learn(c)) && !out.contains(c) { out.push(c) } }
+    out
+}
+
+pub fn draw_shelf(a: App, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let (x, _, k) = board_place(w, h)
+    let g = grown(w, h)
+    let left = x + (BOARD_W + 42.0) * k
+    let room = w - left - 26.0 * g
+    // With many songs the path is long, so it's worked out once.
+    let mine = a.my_chords()
+    v.stack("shelf", ui.Box { h: .Fill }) { mut v =>
+        v.row("papers", ui.Box { h: .Fill, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.scroll("pile", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                v.spacer("above", .Hug, .Fixed { pt: 40.0 * g })
+                chord_cards(a, mut v, if a.all_chords { a.chord_list() } else { mine.clone() }, room, g)
+                v.spacer("below", .Hug, .Fixed { pt: 30.0 * g })
+            }
+        }
+        on_board(mut v) { mut v =>
+            v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => chalk_btn(mut v, "back", "← blunder", 19.0, c_chalk(), .Go(.Home)) }
+            chords_board(a, mut v, mine.len())
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Home))
+}
+
+priv fn chords_board(a: App, mut v: ui.View<Msg>, mine: u64) {
+    let n: u64 = 0
+    for c in a.chord_list() { if a.did(.Learn(c)) { n += 1 } }
+    chalk(mut v, "title", "Chords", 66.0, c_chalk())
+    chalk(mut v, "sub", if n == 0 { "Start with the first card." } else if n == 1 { "You know one of them." } else { "You know $n of them." }, 18.0, c_chalk_dim())
+    v.spacer("air", .Hug, .Fixed { pt: 10.0 })
+    chalk_rule(mut v, "r1", 344.0, c_chalk().with_alpha(0.55))
+    song_line(mut v, "mine", if a.songs.is_empty() { "To start with" } else { "For my songs" }, "$mine", !a.all_chords, .AllChords(false))
+    song_line(mut v, "all", "All of them", "${a.chord_list().len()}", a.all_chords, .AllChords(true))
+    chalk_rule(mut v, "r2", 344.0, c_chalk().with_alpha(0.55))
+    song_line(mut v, "easy", "Easy shapes", "", a.easy, .SetEasy(true))
+    song_line(mut v, "full", "Full shapes", "", !a.easy, .SetEasy(false))
+}
+
+/// How a sheet lies: a little askew, each its own way.
+priv fn askew(i: u64) -> f32 { [-0.9f32, 0.6, -0.3, 1.0, -0.6, 0.3, 0.8][i % 7] }
+
+pub fn song_sheets(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    let gap = 20.0 * g
+    if a.songs.is_empty() {
+        sheet(mut v, "none", 0, Sheet { w: 330.0, h: 74.0, g, seed: 7, lean: -0.8, lands: a.lands(1) }, .None) { mut v, p => let _ = p.write(mut v, "t", "No songs yet. Drop one here.", 22.0, 28.0, 290.0, 22.0, .Marker, c_ink()) }
+        return
+    }
+    let columns = std.num.clamp(((room + gap) / (218.0 * g + gap)).to_u64(), 1, 4)
+    let w = (room - gap * (columns - 1).to_f32()) / columns.to_f32()
+    let order = a.song_order()
+    for r in 0..(order.len() + columns - 1) / columns {
+        v.row_ix(r, ui.Box { w: .Hug, gap }) { mut v =>
+            for c in 0..columns { if r * columns + c < order.len() { song_sheet(a, mut v, order[r * columns + c], r * columns + c, w, g) } }
+        }
+        v.spacer("s$r", .Hug, .Fixed { pt: gap })
+    }
+}
+
+/// The song being learned first, then in the order that suits the player.
+pub fn App.song_order(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if a.daily_song() is .Some(i) { out.push(i) }
+    for i in 0..a.songs.len() { if !out.contains(i) { out.push(i) } }
+    out
+}
+
+priv fn song_sheet(a: App, mut v: ui.View<Msg>, i: u64, nth: u64, w: f32, g: f32) {
+    let e = a.songs[i]
+    let k = Sheet { w: w / g, h: 196.0, g, seed: paper_seed(e.slug), lean: askew(nth), lands: a.lands(1 + nth) }
+    sheet(mut v, "song", i, k, .Some(.Open(.Song(e.slug.clone(), false)))) { mut v, p =>
+        v.shared("sheet:${e.slug}")
+        let (left, room) = (17.0f32, k.w - 34.0)
+        let _ = p.write(mut v, "t", if e.song.title.is_empty() { e.slug.clone() } else { e.song.title.clone() }, left, 19.0, room, 25.0, .Marker, c_ink())
+        let _ = p.write(mut v, "by", e.song.artist, left, 43.0, room, 15.0, .Pencil, c_ink_dim())
+        if !e.error.is_empty() {
+            let lines = wrapped(mut v, e.error, room, 15.0, .Marker)
+            for n in 0..std.num.min(lines.len(), 5) { let _ = p.write(mut v, "bad$n", lines[n], left, 74.0 + 19.0 * n.to_f32(), room, 15.0, .Marker, c_ink_red()) }
+            return
+        }
+        opening(a, mut v, p, e.song, left, 70.0, room)
+        let (n, all) = a.ready(e.song)
+        let best = a.progress.best_of(e.slug)
+        let x = left
+        if best > 0 { p.draw(mut v, "star") { mut m => m.star(left + 8.0, 171.0, 9.0) }; x += 23.0 }
+        let end = if a.daily_song() == .Some(i) { p.tag(mut v, "mine", "learning", k.w - 15.0, 166.0, 15.0) } else { k.w - 15.0 }
+        let (yours, bars) = a.bars_yours(e.song)
+        let how = if best > 0 { "$best% in time" } else if all == 0 { "Single notes" } else if yours > 0 && a.heard_of(e.song) { if yours == bars { "All $bars bars" } else { "$yours of $bars bars" } } else if n == all { "All $all chords" } else { "$n of $all chords" }
+        let _ = p.write(mut v, "how", how, x, 166.0, end - x - 6.0, 16.0, .Marker, if all > 0 && (if a.heard_of(e.song) { yours == bars } else { n == all }) { c_ink_green() } else { c_ink_dim() })
+    }
+}
+
+/// A thing keeps its own sheet of paper, wherever it lies.
+priv fn paper_seed(name: str) -> u64 {
+    let out: u64 = 7
+    for i in 0..name.len() { out = (out * 31 + name.byte(i).to_u64()) % 9973 }
+    out
+}
+
+/// How the song begins: its first bars with their chords, and the tune if the song has one, or else a slash for
+/// each tap of the foot. The chords still to learn are lighter.
+priv fn opening(a: App, mut v: ui.View<Msg>, p: Page, song: Song, left: f32, y: f32, w: f32) {
+    let m = song.meter
+    let from: u64 = 0
+    if !song.hits.is_empty() { from = song.hits[0].bar } else if !song.tones.is_empty() { from = song.tones[0].bar }
+    // Notes need more room than slashes.
+    let n = std.num.clamp(song.bars.len() - from, 1, if song.tones.is_empty() { 4 } else { 2 })
+    let bar_w = w / n.to_f32()
+    // A chord is written where it changes.
+    let names: Vec<(f32, u64)> = []
+    for h in song.hits { if h.bar >= from && h.bar < from + n && (names.is_empty() || names[names.len() - 1].1 != h.chord) { names.push((left + bar_w * (h.beat / m.beats - from.to_f32()) + 3.0, h.chord)) } }
+    let gap: f32 = 6.5
+    let top = y + 32.0
+    let low = top + 4.0 * gap
+    p.draw(mut v, "staff") { mut d =>
+        for i in 0..5u64 { d.line(left, top + i.to_f32() * gap, left + w, top + i.to_f32() * gap, 1.0, c_ink_dim().with_alpha(0.55)) }
+        for b in 1..n + 1 { let x = left + bar_w * b.to_f32(); d.line(x, top, x, low, 1.3, c_ink_dim()) }
+        if song.tones.is_empty() {
+            let taps = m.slots / m.pulse
+            for i in 0..n * taps {
+                let x = left + bar_w * (i.to_f32() + 0.5) / taps.to_f32()
+                d.line(x - 3.4, low - gap, x + 3.4, top + gap, 2.0, c_ink().with_alpha(0.62))
+            }
+        }
+        for t in song.tones {
+            if t.note < 0 || t.bar < from || t.bar >= from + n { continue }
+            let (step, _) = staff_step(t.note + 12)
+            // E4, the bottom line, is 30 steps above C0.
+            let up = step - 30
+            let x = left + bar_w * (t.bar - from).to_f32() + 9.0 + (bar_w - 11.0) * (t.beat - m.start(t.bar)) / m.beats
+            let y = low - up.to_f32() * gap / 2.0
+            let ledger: i64 = -2
+            while ledger >= up { let ly = low - ledger.to_f32() * gap / 2.0; d.line(x - 6.0, ly, x + 6.0, ly, 1.0, c_ink_dim()); ledger -= 2 }
+            d.line(x - 1.2, y + 0.5, x + 1.2, y - 0.5, 5.8, c_ink())
+            if t.beats >= 2.0 { d.line(x - 1.2, y + 0.5, x + 1.2, y - 0.5, 2.8, c_paper()) }
+            if t.beats < 4.0 {
+                let side: f32 = if up < 4 { 1.0 } else { -1.0 }
+                let sx = x + 3.6 * side
+                let ey = y - 18.0 * side
+                d.line(sx, y, sx, ey, 1.3, c_ink())
+                if t.beats < 1.0 { d.line(sx, ey, sx + 5.0, ey + 7.0 * side, 1.6, c_ink()) }
+            }
+        }
+    }
+    for i in 0..names.len() {
+        let (x, chord) = names[i]
+        let end = if i + 1 < names.len() { names[i + 1].0 } else { left + w }
+        let _ = p.write(mut v, "c$i", chord_name(chord), x, y + 10.0, end - x - 3.0, 20.0, .Marker, if a.holds(chord) { club_blue() } else { ui.Color.mix_srgb(club_blue(), c_paper(), 0.42) })
+    }
+}
+
+priv fn chord_cards(a: App, mut v: ui.View<Msg>, all: Vec<u64>, room: f32, g: f32) {
+    let gap = 18.0 * g
+    let columns = std.num.clamp(((room + gap) / (150.0 * g + gap)).to_u64(), 1, 6)
+    let w = (room - gap * (columns - 1).to_f32()) / columns.to_f32()
+    let next: Option<u64> = .None
+    for c in all { if next is .None && !a.did(.Learn(c)) { next = .Some(c) } }
+    for r in 0..(all.len() + columns - 1) / columns {
+        v.row_ix(r, ui.Box { w: .Hug, gap }) { mut v =>
+            for c in 0..columns { if r * columns + c < all.len() { chord_card(a, mut v, all[r * columns + c], r * columns + c, w, g, next) } }
+        }
+        v.spacer("s$r", .Hug, .Fixed { pt: gap })
+    }
+}
+
+priv fn chord_card(a: App, mut v: ui.View<Msg>, ix: u64, nth: u64, w: f32, g: f32, next: Option<u64>) {
+    let c = shape(ix, a.easy)
+    let n = c.fingers_used()
+    let k = Sheet { w: w / g, h: 214.0, g, seed: 101 + ix, stock: .Card(.Cream), lean: askew(nth) }
+    sheet(mut v, "chord", ix, k, .Some(.Open(.Learn(ix)))) { mut v, p =>
+        let end = k.w - 13.0
+        if a.did(.Learn(ix)) { p.draw(mut v, "star") { mut m => m.star(k.w - 26.0, 28.0, 11.0) }; end -= 28.0 }
+        else if next == .Some(ix) { end = p.tag(mut v, "next", "next", k.w - 13.0, 21.0, 15.0) }
+        let _ = p.write(mut v, "n", c.name, 16.0, 17.0, end - 20.0, 35.0, .Marker, club_blue())
+        p.chord(mut v, c, k.w * 0.5, 56.0, std.num.min(118.0, k.w - 40.0))
+        let how = if has_easy(ix) && a.easy { "easy, ${fingers_words(n)}" } else { fingers_words(n) }
+        let _ = p.write(mut v, "f", how, 16.0, 188.0, k.w - 32.0, 15.5, .Pencil, c_ink_dim())
+        p.hang(mut v, k.seed)
+    }
+}
+
+priv fn fingers_words(n: u64) -> str { if n == 1 { "1 finger" } else { "$n fingers" } }
+
+/// What the song asks for, step by step: what's done, and what comes next.
+pub fn road_slip(a: App, mut v: ui.View<Msg>, song: Song) {
+    let steps = road(song)
+    if steps.is_empty() { return }
+    let done: u64 = 0
+    let next: Option<u64> = .None
+    for i in 0..steps.len() { if a.did(steps[i]) { done += 1 } else if next is .None { next = .Some(i) } }
+    note(mut v, "road", 266.0, 0.9) { mut n =>
+        n.hang()
+        n.line("On the way there", 21.0, .Marker, c_ink())
+        n.gap()
+        n.beside()
+        n.line("$done of ${steps.len()}", 16.0, .Pencil, c_ink_dim())
+        let .Some(at) = next else { n.line("You know everything it takes.", 17.0, .Marker, c_ink_green()); return }
+        // The one before, for a sense of getting somewhere, and what's ahead.
+        let from = if at > 0 { at - 1 } else { 0u64 }
+        let to = std.num.min(from + 7, steps.len())
+        for i in from..to {
+            let well = a.did(steps[i])
+            let now = i == at
+            n.draw(16.0, 16.0) { mut m =>
+                let at = [pt(2.0, 3.0), pt(13.0, 2.0), pt(14.0, 13.0), pt(3.0, 14.0)]
+                for k in 0..4u64 { m.line(at[k].x, at[k].y, at[(k + 1) % 4].x, at[(k + 1) % 4].y, 1.6, c_ink_dim()) }
+                if well { m.line(4.0, 8.0, 7.0, 12.0, 2.6, c_ink_green()); m.line(7.0, 12.0, 15.0, 1.0, 2.6, c_ink_green()) }
+            }
+            let (title, _) = step_title(a, steps[i])
+            n.beside()
+            n.line(title, 17.5, .Marker, if well { c_ink_dim() } else { c_ink() })
+            if now { n.gap(); n.beside(); n.line("→", 17.5, .Marker, c_ink()) }
+            n.pick(now, .Open(steps[i].clone()))
+        }
+        if to < steps.len() { n.line("and ${steps.len() - to} more", 16.0, .Pencil, c_ink_dim()) }
+    }
+}

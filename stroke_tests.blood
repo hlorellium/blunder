@@ -1,0 +1,75 @@
+namespace blunder
+
+test "stroke plan balances direction within articulation and varies mixed prompts by session" {
+    let a = Check.stroke_check(Ear.new(), "one", 4, false)
+    let b = Check.stroke_check(Ear.new(), "two", 18, false)
+    assert a.strokes.plan.len() == 108
+    let different = false
+    for muted in [true, false] {
+        for sweep in [Sweep.Up, Sweep.Down] {
+            let counts: [u64; 4] = [0; 4]
+            for i in 0..a.strokes.plan.len() {
+                let p = a.strokes.plan[i]
+                if p.muted != muted || p.requested != sweep { continue }
+                if p.block == .Single { counts[0] += 1 }
+                else if p.block == .Randomized {
+                    counts[1] += 1
+                    if p.requested != b.strokes.plan[i].requested { different = true }
+                } else if p.bpm == 60 { counts[2] += 1 }
+                else if p.bpm == 100 { counts[3] += 1 }
+            }
+            assert counts == [15, 4, 4, 4]
+        }
+    }
+    assert different
+    let fast = a.strokes.plan[68]
+    assert !fast.irregular(.None) && !fast.irregular(.Some(14400))
+    assert fast.irregular(.Some(28800)) && fast.irregular(.Some(7000))
+    assert !a.strokes.plan[0].irregular(.Some(28800))
+}
+
+test "attack measurements preserve spectral order and flag silence and clipping" {
+    let x: Vec<f32> = Vec.filled(STROKE_SIZE, 0.0)
+    assert measure_stroke(x.view_of()[0..100]) is .None
+    let .Some(silent) = measure_stroke(x.view_of()) else { assert false; return }
+    assert !silent.distinct && silent.peak == 0.0
+    for i in STROKE_LEAD..STROKE_SIZE {
+        let hz: f32 = if i < STROKE_LEAD + 2400 { 375.0 } else { 6000.0 }
+        x[i] = 0.5 * std.f32.sin(std.f32.TAU * (i - STROKE_LEAD).to_f32() * hz / RATE_F)
+    }
+    x[STROKE_LEAD + 100] = 1.0
+    let .Some(p) = measure_stroke(x.view_of()) else { assert false; return }
+    assert p.clipped == 1 && p.distinct && p.frames.len() == 51
+    assert p.frames[10].low > 0.95 && p.frames[40].high > 0.95
+    assert p.frames[10].ms == 20 && p.frames[50].ms == 100
+}
+
+test "muted stroke capture aligns an attack across callback boundaries and replays without a prompt" {
+    provide { std.sys.MemFs, Network } {
+        let e = Ear.new()
+        let c = Check.stroke_check(e, "first", 7, false)
+        let band = Band.new()
+        band.chuck()
+        let sound = band.mix(24000)
+        let hits: u64 = 0
+        for i in 0..90u64 {
+            let chunk: Vec<f32> = Vec.filled(800, 0.0)
+            if i >= 65 { for j in 0..800u64 { chunk[j] = sound[(i - 65) * 800 + j] } }
+            let _ = e.feed(chunk.view_of())
+            if c.hear(e, chunk.view_of(), 1.0 / 60.0) is .Some(clip) {
+                c.keep("/h", clip)?
+                hits += 1
+            }
+        }
+        assert hits == 1 && c.count() == 1 && c.at == 1
+        let trial = std.json.decode<StrokeTrial>(std.sys.Fs.read_text("/h/stroke-checks/first/stroke-1.json")?)?
+        assert trial.prompt.muted && trial.prompt.requested == .Down && !trial.demo
+        let wav = read_wav_pcm16(c.sound(0))?
+        let .Some(profile) = measure_stroke(wav.view_of()) else { assert false; return }
+        assert profile.distinct && std.json.encode(profile) == std.json.encode(trial.measurement)
+        let path = c.sound(0)
+        c.skip()
+        c.redo()?
+        assert c.at == 0 && c.count() == 0 && !std.sys.Fs.exists(path)?
+    }
+}

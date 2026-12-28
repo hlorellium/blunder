@@ -1,0 +1,170 @@
+/// Architectural invariants, DSP ring-buffer wraparound, fret 6–7 verification,
+/// NeckFrame projection purity, and headless end-to-end daily practice tests.
+namespace blunder
+
+test "circular ring buffer wraps cleanly across multiple FFT windows and irregular chunk sizes" {
+    let e = Ear.new()
+    e.engine = .Strings
+    // Feed >3x FFT_N of silence, then a chord, in irregular chunk sizes.
+    let quiet: Vec<f32> = Vec.filled(26000, 0.0)
+    let at: u64 = 0
+    let sizes: [u64; 5] = [137, 513, 1024, 2048, 333]
+    let k: u64 = 0
+    while at < quiet.len() {
+        let step = std.num.min(sizes[k % 5], quiet.len() - at)
+        let _ = e.feed(quiet.view_of()[at..at + step])
+        at += step
+        k += 1
+    }
+    let sound = strum(shape(AM, false), 0.5, 19)
+    at = 0
+    while at < sound.len() {
+        let step = std.num.min(sizes[k % 5], sound.len() - at)
+        let _ = e.feed(sound.view_of()[at..at + step])
+        at += step
+        k += 1
+    }
+    assert e.is_chord(AM)
+    // Also verify `recent` circular buffer wraps beyond RECENT_CAP cleanly.
+    let n_ear = Ear.new()
+    n_ear.engine = .Neural
+    let _ = n_ear.feed(quiet)
+    let _ = n_ear.feed(sound)
+    assert n_ear.recent_len == 32768
+    let copied = n_ear.copy_recent(15360)
+    assert copied == 15360
+}
+
+test "frets 6 and 7 on high E are verified by Notes instead of silently trusted" {
+    // B triad (xxx447): B3, D#4, B4 (MIDI 71). Open high E (MIDI 64) is not in the chord.
+    let (ix, why) = own_chord("B", "xxx447", "000124")
+    assert why == ""
+    let c = shape(ix, false)
+    assert c.note(5) == .Some(71)
+    // With fret 7 lifted to open high E (MIDI 64), Notes.strings must detect the open slip.
+    let lifted = shape(ix, false)
+    lifted.frets[5] = 0
+    let e = Ear.new()
+    e.engine = .Strings
+    e.easy = false
+    e.also = [ix]
+    let _ = e.feed(strum(lifted, 0.5, 31))
+    assert e.notes.strings(c)[5] == .Open
+}
+
+test "async neural inference completes and matches chord recognition" {
+    provide { Network } {
+        Network.warm()
+        // Wait for background model load (instant with precompiled model).
+        let ready = false
+        for _ in 0..2000u64 {
+            let st = Network.status()
+            if st == 1i32 { ready = true; break }
+            if st < 0i32 { break }
+            let _ = Network.ready()
+        }
+        assert ready
+        let e = Ear.new()
+        e.engine = .Neural
+        e.easy = false
+        let sound = strum(shape(0, false), 0.5, 17)
+        let at: u64 = 0
+        while at + 1024 <= sound.len() {
+            let _ = e.feed(sound.view_of()[at..at + 1024])
+            e.ask_network_live()
+            at += 1024
+        }
+        // Poll until background GCD job finishes.
+        for _ in 0..50000u64 {
+            e.ask_network_live()
+            if !e.notes.pending { break }
+        }
+        assert !e.notes.pending && e.notes.count > 0 && e.is_chord(0)
+    }
+}
+
+test "Step.id round-trips through step_of for every step kind" {
+    let steps: Vec<Step> = [
+        .Tune,
+        .Learn(0),
+        .Learn(AM),
+        .Change(0, 1),
+        .Rhythm(0),
+        .Song("1-drunken-sailor", false),
+        .Song("1-drunken-sailor", true),
+    ]
+    for s in steps {
+        let parsed = step_of(s.id())
+        assert parsed is .Some(_)
+        if parsed is .Some(p) { assert p.id() == s.id() }
+    }
+}
+
+test "leaving a screen clears transient state from jam, pluck, and review" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("/nowhere", [], Progress { done: [], best: [] }, .Pretend)
+        a.update(.Go(.Jam), 0.0)
+        a.update(.JamToggle, 0.0)
+        a.reference(0, 40)
+        a.review.play_from = 0
+        a.review.play_to = 1000
+        assert a.jam.running && a.pluck.left > 0.0 && a.review.playing()
+        a.update(.Go(.Home), 0.0)
+        assert !a.jam.running && a.pluck.left == 0.0 && !a.review.playing()
+    }
+}
+
+test "neck_frame projects cameras, tints, and panel split purely across screens" {
+    let a = App.new("", [], Progress { done: [], best: [] }, .Listening)
+    let home = neck_frame(a, [0.0, 0.0, 800.0, 600.0], false)
+    assert home.camera == STUDIO_VIEW && home.split == 0.0
+
+    a.home_tab = .Songs
+    a.arrive()
+    let shelf = neck_frame(a, [0.0, 0.0, 800.0, 600.0], false)
+    assert shelf.camera == AWAY_VIEW && !shelf.hand && shelf.chalk[0] == 0.0
+    a.home_tab = .Chords
+    a.arrive()
+    assert neck_frame(a, [0.0, 0.0, 800.0, 600.0], false).camera == AWAY_VIEW
+
+    a.easy = false
+    a.open(.Change(AM, C_MAJOR))
+    let practice_f = neck_frame(a, [10.0, 20.0, 800.0, 600.0], true)
+    assert practice_f.camera == FRET_VIEW && practice_f.split == PANEL_SPLIT && practice_f.full
+    assert practice_f.tint[2] == TINT_PLANTED && practice_f.tint[4] == TINT_PLANTED
+
+    a.neck.watching = true
+    let watch_f = neck_frame(a, [10.0, 20.0, 800.0, 600.0], true)
+    assert watch_f.camera == HAND_VIEW && watch_f.split == 0.0
+
+    a.neck.watching = false
+    a.neck.focus = true
+    let focus_f = neck_frame(a, [10.0, 20.0, 800.0, 600.0], true)
+    assert focus_f.focus && focus_f.tint[2] == TINT_NATURAL
+}
+
+test "headless E2E: pretend player completes tuning and a chord lesson in daily practice" {
+    provide { std.sys.Host, Sound, Network } {
+        let sailor = Entry { slug: "1-drunken-sailor", path: "", song: parse_song(SAILOR)?, text: SAILOR }
+        let a = App.new("/nowhere", [sailor], Progress { done: [], best: [] }, .Pretend)
+        a.see_day(200)
+        a.update(.StartDaily, 0.0)
+        assert a.daily.active && a.screen == .Tuner
+
+        // Drive headless ticks until the pretend player tunes all 6 strings.
+        for _ in 0..1800u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.tuner.all_tuned() { break }
+        }
+        assert a.tuner.all_tuned() && a.progress.plan.tuned
+
+        // Advance to the first daily skill (Learn Em) and drive until done.
+        a.update(.NextStep, 0.0)
+        assert a.screen == .Learn && a.lesson.chord == 0
+        for _ in 0..1800u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.lesson.done { break }
+        }
+        assert a.lesson.done && a.progress.has("learn:Em") && a.part_well()
+    }
+}

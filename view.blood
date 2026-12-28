@@ -1,0 +1,133 @@
+/// Which view draws the screen, and the words several of them share.
+namespace blunder
+
+pub fn step_title(a: App, s: Step) -> (str, str) {
+    match s {
+        .Tune => ("Tune your guitar", "Two minutes, every time you play")
+        .Learn(c) => ("Learn ${chord_name(c)}", shape(c, a.easy).tip)
+        .Change(x, y) => ("${chord_name(x)} to ${chord_name(y)}", "${CHANGES_TO_PASS} clean changes, at your own pace")
+        .Rhythm(p) => ("Rhythm: ${PATTERNS[p].name}", PATTERNS[p].tip)
+        .Song(slug, in_time) => {
+            let name = slug.clone()
+            for e in a.songs { if e.slug == slug { name = e.song.title.clone() } }
+            if in_time { ("$name, in time", "At 70% speed with a groove") } else { ("Play $name", "The song waits for each chord") }
+        }
+    }
+}
+
+pub fn mic_line(mic: Mic) -> (str, ui.Color) {
+    match mic {
+        .Asking => ("Waiting for mic access", c_amber())
+        .Denied => ("Mic blocked — allow Blunder in System Settings", c_bad())
+        .Listening => ("Mic listening", c_good())
+        .Missing => ("Mic unavailable", c_bad())
+        .Muted => ("Mic muted", c_amber())
+        .Pretend => ("Pretend player", c_amber())
+    }
+}
+
+/// What a part of the day is about, in a few words.
+pub fn part_title(a: App, id: str) -> str {
+    if skill_of(id) is .Some(s) {
+        return match s {
+            .Learn(c) => chord_name(c)
+            .Change(x, y) => "${chord_name(x)} to ${chord_name(y)}"
+            .Rhythm(p) => PATTERNS[p].name.clone()
+            _ => ""
+        }
+    }
+    let (name, section) = piece_name(a, id)
+    if section == "" { name } else { "$name  ·  $section" }
+}
+
+/// A piece of a song: the song's title, and the section if it isn't the whole song.
+pub fn piece_name(a: App, id: str) -> (str, str) {
+    let (slug, section) = piece_of(id)
+    let name = slug.clone()
+    for e in a.songs { if e.slug == slug { name = e.song.title.clone() } }
+    (name, section)
+}
+
+/// What Blunder is doing while it plays a chord for the player, and what to get ready for.
+pub fn their_turn(s: Session) -> str {
+    let now = "Blunder plays ${chord_name(s.targets[s.at].chord)}."
+    if s.mine_next() is .Some(i) { "$now Get ready for ${chord_name(s.targets[i].chord)}." } else { "$now That was your last chord." }
+}
+
+priv fn kind_name(k: Kind) -> str { match k { .Again => "Again", .Work => "Working on", .Play => "Play" } }
+
+/// Where in the day this is.
+pub fn part_label(a: App) -> str {
+    if a.daily.part is .Some(i) { "${kind_name(a.progress.plan.parts[i].kind)}  ·  ${i + 1} of ${a.progress.plan.parts.len()}" }
+    else { "Before you start" }
+}
+
+/// The same ways on, as slips of paper.
+pub fn paper_ways(a: App, mut v: ui.View<Msg>, well: bool) {
+    let left: u64 = 0
+    for p in a.progress.plan.parts { if !p.done { left += 1 } }
+    if well { paper_btn(mut v, "next", if a.daily.active && a.daily.part is .Some(_) && left == 0 { "Done for today →" } else { "Next →" }, true, 0.8, .NextStep) }
+    else if a.daily.active { paper_btn(mut v, "leave", if a.fair_try() { "Leave it for tomorrow →" } else { "Skip" }, a.fair_try(), 0.8, .NextStep) }
+}
+
+/// One step back. From a song's pages that is its board, if it has one.
+pub fn App.way_back(a: App) -> (str, Msg) {
+    if a.screen == .Check { return ("← Recordings", .ShowList) }
+    if a.screen == .Reading { return ("← Songs", .SetTab(.Songs)) }
+    if a.daily.active { return ("← Studio", .Go(.Home)) }
+    if a.screen != .Song {
+        return match a.place {
+            .Studio => ("← Studio", .Go(.Home))
+            .Chords => ("← Chords", .SetTab(.Chords))
+            .Song(slug) => ("← Song", .Open(.Song(slug.clone(), false)))
+        }
+    }
+    ("← Song", .ToggleSongSheet)
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let (grows, from_x, from_y) = a.step_seen(w, h)
+    let (wide, tall) = picture_size(w, h)
+    let step = v.style(ui.Style { scale: grows, anchor_x: from_x, anchor_y: from_y })
+    v.stack("picture", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: tall }, style: step }) { mut v =>
+        v.stack("words", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+            draw_screen(a, mut v)
+            if a.dropping {
+                v.col("drop", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    note(mut v, "slip", 0.0, -1.0) { mut n => n.line("Drop to add your songs", 31.0, .Marker, c_ink()) }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_screen(a: App, mut v: ui.View<Msg>) {
+    if a.neck.focus {
+        v.surface("guitar", NECK_SLOT, .Fill, .Fill)
+        v.key(.Escape, ui.Mods {}, .ToggleFocus)
+        v.key(.Space, ui.Mods {}, .HearIt)
+        return
+    }
+    if a.leaving() {
+        match a.written { .Nothing => {}, .Studio => draw_studio(a, mut v), .Song => draw_song_left(a, mut v) }
+        v.key(.Escape, ui.Mods {}, if a.written == .Song { Msg.ToggleSongSheet } else { Msg.Go(.Home) })
+        return
+    }
+    match a.station() {
+        .Table => { draw_table(a, mut v); return }
+        .Amp => { draw_amp(a, mut v); return }
+        .Tapes => { draw_tapes(a, mut v); return }
+        .Board => {}
+    }
+    if a.screen == .Home && a.home_tab == .Studio { draw_studio(a, mut v); return }
+    if a.on_shelf() { draw_shelf(a, mut v); return }
+    if a.paged() { draw_panels(a, mut v); return }
+    if a.screen == .Learn { draw_learn(a, mut v); return }
+    if a.screen == .Change { draw_watch(a, mut v); return }
+    if a.song_page() { draw_song_page(a, mut v); return }
+    if a.screen == .Reading { draw_reading(a, mut v); return }
+    if a.screen == .Rhythm { draw_rhythm(a, mut v); return }
+    if a.screen == .Tuner { draw_tuner(a, mut v); v.key(.Escape, ui.Mods {}, .Go(.Home)); return }
+    draw_check(a, mut v)
+}

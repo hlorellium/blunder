@@ -1,0 +1,383 @@
+/// The club's chalkboard, and the paper notes that lie on the picture. Chalk is for where you are and
+/// where you can go. Paper is for what to do now.
+namespace blunder
+
+pub const CHALK_FACE: u8 = 19u8
+/// For the notes, and for anything with a number in it: in the chalk lettering a 1 looks like an l.
+pub const MARKER_FACE: u8 = 20u8
+
+pub fn c_chalk() -> ui.Color { ui.Color.from_rgb(0xfff9ecu32, 1.0) }
+pub fn c_chalk_dim() -> ui.Color { ui.Color.from_rgb(0xc9d6c8u32, 1.0) }
+pub fn c_chalk_yellow() -> ui.Color { ui.Color.from_rgb(0xffe08au32, 1.0) }
+pub fn c_chalk_blue() -> ui.Color { ui.Color.from_rgb(0xb7dcf0u32, 1.0) }
+pub fn c_paper() -> ui.Color { ui.Color.from_rgb(0xf8ecd2u32, 1.0) }
+pub fn c_paper_gold() -> ui.Color { ui.Color.from_rgb(0xf2be52u32, 1.0) }
+pub fn c_ink() -> ui.Color { ui.Color.from_rgb(0x4a2f2au32, 1.0) }
+pub fn c_ink_dim() -> ui.Color { ui.Color.from_rgb(0x7d5d50u32, 1.0) }
+pub fn c_ink_red() -> ui.Color { ui.Color.from_rgb(0xb3261eu32, 1.0) }
+pub fn c_ink_green() -> ui.Color { ui.Color.from_rgb(0x2f6b3cu32, 1.0) }
+
+/// How far the board leans in the room's picture, in degrees.
+const BOARD_LEAN: f32 = -1.72
+/// The part of the board there is to write on, at the window's usual size.
+const BOARD_W: f32 = 344.0
+const BOARD_H: f32 = 512.0
+
+/// Where the writing starts and how big it is. The room's picture hangs from the window's top left and covers
+/// it, like `crop` in scene.metal, so the writing grows with the picture. It shrinks if the board runs out below, or
+/// if the guitar would lean over it.
+pub fn board_place(w: f32, h: f32) -> (f32, f32, f32) {
+    let k = std.num.max(w / 1180.0, h / 786.7)
+    let room = (h - 90.0 * grown(w, h) - 74.0 * k) / BOARD_H
+    (40.0 * k, 74.0 * k, std.num.clamp(std.num.min(room, w / 850.0), 0.5, k))
+}
+
+/// What the chalk's grain needs to know (see `chalk` in scene.metal): how far down the board is written on, and
+/// where the letters are that are big enough to be rough, as top, bottom and right. All 0 when nothing is written.
+/// Paper can lie on the rest of the board, and paper has no grain.
+pub fn App.chalk_marks(a: App) -> [f32; 4] {
+    if a.neck.focus || !a.at_board() { return [0.0; 4] }
+    if a.leaving() { return match a.written { .Nothing => [0.0; 4], .Studio => a.studio_marks(), .Song => a.song_marks() } }
+    match a.screen {
+        .Home => if a.on_shelf() { [BOARD_H, 28.0, 106.0, BOARD_W] } else if a.home_tab != .Studio { [0.0; 4] } else { a.studio_marks() }
+        .Tuner => [BOARD_H, 24.0, 326.0, 296.0]
+        .Rhythm => if a.rhythm.running { [0.0; 4] } else { [BOARD_H, 28.0, 106.0, BOARD_W] }
+        .Learn => name_marks(a.lesson.chord)
+        .Change => if a.neck.watching { [112.0, 26.0, 82.0, 330.0] } else { name_marks(a.drill.now()) }
+        .Song => {
+            if !a.song_page() { return [0.0; 4] }
+            if a.song_on() { return [104.0, 0.0, 43.0, 262.0] }
+            a.song_marks()
+        }
+        .Reading => [118.0, 28.0, 78.0, BOARD_W]
+        .Check => [124.0, 26.0, 92.0, 12.0 + 58.0 * a.check.name().len().to_f32()]
+        _ => [0.0; 4]
+    }
+}
+
+priv fn App.studio_marks(a: App) -> [f32; 4] { if a.daily.day_over { [BOARD_H, 38.0, 96.0, BOARD_W] } else { [BOARD_H, 8.0, 104.0, 284.0] } }
+
+priv fn App.song_marks(a: App) -> [f32; 4] {
+    // A long title is small, and has to stay easy to read.
+    let top: f32 = if a.play.session.done { 66.0 } else { 28.0 }
+    [BOARD_H, top, if a.songs[a.play.song].song.title.len() > 15 { top } else { top + 78.0 }, BOARD_W]
+}
+
+priv fn name_marks(chord: u64) -> [f32; 4] { [124.0, 26.0, 92.0, 12.0 + 58.0 * chord_name(chord).len().to_f32() * name_fit(chord)] }
+
+/// A long chord name is written smaller, to stay on the board.
+priv fn name_fit(chord: u64) -> f32 { std.num.min(1.0, 5.2 / chord_name(chord).len().to_f32()) }
+
+/// How wide a chord's name is, in ordinary letters. `#` and `m` take more room than the rest.
+pub fn name_width(chord: u64) -> f32 {
+    let name = chord_name(chord)
+    let out: f32 = 0.0
+    for i in 0..name.len() { out += if name.byte(i) == '#' || name.byte(i) == 'm' { 1.45 } else { 1.0 } }
+    out
+}
+
+/// Stable identity of what is written on the greenboard. Changing between two
+/// non-empty board pages triggers a felt-eraser wipe and staggered chalk rewrite;
+/// live updates on the same page (such as tuner pitch) keep the same identity.
+pub fn App.board_id(a: App) -> u64 {
+    if a.chalk_marks()[0] <= 0.0 { return 0 }
+    // Nobody wipes the board on the way out.
+    if a.leaving() { return a.board_seen }
+    match a.screen {
+        .Home => if a.on_shelf() { 3 } else if a.daily.day_over { 2 } else { 1 }
+        .Tuner => 4
+        .Rhythm => 5
+        .Learn => 100 + a.lesson.chord
+        .Change => if a.neck.watching { 1000000 + a.drill.a * 1000 + a.drill.b } else { 200 + a.drill.now() }
+        // One page for the whole test, so the eraser is never heard while a strum rings.
+        .Check => 6
+        // The bits of a tune come and go on paper, so the title stays.
+        .Reading => 2000000 + a.play.song
+        .Song => 300 + a.play.song * 4 + (if a.song_on() { 1u64 } else { 0u64 }) + (if a.play.session.done { 2u64 } else { 0u64 })
+        _ => 0
+    }
+}
+
+/// Writes on the board as a tilted `Page`, so every word, rule, underline and
+/// drawing leans at `BOARD_LEAN` (-1.72°) together with the wooden frame.
+pub fn board_page(mut v: ui.View<Msg>, body: |mut ui.View<Msg>, Page| -> ()) {
+    let (x, y, k) = board_place(v.width(), v.height())
+    v.col("board", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        sheet(mut v, "slate", 0, Sheet { w: BOARD_W, h: BOARD_H, g: k, seed: 0, stock: .Board, lean: BOARD_LEAN, bend: 0.0 }, .None, body)
+    }
+}
+
+/// Hand-drawn chalk divider across a board `Page`, tilted with the board.
+pub fn Page.rule(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, color: ui.Color) {
+    p.draw(mut v, key) { mut m =>
+        let soft = color.with_alpha(color.a * 0.48)
+        m.bow(x + 2.0, y + 0.2, x + w * 0.48, y - 1.2, x + w - 2.0, y, 1.5, soft)
+        m.bow(x + 14.0, y, x + w * 0.50, y - 0.9, x + w - 14.0, y, 2.3, color)
+        m.bow(x + 28.0, y + 0.4, x + w * 0.54, y + 0.9, x + w - 26.0, y + 0.3, 0.9, color.with_alpha(color.a * 0.32))
+    }
+}
+
+/// Hand-drawn chalk checkbox on a board `Page`, ticked when well or dashed when left for later.
+pub fn Page.tick_box(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, well: bool, done: bool) {
+    p.draw(mut v, key) { mut m =>
+        let pts = [(x + 2.0, y + 2.0), (x + 16.5, y + 1.0), (x + 17.5, y + 15.0), (x + 3.0, y + 16.0)]
+        for i in 0..4u64 { m.line(pts[i].0, pts[i].1, pts[(i + 1) % 4].0, pts[(i + 1) % 4].1, 2.0, c_chalk()) }
+        if well {
+            m.line(x + 5.0, y + 8.0, x + 9.5, y + 13.5, 3.1, c_chalk_yellow())
+            m.line(x + 9.5, y + 13.5, x + 20.0, y - 2.0, 3.1, c_chalk_yellow())
+        } else if done {
+            m.line(x + 6.5, y + 8.8, x + 13.5, y + 8.2, 2.5, c_chalk_dim())
+        }
+    }
+}
+
+/// The guitar somebody drew in the corner, tilted on the board `Page`.
+pub fn Page.guitar_doodle(p: Page, mut v: ui.View<Msg>, x: f32, y: f32) {
+    p.draw(mut v, "doodle") { mut m =>
+        let body: [(f32, f32); 12] = [(-13.0, 14.0), (-19.0, 30.0), (-8.0, 43.0), (8.0, 43.0), (19.0, 30.0), (13.0, 14.0), (11.0, 4.0), (13.0, -6.0), (4.0, -13.0), (-4.0, -13.0), (-13.0, -6.0), (-11.0, 4.0)]
+        for i in 0..12u64 {
+            let a = body[i]
+            let b = body[(i + 1) % 12]
+            m.line(x + 24.0 + a.0, y + 64.0 + a.1, x + 24.0 + b.0, y + 64.0 + b.1, 2.3, c_chalk())
+        }
+        m.ring(x + 24.0, y + 77.0, 5.0, 2.3, c_chalk())
+        m.line(x + 21.0, y + 51.0, x + 21.0, y + 18.0, 2.3, c_chalk())
+        m.line(x + 27.0, y + 51.0, x + 27.0, y + 18.0, 2.3, c_chalk())
+        let head = [(x + 19.0, y + 18.0), (x + 18.0, y + 6.0), (x + 30.0, y + 6.0), (x + 29.0, y + 18.0)]
+        for i in 0..4u64 { m.line(head[i].0, head[i].1, head[(i + 1) % 4].0, head[(i + 1) % 4].1, 2.3, c_chalk()) }
+        m.line(x + 17.0, y + 95.0, x + 31.0, y + 94.0, 2.3, c_chalk())
+        m.dot(x + 17.0, y + 87.0, 1.7, c_chalk())
+        m.dot(x + 31.0, y + 87.0, 1.7, c_chalk())
+    }
+}
+
+/// Writes on the board, leaning the way it leans.
+pub fn on_board(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let (x, y, k) = board_place(v.width(), v.height())
+    v.col("board", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let lean = v.style(ui.Style { rotation: BOARD_LEAN, scale: k, anchor_x: 0.0, anchor_y: 0.0 })
+        v.col("writing", ui.Box { w: .Fixed { pt: BOARD_W }, h: .Hug, style: lean }) { mut v => body(mut v) }
+    }
+}
+
+pub fn chalk(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color) { say(mut v, key, text, size, CHALK_FACE, color) }
+
+/// Chalk that can be clicked. No rectangular UI box: hovering turns the chalk
+/// yellow and sketches a hand-drawn chalk underline beneath the words.
+pub fn chalk_btn(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.Color, move msg: Msg) {
+    let font = ui.Font.sized(size, CHALK_FACE)
+    let w = std.num.max(18.0, v.measure_text(text, font))
+    let st = v.style(ui.Style {
+        font, color: .Some(color), hover_color: .Some(c_chalk_yellow()), pressed_color: .Some(c_chalk_yellow())
+        bg: .Some(c_clear()), hover_bg: .Some(c_clear()), pressed_bg: .Some(c_clear()), pad: ui.Insets.xy(0.0, 0.0)
+    })
+    let ul = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(0.92), pressed_opacity: .Some(1.0), inherit_hover: true })
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.col("under", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: size * 1.04, right: 0.0, bottom: 0.0 }, style: ul }) { mut v =>
+            v.decorative()
+            v.canvas_static("chalk-ul", ui.Size { w: w + 4.0, h: 7.0 }) { mut c =>
+                let y = 3.5f32
+                let u = c_chalk_yellow()
+                c.cubic_bezier(pt(1.0, y + 0.6), pt(w * 0.34, y - 0.9), pt(w * 0.70, y + 1.1), pt(w + 2.0, y - 0.2), pen(2.0, u.with_alpha(0.88)))
+                c.cubic_bezier(pt(6.0, y + 1.1), pt(w * 0.42, y - 0.1), pt(w * 0.74, y + 1.5), pt(w - 3.0, y + 0.4), pen(1.0, u.with_alpha(0.36)))
+            }
+        }
+        v.button_styled("btn", text, st, move msg)
+    }
+}
+
+/// The chord to play, chalked large, with the way to its other version. That goes under the name when the hand
+/// is close to it, and beside it when the headstock is. The guitar can still reach in front of the board, so
+/// these words have an edge.
+pub fn chalk_head(mut v: ui.View<Msg>, ix: u64, easy: bool, under: bool, back: |mut ui.View<Msg>| -> ()) {
+    v.stack("head", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        // A line of chalk has a lot of air above it. The name moves up into it, clear of the tuning peg.
+        v.col("chord", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v => chalk_chord(mut v, ix, easy, under) }
+        v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v => back(mut v) }
+    }
+}
+
+/// A name in the same place, with nothing to switch.
+pub fn chalk_name(mut v: ui.View<Msg>, name: str, more: str, back: |mut ui.View<Msg>| -> ()) {
+    v.stack("head", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.row("chord", ui.Box { w: .Hug, h: .Fixed { pt: 134.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            edged(mut v, "name", name, 82.0, CHALK_FACE, c_chalk())
+            if more != "" { edged(mut v, "which", more, 16.0, MARKER_FACE, c_chalk()) }
+        }
+        v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v => back(mut v) }
+    }
+}
+
+/// The way from one chord to another, in the same place.
+pub fn chalk_pair(mut v: ui.View<Msg>, from: u64, to: u64, easy: bool, back: |mut ui.View<Msg>| -> ()) {
+    let words = "${chord_name(from)} → ${chord_name(to)}"
+    let size = 60.0 * std.num.min(1.0, 318.0 / std.num.max(v.measure_text(words, ui.Font.sized(60.0, CHALK_FACE)), 1.0))
+    v.stack("head", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.col("pair", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("names", ui.Box { w: .Hug, h: .Fixed { pt: 80.0 }, align: .Center }) { mut v => edged(mut v, "name", words, size, CHALK_FACE, c_chalk()) }
+            v.row("versions", ui.Box { w: .Hug, gap: 10.0, pad: ui.Insets { left: 11.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for ix in [from, to] { if has_easy(ix) { v.col_ix(ix, ui.Box { w: .Hug }) { mut v => edged(mut v, "which", version_name(ix, easy), 14.5, MARKER_FACE, c_chalk()) } } }
+            }
+            v.row("switch-row", ui.Box { w: .Hug, pad: ui.Insets { left: 11.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if has_easy(from) && has_easy(to) { chalk_switch(mut v, if easy { "⇄ full shapes" } else { "⇄ easy shapes" }, easy, 14.5) }
+                else if has_easy(from) || has_easy(to) { chalk_switch(mut v, other_version(if has_easy(to) { to } else { from }, easy), easy, 14.5) }
+            }
+        }
+        v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v => back(mut v) }
+    }
+}
+
+priv fn chalk_chord(mut v: ui.View<Msg>, ix: u64, easy: bool, under: bool) {
+    v.row("chord", ui.Box { w: .Hug, h: .Fixed { pt: if under { 118.0 } else { 132.0 } }, align: if under { .Start } else { .Center }, gap: 12.0 }) { mut v =>
+        edged(mut v, "name", chord_name(ix), 82.0 * name_fit(ix), CHALK_FACE, c_chalk())
+        if !under { chalk_version(mut v, ix, easy, if chord_name(ix).len() > 1 { 15.0 } else { 17.0 }) }
+    }
+    if under { v.col("under", ui.Box { w: .Hug, pad: ui.Insets { left: 11.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => chalk_version(mut v, ix, easy, 14.5) } }
+}
+
+priv fn chalk_version(mut v: ui.View<Msg>, ix: u64, easy: bool, size: f32) {
+    if !has_easy(ix) { return }
+    v.col("version", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
+        edged(mut v, "which", version_name(ix, easy), size, MARKER_FACE, c_chalk())
+        chalk_switch(mut v, other_version(ix, easy), easy, size)
+    }
+}
+
+/// The way to the other version of the chords.
+priv fn chalk_switch(mut v: ui.View<Msg>, words: str, easy: bool, size: f32) {
+    v.stack("switch", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        edging(mut v, words, size, MARKER_FACE)
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(size, MARKER_FACE), color: .Some(c_chalk_yellow()), hover_color: .Some(c_chalk()), pressed_color: .Some(c_chalk())
+            bg: .Some(c_clear()), hover_bg: .Some(c_clear()), pressed_bg: .Some(c_clear()), pad: ui.Insets.xy(edge_of(size), edge_of(size))
+        })
+        v.button_styled("other", words, st, .SetEasy(!easy))
+    }
+}
+
+/// Words with an edge in the board's own green: not seen on the board, and readable in front of anything else.
+priv fn edged(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        edging(mut v, text, size, face)
+        v.col("top", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(edge_of(size), edge_of(size)) }) { mut v => say(mut v, "t", text, size, face, color) }
+    }
+}
+
+priv fn edge_of(size: f32) -> f32 { std.num.clamp(size * 0.09, 2.4, 5.0) }
+
+/// The same words around where the light ones go. Screen readers skip them.
+priv fn edging(mut v: ui.View<Msg>, text: str, size: f32, face: u8) {
+    let r = edge_of(size)
+    let n: u64 = if size > 40.0 { 20 } else { 12 }
+    for i in 0..n {
+        let turn = std.f32.TAU * i.to_f32() / n.to_f32()
+        let x = r * std.f32.cos(turn)
+        let y = r * std.f32.sin(turn)
+        v.col_at("edge", i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: r + x, top: r + y, right: r - x, bottom: r - y } }) { mut v =>
+            v.decorative()
+            say(mut v, "t", text, size, face, ui.Color.from_rgb(0x1f3d35u32, 1.0))
+        }
+    }
+}
+
+/// A line drawn by hand across the board: parallel to the board's orientation,
+/// slightly lighter where the chalk touches down and lifts, with a dusty edge.
+pub fn chalk_rule(mut v: ui.View<Msg>, key: str, w: f32, color: ui.Color) {
+    v.canvas_static(key, ui.Size { w, h: 12.0 }) { mut c =>
+        let soft = color.with_alpha(color.a * 0.48)
+        c.cubic_bezier(pt(2.0, 6.2), pt(w * 0.31, 4.6), pt(w * 0.65, 7.6), pt(w - 2.0, 6.0), pen(1.5, soft))
+        c.cubic_bezier(pt(14.0, 6.0), pt(w * 0.33, 4.8), pt(w * 0.66, 7.3), pt(w - 14.0, 6.0), pen(2.35, color))
+        c.cubic_bezier(pt(28.0, 6.4), pt(w * 0.37, 5.4), pt(w * 0.68, 6.9), pt(w - 26.0, 6.3), pen(0.9, color.with_alpha(color.a * 0.32)))
+    }
+}
+
+/// The box in front of a part of the day: ticked when it went well, a dash when it's left for another time.
+pub fn chalk_tick(mut v: ui.View<Msg>, well: bool, done: bool) {
+    v.canvas_static("tick", ui.Size { w: 24.0, h: 24.0 }) { mut c =>
+        let line = pen(2.0, c_chalk())
+        let at = [pt(4.0, 6.0), pt(18.5, 5.0), pt(19.5, 19.0), pt(5.0, 20.0)]
+        for i in 0..4u64 { c.line(at[i], at[(i + 1) % 4], line) }
+        if well {
+            c.line(pt(7.0, 12.0), pt(11.5, 17.5), pen(3.2, c_chalk_yellow()))
+            c.line(pt(11.5, 17.5), pt(22.0, 2.0), pen(3.2, c_chalk_yellow()))
+        } else if done { c.line(pt(8.5, 12.8), pt(15.5, 12.2), pen(2.6, c_chalk_dim())) }
+    }
+}
+
+/// A closed curve through the points, the way a hand would draw it.
+priv fn loop_through(mut c: ui.canvas.Ctx, at: Vec<ui.canvas.Pt>, line: ui.canvas.StrokeStyle) {
+    let n = at.len()
+    for i in 0..n {
+        let a = at[(i + n - 1) % n]
+        let b = at[i]
+        let d = at[(i + 1) % n]
+        let e = at[(i + 2) % n]
+        c.cubic_bezier(b, pt(b.x + (d.x - a.x) / 6.0, b.y + (d.y - a.y) / 6.0), pt(d.x - (e.x - b.x) / 6.0, d.y - (e.y - b.y) / 6.0), d, line)
+    }
+}
+
+/// The guitar somebody drew in the corner. It has a face.
+pub fn chalk_guitar(mut v: ui.View<Msg>) {
+    v.canvas_static("doodle", ui.Size { w: 48.0, h: 112.0 }) { mut c =>
+        let line = pen(2.3, c_chalk())
+        let body: [(f32, f32); 12] = [(-13.0, 14.0), (-19.0, 30.0), (-8.0, 43.0), (8.0, 43.0), (19.0, 30.0), (13.0, 14.0), (11.0, 4.0), (13.0, -6.0), (4.0, -13.0), (-4.0, -13.0), (-13.0, -6.0), (-11.0, 4.0)]
+        let at: Vec<ui.canvas.Pt> = []
+        for p in body { at.push(pt(24.0 + p.0, 64.0 + p.1)) }
+        loop_through(mut c, at, line)
+        c.arc(pt(24.0, 77.0), 5.0, 0.0, std.f32.TAU, line)
+        c.line(pt(21.0, 51.0), pt(21.0, 18.0), line)
+        c.line(pt(27.0, 51.0), pt(27.0, 18.0), line)
+        let head = [pt(19.0, 18.0), pt(18.0, 6.0), pt(30.0, 6.0), pt(29.0, 18.0)]
+        for i in 0..4u64 { c.line(head[i], head[(i + 1) % 4], line) }
+        c.line(pt(17.0, 95.0), pt(31.0, 94.0), line)
+        c.line(pt(16.5, 87.0), pt(17.5, 87.0), pen(3.4, c_chalk()))
+        c.line(pt(30.5, 87.0), pt(31.5, 87.0), pen(3.4, c_chalk()))
+    }
+}
+
+/// How much bigger than usual the paper is, in a window bigger than usual. The picture grows with the window, and
+/// what lies on it grows along. scene.metal and neck_mac.m leave room for the paper by the same rule.
+pub fn grown(w: f32, h: f32) -> f32 { std.num.max(1.0, std.num.min(w / 1180.0, h / 780.0)) }
+
+/// The notes and buttons along the bottom of the picture.
+pub fn paper_foot(mut v: ui.View<Msg>, lands: f32, align: ui.Align, body: |mut ui.View<Msg>| -> ()) {
+    let way = v.style(edge_in(lands, false))
+    v.col("foot", ui.Box { h: .Fill, justify: .End, style: way, pad: ui.Insets.xy(28.0, 26.0) }) { mut v => paper_row(mut v, v.width() - 56.0, align, body) }
+}
+
+/// A row of paper as wide as `w`, growing up from its bottom left.
+pub fn paper_row(mut v: ui.View<Msg>, w: f32, align: ui.Align, body: |mut ui.View<Msg>| -> ()) {
+    let scale = grown(v.width(), v.height())
+    let st = v.style(ui.Style { scale, anchor_x: 0.0, anchor_y: 1.0 })
+    v.row("ways", ui.Box { w: .Fixed { pt: w / scale }, h: .Hug, gap: 16.0, align, style: st }) { mut v => body(mut v) }
+}
+
+/// For a box as tall as the window: what lies at its bottom, or at its top, comes in over that edge.
+pub fn edge_in(left: f32, top: bool) -> ui.Style { ui.Style { scale: 1.0 + 0.22 * left, anchor_x: if top { 1.0 } else { 0.0 }, anchor_y: if top { 1.0 } else { 0.0 } } }
+
+/// The slips in the top right corner, one below the other.
+pub fn paper_corner(mut v: ui.View<Msg>, lands: f32, body: |mut ui.View<Msg>| -> ()) {
+    let scale = grown(v.width(), v.height())
+    let st = v.style(ui.Style { scale, anchor_x: 1.0, anchor_y: 0.0 })
+    // Only as tall as the window on its way, or it would lie over what can be pressed below it.
+    let way = v.style(edge_in(lands, true))
+    v.row("corner", ui.Box { h: if lands > 0.0 { .Fill } else { .Hug }, style: way, pad: ui.Insets { left: 0.0, top: 16.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+        v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+        v.col("slips", ui.Box { w: .Hug, align: .End, gap: 8.0, style: st }) { mut v => body(mut v) }
+    }
+}
+
+/// Notes shrink a little with a small window, so they leave room for the guitar.
+pub fn note_scale(w: f32, h: f32) -> f32 { std.num.clamp(std.num.min(w / 1000.0, h / 740.0), 0.8, 1.0) }
+
+/// The star's corners in turn, a long one first, straight up.
+priv fn star_tip(x: f32, y: f32, r: f32, i: u64) -> ui.canvas.Pt {
+    let turn = std.f32.TAU * (i.to_f32() / 10.0 - 0.25)
+    let out = if i % 2 == 0 { r } else { r * 0.5 }
+    pt(x + out * std.f32.cos(turn), y + out * std.f32.sin(turn))
+}
+
+/// A color for words on the dark room, as the ink that says the same on paper.
+pub fn on_paper(color: ui.Color) -> ui.Color {
+    if color == c_good() { c_ink_green() } else if color == c_bad() { c_ink_red() } else if color == c_muted() { c_ink_dim() } else { c_ink() }
+}

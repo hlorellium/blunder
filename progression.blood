@@ -1,0 +1,35 @@
+/// What moves the player on. In a song, recognition can arrive before a
+/// settled judgement. A clock-driven song advances even when a target is missed.
+namespace blunder
+
+@derive(Copy, Eq)
+pub enum AdvanceRule { CleanChord, Match, Clock }
+
+@derive(Copy, Eq)
+pub enum AdvanceEvent { Judged(Verdict), Matched, Beat }
+
+pub fn AdvanceRule.accepts(rule: AdvanceRule, event: AdvanceEvent) -> bool {
+    match rule {
+        .CleanChord => event == .Judged(.Clean)
+        .Match => event == .Matched || event == .Judged(.Clean) || event == .Judged(.Partial)
+        .Clock => event == .Beat
+    }
+}
+
+pub fn Judgement.earns_credit(j: Judgement) -> bool {
+    AdvanceRule.CleanChord.accepts(.Judged(j.verdict))
+}
+
+/// Time changes from one clean chord to the next. Uncertain strums
+/// leave the first-try count alone, both live and in imported recordings.
+pub fn Judgement.interrupts_change(j: Judgement) -> bool {
+    !j.earns_credit() && j.verdict != .Unsure
+}
+
+pub fn Judgement.matches(j: Judgement) -> bool {
+    AdvanceRule.Match.accepts(.Judged(j.verdict))
+}
+
+pub fn Mode.advance_rule(mode: Mode) -> AdvanceRule {
+    if mode == .Wait { .Match } else { .Clock }
+}

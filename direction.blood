@@ -1,0 +1,187 @@
+/// Ten consecutive 10 ms bins of spectral shape. Only audio enters the
+/// feature extractor. Level, prompts, intervals and tempo are excluded.
+namespace blunder
+
+@derive(Copy)
+pub struct SweepFeatures { values: [f32; 40] = [0.0; 40] }
+
+pub fn AttackProfile.features(p: AttackProfile) -> Option<SweepFeatures> {
+    if p.version != 1 || p.rate != 48000 || p.frames.len() != 51 ||
+        !p.distinct || p.clipped != 0 || p.peak <= 0.0 { return .None }
+    let x = SweepFeatures {}
+    for i in 0..50u64 {
+        let f = p.frames[i]
+        if f.ms != 2 * i || f.low < 0.0 || f.mid < 0.0 || f.high < 0.0 ||
+            f.low + f.mid + f.high > 1.01 || f.centroid_hz < 0.0 || f.centroid_hz > 12001.0 { return .None }
+        let k = (i / 5) * 4
+        x.values[k] += f.low / 5.0
+        x.values[k + 1] += f.mid / 5.0
+        x.values[k + 2] += f.high / 5.0
+        x.values[k + 3] += f.centroid_hz / 5.0
+    }
+    for k in 0..40u64 {
+        let floor: f32 = match k % 4 { 0 => 0.01, 3 => 10.0, _ => 0.001 }
+        x.values[k] = std.f32.log2(x.values[k] + floor)
+    }
+    .Some(x)
+}
+
+@derive(Copy)
+pub struct SweepSample { input: SweepFeatures, prompt: StrokePrompt, irregular: bool }
+
+/// Difference between class means, weighted by inverse pooled variance.
+/// The midpoint has margin zero. The two centroids have margins -1 and +1.
+@derive(Copy)
+pub struct SweepModel {
+    ready: bool = false
+    centre: [f32; 40] = [0.0; 40]
+    weight: [f32; 40] = [0.0; 40]
+}
+
+pub fn fit_sweeps(samples: Vec<SweepSample>, muted: bool) -> SweepModel {
+    let count: [u64; 2] = [0; 2]
+    let sums: [SweepFeatures; 2] = [SweepFeatures {}; 2]
+    let squares = SweepFeatures {}
+    for s in samples {
+        if s.prompt.muted != muted || s.prompt.block != .Single { continue }
+        let d = if s.prompt.requested == .Up { 1u64 } else { 0u64 }
+        count[d] += 1
+        for k in 0..40u64 {
+            let v = s.input.values[k]
+            sums[d].values[k] += v
+            squares.values[k] += v * v
+        }
+    }
+    let model = SweepModel {}
+    if count[0] < 10 || count[1] < 10 { return model }
+    let n = (count[0] + count[1]).to_f32()
+    let scale: f32 = 0.0
+    for k in 0..40u64 {
+        let down = sums[0].values[k] / count[0].to_f32()
+        let up = sums[1].values[k] / count[1].to_f32()
+        let mean = (sums[0].values[k] + sums[1].values[k]) / n
+        let variance = std.num.max(0.0001, squares.values[k] / n - mean * mean)
+        model.centre[k] = (up + down) / 2.0
+        let offset = (up - down) / 2.0
+        model.weight[k] = offset / variance
+        scale += model.weight[k] * offset
+    }
+    if scale < 1.0 { return SweepModel {} }
+    for k in 0..40u64 { model.weight[k] /= scale }
+    model.ready = true
+    model
+}
+
+/// A margin is a separation measure, never a probability.
+pub fn SweepModel.margin(m: SweepModel, x: SweepFeatures) -> f32 {
+    let score: f32 = 0.0
+    for k in 0..40u64 { score += (x.values[k] - m.centre[k]) * m.weight[k] }
+    score
+}
+
+pub fn SweepModel.predict(m: SweepModel, x: SweepFeatures) -> Option<Sweep> {
+    if !m.ready { return .None }
+    let score = m.margin(x)
+    if score.abs() < 0.5 || score.abs() > 4.0 { return .None }
+    .Some(if score > 0.0 { Sweep.Up } else { Sweep.Down })
+}
+
+@derive(Copy)
+pub struct SweepAudit {
+    tested: u64 = 0
+    agreed: u64 = 0
+    down: u64 = 0
+    up: u64 = 0
+    mixed: u64 = 0
+    timed: u64 = 0
+}
+
+pub fn SweepAudit.acceptable(a: SweepAudit) -> bool {
+    let clear = a.down + a.up
+    clear >= 10 && clear * 2 >= a.tested && a.down >= 3 && a.up >= 3 &&
+        a.mixed >= 4 && a.timed >= 4 && a.agreed * 10 >= clear * 9
+}
+
+pub fn SweepModel.audit(m: SweepModel, samples: Vec<SweepSample>, muted: bool) -> SweepAudit {
+    let a = SweepAudit {}
+    for s in samples {
+        let p = s.prompt
+        if p.muted != muted || p.block == .Single || s.irregular { continue }
+        a.tested += 1
+        let .Some(direction) = m.predict(s.input) else { continue }
+        if direction == .Down { a.down += 1 } else { a.up += 1 }
+        if direction == p.requested { a.agreed += 1 }
+        if p.block == .Randomized { a.mixed += 1 } else { a.timed += 1 }
+    }
+    a
+}
+
+@derive(Copy)
+pub struct SweepCalibration {
+    model: SweepModel = SweepModel {}
+    source: u64 = 0
+    validation: u64 = 0
+    audit: SweepAudit = SweepAudit {}
+}
+
+pub fn SweepCalibration.advisory(c: SweepCalibration) -> bool {
+    c.model.ready && c.source > 0 && c.validation > c.source && c.audit.acceptable()
+}
+
+pub fn SweepCalibration.status(c: SweepCalibration) -> str {
+    if !c.model.ready { return "Calibrate in Recordings → Stroke Check" }
+    if c.advisory() { return "Direction tips after repeated slips" }
+    if c.validation == 0 { return "Listening only · repeat Stroke Check" }
+    "Listening only · still checking direction"
+}
+
+pub struct SweepLibrary {
+    muted: SweepCalibration = SweepCalibration {}
+    ringing: SweepCalibration = SweepCalibration {}
+}
+
+/// Use a previous session for fitting and the newest independent session
+/// for evaluation. Single-session results may be inspected but cannot unlock tips.
+pub fn SweepCalibration.include(mut c: SweepCalibration, samples: Vec<SweepSample>, id: u64, muted: bool) {
+    if c.model.ready {
+        let audit = c.model.audit(samples, muted)
+        if audit.tested > 0 {
+            c.audit = audit
+            c.validation = id
+        }
+        return
+    }
+    let model = fit_sweeps(samples, muted)
+    if !model.ready { return }
+    c.model = model
+    c.source = id
+    c.audit = model.audit(samples, muted)
+}
+
+pub fn load_sweeps(home: str) -> SweepLibrary needs { std.sys.Fs } {
+    let lib = SweepLibrary {}
+    let dir = std.path.join(home, "stroke-checks")
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if (std.num.parse_u64(e.name) ?? 0) > 0 { names.push(e.name.clone()) }
+    }
+    names.sort()
+    for name in names {
+        let id = std.num.parse_u64(name) ?? 0
+        let session = std.path.join(dir, name)
+        let samples: Vec<SweepSample> = []
+        for i in 0..108u64 {
+            let path = std.path.join(session, "stroke-${i + 1}.json")
+            let text = std.sys.Fs.read_text(path) catch { _ => continue }
+            let .Some(t) = read_as<StrokeTrial>(text) else { continue }
+            if t.demo || t.index != i || t.session != name { continue }
+            let .Some(input) = t.measurement.features() else { continue }
+            let irregular = t.prompt.block == .Alternating &&
+                (t.interval is .None || t.spacing_warning || t.prompt.irregular(t.interval))
+            samples.push(SweepSample { input, prompt: t.prompt, irregular })
+        }
+        lib.muted.include(samples, id, true)
+        lib.ringing.include(samples, id, false)
+    }
+    lib
+}

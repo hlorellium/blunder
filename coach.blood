@@ -1,0 +1,762 @@
+/// Practice: follows the player through a song, a chord lesson or a chord-change drill.
+namespace blunder
+
+/// Something to play. `note` is set for melodies, `chord` for chords.
+@derive(Copy)
+pub struct Target { beat: f32, beats: f32, bar: u64, chord: u64, note: Option<i64> }
+
+@derive(Copy, Eq)
+pub enum Mark { Open, Good, Missed }
+
+/// How a song moves: `Wait` stops at each chord until it's played, `Play` keeps time and scores,
+/// and `Listen` plays the song to the player.
+@derive(Copy, Eq)
+pub enum Mode { Wait, Play, Listen }
+
+/// What the song screen says about the latest chord or note. `Hit` has no timing to report.
+@derive(Copy, Eq)
+pub enum Cue { Nothing, Hit, Early, OnBeat, Late, Missed }
+
+/// The beats before a strumming lesson.
+const COUNT_IN: f32 = 4.0
+/// Beats either side of the beat that still count as on it, as in the rhythm drill.
+const ON_BEAT: f32 = 0.22
+/// How many beats early a chord or note may be played.
+const EARLY: f32 = 0.3
+
+pub struct Session {
+    targets: Vec<Target> = []
+    marks: Vec<Mark> = []
+    total: f32 = 0.0
+    meter: Meter = Meter {}
+    bpm: f32 = 80.0
+    speed: f32 = 1.0
+    mode: Mode = .Wait
+    running: bool = false
+    done: bool = false
+    /// Where the song is, in beats. Negative while counting in.
+    beat: f32 = 0.0
+    at: u64 = 0
+    held: u64 = 0
+    seen_strums: u64 = 0
+    streak: u64 = 0
+    /// The latest feedback, and the seconds since it and since a strum last hit.
+    cue: Cue = .Nothing
+    cue_age: f32 = 60.0
+    hit_age: f32 = 60.0
+    /// The beat of the latest strum, the last target hit, and the last one whose timing was judged.
+    attack: Option<f32> = .None
+    last_hit: Option<u64> = .None
+    timed: Option<u64> = .None
+    early: u64 = 0
+    late: u64 = 0
+    on_time: u64 = 0
+    wait_hint: str = ""
+    /// The strums of this run that had the chord and a clear mistake.
+    slips: Vec<Judgement> = []
+    /// Optional bar range `[loop_start, loop_end)` to repeat.
+    loop_start: Option<u64> = .None
+    loop_end: Option<u64> = .None
+    /// When looping in Play mode, bump speed by +5% after each >=80% pass.
+    auto_speed: bool = false
+    loops_done: u64 = 0
+    last_loop_pct: u64 = 0
+    /// Play the range once and be done, instead of repeating it.
+    once: bool = false
+    /// Targets that Blunder plays, because the player doesn't know those chords yet.
+    theirs: Vec<bool> = []
+}
+
+/// Practice for `song`: its melody when `melody` is set, else its chords.
+pub fn Session.of(song: Song, melody: bool, mode: Mode, speed: f32) -> Session {
+    let s = Session { bpm: song.bpm, total: song.beats(), meter: song.meter, mode, speed }
+    if melody {
+        for t in song.tones {
+            if t.note >= 0 { s.targets.push(Target { beat: t.beat, beats: t.beats, bar: t.bar, chord: 0, note: .Some(t.note) }) }
+        }
+    } else {
+        for h in song.hits { s.targets.push(Target { beat: h.beat, beats: h.beats, bar: h.bar, chord: h.chord, note: .None }) }
+    }
+    s.marks = Vec.filled(s.targets.len(), Mark.Open)
+    s.theirs = Vec.filled(s.targets.len(), false)
+    s
+}
+
+pub fn Session.is_theirs(s: Session, i: u64) -> bool { i < s.theirs.len() && s.theirs[i] }
+
+/// The bar to show: during the count-in, the one it leads to.
+pub fn Session.bar_now(s: Session, bars: u64) -> u64 {
+    if bars == 0 { return 0 }
+    if s.mode == .Wait && !s.targets.is_empty() { return s.targets[std.num.min(s.at, s.targets.len() - 1)].bar }
+    let bar = s.meter.bar(s.beat)
+    std.num.min(std.num.max(bar, s.loop_start ?? 0), bars - 1)
+}
+
+/// The player's own target from `at` on, while Blunder plays.
+pub fn Session.mine_next(s: Session) -> Option<u64> {
+    let (_, to) = s.loop_bounds()
+    for i in s.at..to { if !s.is_theirs(i) { return .Some(i) } }
+    .None
+}
+
+/// Whether Blunder plays any of what is to be played.
+pub fn Session.has_theirs(s: Session) -> bool {
+    let (from, to) = if s.once { s.loop_bounds() } else { (0u64, s.targets.len()) }
+    s.asked() < to - from
+}
+
+/// Narrows the song to bars `[start, end)`, played through once.
+pub fn Session.only(mut s: Session, start: u64, end: u64) {
+    s.once = true
+    s.loop_start = .Some(start)
+    s.loop_end = .Some(end)
+    let (from, _) = s.loop_bounds()
+    s.at = from
+    s.beat = s.meter.start(start) - s.meter.count_in()
+}
+
+/// Target index range `[from, to)` covered by the active loop (or the full song).
+priv fn Session.loop_bounds(s: Session) -> (u64, u64) {
+    let from: u64 = 0
+    let to: u64 = s.targets.len()
+    if s.loop_start is .Some(sb) {
+        while from < s.targets.len() && s.targets[from].bar < sb { from += 1 }
+    }
+    if s.loop_end is .Some(eb) {
+        to = from
+        while to < s.targets.len() && s.targets[to].bar < eb { to += 1 }
+    }
+    (from, to)
+}
+
+pub fn Session.set_loop(mut s: Session, start: u64, end: u64, ear: Ear) {
+    s.loop_start = .Some(start)
+    s.loop_end = .Some(end)
+    s.loops_done = 0
+    s.last_loop_pct = 0
+    s.restart(ear)
+}
+
+pub fn Session.clear_loop(mut s: Session, ear: Ear) {
+    s.loop_start = .None
+    s.loop_end = .None
+    s.auto_speed = false
+    s.loops_done = 0
+    s.last_loop_pct = 0
+    s.restart(ear)
+}
+
+pub fn Session.restart(mut s: Session, ear: Ear) {
+    for m in mut s.marks { m = .Open }
+    let (from, _) = s.loop_bounds()
+    let start_beat: f32 = if s.loop_start is .Some(sb) { s.meter.start(sb) } else { 0.0 }
+    s.done = false
+    s.at = from
+    s.held = 0
+    s.streak = 0
+    s.early = 0
+    s.late = 0
+    s.on_time = 0
+    s.wait_hint = ""
+    s.slips = []
+    s.cue = .Nothing
+    s.cue_age = 60.0
+    s.hit_age = 60.0
+    s.attack = .None
+    s.last_hit = .None
+    s.timed = .None
+    s.seen_strums = ear.strums
+    s.beat = if s.mode == .Wait { start_beat } else { start_beat - s.meter.count_in() }
+    s.running = true
+}
+
+pub fn Session.count(s: Session, mark: Mark) -> u64 {
+    let n: u64 = 0
+    for m in s.marks { if m == mark { n += 1 } }
+    n
+}
+
+/// How many chords or notes are the player's to play.
+pub fn Session.asked(s: Session) -> u64 {
+    let (from, to) = if s.once { s.loop_bounds() } else { (0u64, s.targets.len()) }
+    let n: u64 = 0
+    for i in from..to { if !s.is_theirs(i) { n += 1 } }
+    n
+}
+
+pub fn Session.percent(s: Session) -> u64 {
+    let all = s.asked()
+    if all == 0 { 0 } else { s.count(.Good) * 100 / all }
+}
+
+/// Finds the 2-bar window `[start, end)` with the most missed chords in the last Play run.
+pub fn Session.hardest_bars(s: Session, total_bars: u64) -> Option<(u64, u64)> {
+    if total_bars == 0 || s.targets.is_empty() { return .None }
+    let missed_per_bar: Vec<u64> = Vec.filled(total_bars, 0)
+    for i in 0..s.targets.len() {
+        if s.marks[i] == .Missed && s.targets[i].bar < total_bars {
+            missed_per_bar[s.targets[i].bar] += 1
+        }
+    }
+    let best_start: u64 = 0
+    let best_misses: u64 = 0
+    let win = std.num.min(2, total_bars)
+    for b in 0..=total_bars - win {
+        let sum: u64 = 0
+        for k in 0..win { sum += missed_per_bar[b + k] }
+        if sum > best_misses {
+            best_misses = sum
+            best_start = b
+        }
+    }
+    if best_misses == 0 { .None } else { .Some((best_start, best_start + win)) }
+}
+
+/// Whether the ear hears `t` right now.
+pub fn Target.heard(t: Target, ear: Ear) -> bool {
+    if t.note is .Some(n) {
+        return if ear.pitch is .Some(p) { (p - n.to_f32()).abs() < 0.45 } else { false }
+    }
+    ear.is_chord(t.chord)
+}
+
+priv fn Session.show_cue(mut s: Session, cue: Cue) {
+    s.cue = cue
+    s.cue_age = 0.0
+}
+
+priv fn Session.hit(mut s: Session, i: u64) {
+    s.marks[i] = .Good
+    s.streak += 1
+    s.last_hit = .Some(i)
+    if s.mode == .Wait { s.hit_age = 0.0 }
+    s.show_cue(.Hit)
+}
+
+priv fn Session.miss(mut s: Session, i: u64) {
+    s.marks[i] = .Missed
+    // A chord is only given up on after its grace, when the next one may already have been hit.
+    if s.last_hit is .Some(g) && g > i { s.streak = 1; return }
+    s.streak = 0
+    s.show_cue(.Missed)
+}
+
+/// Whether target `i` was played for itself. The same note twice in a row has to be plucked twice, and not just ring on.
+priv fn Session.struck_for(s: Session, i: u64) -> bool {
+    if i == 0 || s.targets[i].note is .None || s.targets[i - 1].note != s.targets[i].note { return true }
+    if s.attack is .Some(b) { b >= s.targets[i].beat - EARLY } else { false }
+}
+
+/// Says how the strum behind the last hit landed. A chord that rings on from the one before
+/// counts as hit without a strum, so its timing waits for the next strum.
+priv fn Session.judge_timing(mut s: Session) {
+    if s.last_hit == s.timed { return }
+    if s.last_hit is .Some(i) && s.attack is .Some(b) {
+        let err = b - s.targets[i].beat
+        if err < -EARLY { return }
+        s.timed = s.last_hit
+        s.hit_age = 0.0
+        if err.abs() <= ON_BEAT { s.on_time += 1 }
+        else if err < 0.0 { s.early += 1 }
+        else { s.late += 1 }
+        s.show_cue(if err.abs() <= ON_BEAT { .OnBeat } else if err < 0.0 { .Early } else { .Late })
+    }
+}
+
+/// Moves on by `dt` seconds, after the ear took `readings` new readings.
+pub fn Session.tick(mut s: Session, ear: Ear, readings: u64, dt: f32) {
+    s.cue_age += dt
+    s.hit_age += dt
+    if !s.running || s.targets.is_empty() { return }
+    let (from, to) = s.loop_bounds()
+    let end_beat: f32 = if s.loop_end is .Some(eb) { s.meter.start(eb) } else { s.total }
+    match s.mode {
+        .Wait => {
+            if s.at < to && s.is_theirs(s.at) { s.pass_theirs(dt); s.seen_strums = ear.strums; return }
+            // Glide to the chord being waited for, so the page moves instead of jumping.
+            let goal = if s.at < to { s.targets[s.at].beat } else { end_beat }
+            s.beat += (goal - s.beat) * std.num.min(1.0, dt * 9.0)
+            if s.at >= to {
+                if s.loop_start is .Some(sb) && !s.once {
+                    for i in from..to { s.marks[i] = .Open }
+                    s.at = from
+                    s.beat = s.meter.start(sb)
+                    s.loops_done += 1
+                    s.seen_strums = ear.strums
+                } else {
+                    s.done = true
+                    s.running = false
+                }
+                return
+            }
+            if readings == 0 { return }
+            if ear.strums > s.seen_strums && s.targets[s.at].heard(ear) { s.held += readings } else { s.held = 0 }
+            if s.held >= SURE && s.mode.advance_rule().accepts(.Matched) {
+                s.wait_hint = ""
+                s.hit(s.at)
+                s.at += 1
+                s.held = 0
+                s.seen_strums = ear.strums
+            }
+        }
+        .Play => {
+            s.beat += dt * s.bpm * s.speed / 60.0
+            if readings > 0 {
+                if ear.strums > s.seen_strums {
+                    s.seen_strums = ear.strums
+                    s.attack = .Some(s.beat - ear.attack_delay(0.0) * s.bpm * s.speed / 60.0)
+                }
+                for i in from..to {
+                    let t = s.targets[i]
+                    if s.marks[i] != .Open || s.is_theirs(i) { continue }
+                    if s.beat < t.beat - EARLY { break }
+                    // The ear lags a little, so allow lateness, unless the same thing comes next:
+                    // then a late strum belongs to that one.
+                    let again = i + 1 < to && s.targets[i + 1].chord == t.chord && s.targets[i + 1].note == t.note
+                    let grace: f32 = if again { 0.0 } else { 0.35 }
+                    if s.beat > t.beat + t.beats + grace {
+                        s.miss(i)
+                    } else if t.heard(ear) && s.struck_for(i) {
+                        s.hit(i)
+                    }
+                }
+                s.judge_timing()
+            }
+            s.follow()
+        }
+        .Listen => {
+            s.beat += dt * s.bpm * s.speed / 60.0
+            s.follow()
+        }
+    }
+}
+
+/// The chord the player is after now. A strum just ahead of the beat is meant for what comes on it.
+pub fn Session.after(s: Session) -> Option<u64> {
+    if !s.running || s.mode == .Listen || s.beat < -EARLY || s.at >= s.targets.len() { return .None }
+    let i = s.at
+    if s.mode == .Play && i + 1 < s.targets.len() && s.beat >= s.targets[i + 1].beat - EARLY { i += 1 }
+    if s.targets[i].note is .Some(_) || s.is_theirs(i) { .None } else { .Some(s.targets[i].chord) }
+}
+
+/// Takes in the judgement of a strum. A song never stops for a slip: it only waits for the chord, as it always did.
+pub fn Session.take(mut s: Session, j: Judgement) {
+    if j.verdict == .Partial { s.slips.push(j) }
+    if s.mode != .Wait || s.at >= s.targets.len() { return }
+    let waiting = !j.matches() && s.targets[s.at].chord == j.chord
+    s.wait_hint = if waiting { j.say() } else { "" }
+}
+
+/// The slip to work on after the song: the chord it came with most, at least three times.
+pub fn Session.slip_tip(s: Session) -> str {
+    let best: Option<Judgement> = .None
+    let most: u64 = 2
+    for j in s.slips {
+        let n: u64 = 0
+        let tip = j.advice()
+        if tip.focus is .None { continue }
+        for o in s.slips {
+            if o.chord != j.chord { continue }
+            let other = o.advice()
+            if other.focus == tip.focus && other.issue() == tip.issue() { n += 1 }
+        }
+        if n > most { most = n; best = .Some(j) }
+    }
+    if best is .Some(j) { "$most times in ${chord_name(j.chord)}: ${j.advice().hint(shape(j.chord, j.easy))}" } else { "" }
+}
+
+/// While waiting for the player, Blunder's own chords still pass in time.
+priv fn Session.pass_theirs(mut s: Session, dt: f32) {
+    let t = s.targets[s.at]
+    if s.beat < t.beat - 0.05 { s.beat += (t.beat - s.beat) * std.num.min(1.0, dt * 9.0); return }
+    s.beat = std.num.max(s.beat, t.beat) + dt * s.bpm * s.speed / 60.0
+    if s.beat >= t.beat + t.beats { s.at += 1 }
+}
+
+/// Keeps `at` on the target under the current beat, and ends or loops the song.
+priv fn Session.follow(mut s: Session) {
+    if !s.mode.advance_rule().accepts(.Beat) { return }
+    let (from, to) = s.loop_bounds()
+    while s.at + 1 < to && s.targets[s.at + 1].beat <= s.beat { s.at += 1 }
+    if s.loop_start is .Some(sb) && !s.once {
+        let end_beat = if s.loop_end is .Some(eb) { s.meter.start(eb) } else { s.total }
+        if s.beat >= end_beat {
+            let good: u64 = 0
+            for i in from..to {
+                if s.marks[i] == .Good { good += 1 }
+                s.marks[i] = .Open
+            }
+            let pct = if to > from { good * 100 / (to - from) } else { 0 }
+            s.last_loop_pct = pct
+            s.loops_done += 1
+            if s.auto_speed && s.mode == .Play && pct >= 80 && s.speed < 0.99 {
+                s.speed = std.num.min(1.0, s.speed + 0.05)
+            }
+            s.at = from
+            s.beat = s.meter.start(sb)
+            // A strum just before the loop point belongs to the first chord of the next pass.
+            if s.attack is .Some(b) { s.attack = .Some(b - (end_beat - s.beat)) }
+            s.last_hit = .None
+            s.timed = .None
+        }
+        return
+    }
+    let last_beat = if s.once && s.loop_end is .Some(eb) { s.meter.start(eb) } else { s.total + 0.5 }
+    if s.beat >= last_beat {
+        for i in from..to { if s.marks[i] == .Open && s.mode == .Play && !s.is_theirs(i) { s.marks[i] = .Missed } }
+        s.done = true
+        s.running = false
+    }
+}
+
+/// What the ear makes of one plucked string in a chord lesson.
+@derive(Copy, Eq)
+pub enum Pluck {
+    Nothing
+    Right
+    /// The string rang open although a finger should press it.
+    RangOpen
+    /// The string sounded at this fret.
+    Fret(i64)
+    /// An attack with no stable pitch. It might be muted or simply unclear.
+    Muted
+    Short
+    Other
+}
+
+/// Learning one chord: each string alone, then the whole chord four times.
+pub struct Lesson {
+    chord: u64
+    easy: bool
+    /// The string being checked; 6 once all of them rang.
+    string: u64 = 0
+    rang: [bool; 6] = [false; 6]
+    last: Pluck = .Nothing
+    held: u64 = 0
+    show: f32 = 0.0
+    teaching: Teacher = Teacher {}
+    /// The latest strum of the whole chord.
+    heard: Judgement = Judgement {}
+    attempt: u64 = 0
+    tries: u64 = 0
+    sounded: bool = false
+    muted_ticks: u64 = 0
+    strums: u64 = 0
+    seen_strums: u64 = 0
+    done: bool = false
+}
+
+pub const STRUMS_TO_PASS: u64 = 4
+
+pub fn Lesson.new(chord: u64, easy: bool, ear: Ear) -> Lesson {
+    let l = Lesson { chord, easy, seen_strums: ear.strums }
+    l.skip_muted()
+    l
+}
+
+priv fn Lesson.skip_muted(mut l: Lesson) {
+    let c = shape(l.chord, l.easy)
+    while l.string < 6 && c.frets[l.string] < 0 { l.string += 1 }
+}
+
+/// What a sound at MIDI note `p` says about string `s` of `c`.
+pub fn judge(c: Chord, s: u64, p: f32) -> Pluck {
+    let want = TUNING[s] + c.frets[s]
+    if (p - want.to_f32()).abs() < 0.45 { return .Right }
+    let fret = std.f32.floor(p + 0.5).to_i64() - TUNING[s]
+    if fret == 0 { return .RangOpen }
+    // Close enough to the wanted fret to be a slip on the same string, not another string.
+    if fret > 0 && fret <= 5 && (fret - c.frets[s]).abs() <= 2 { return .Fret(fret) }
+    .Other
+}
+
+/// What to try when string `s` of `c` sounds dull.
+pub fn muted_hint(c: Chord, s: u64) -> str {
+    if c.frets[s] == 0 { return "I couldn't hear a steady note. Leave this string open and try again." }
+    "Try a clear pluck with your fingertip just behind fret ${c.frets[s]}."
+}
+
+/// Return to the same set. A diagnostic pluck can never earn a strum.
+pub fn Lesson.resume(mut l: Lesson, id: u64, confirmed: bool) {
+    if confirmed { l.teaching.verified = l.teaching.repair }
+    l.teaching.repair = .None
+    l.teaching.rest_until = l.teaching.count + 3
+    l.string = 6
+    l.last = .Nothing
+    l.seen_strums = id
+    l.tries = 0
+    l.held = 0
+}
+
+/// Checks one string at a time. Strums of the whole chord come to `Lesson.take`.
+pub fn Lesson.tick(mut l: Lesson, ear: Ear, readings: u64) {
+    if l.done || l.string == 6 || readings == 0 || ear.strums <= l.seen_strums { return }
+    if ear.strums != l.attempt {
+        l.attempt = ear.strums
+        l.sounded = false
+        l.held = 0
+        l.muted_ticks = 0
+        l.last = .Nothing
+    }
+    let c = shape(l.chord, l.easy)
+    // Wait for the pick attack to settle. Judge once so the decay of a
+    // wrong note cannot turn a useful fret correction into "muted".
+    if ear.since_strum < 3 { return }
+    if ear.pitch is .Some(p) && ear.clarity >= 0.8 && ear.level >= ear.quiet() {
+        l.muted_ticks = 0
+        let now = judge(c, l.string, p)
+        l.held = if now == l.last { l.held + readings } else { 1 }
+        l.last = now
+        if l.held < SURE { return }
+        if now == .Right && l.teaching.repair is .Some(_) {
+            l.sounded = true
+            // Let the note live long enough to hear the difference
+            // between a clean pluck and one choked by a nearby finger.
+            let sustain = ear.profile.sustain[l.string]
+            let need: u64 = if sustain > 0.35 { 10 } else { 8 }
+            if ear.since_strum < need { return }
+        }
+        l.seen_strums = ear.strums
+        l.held = 0
+        if now != .Right { l.tries += 1; return }
+        l.rang[l.string] = true
+        if l.teaching.repair is .Some(_) { l.resume(ear.strums, true); return }
+        l.string += 1
+        l.skip_muted()
+        l.tries = 0
+        l.last = .Nothing
+    } else {
+        l.held = 0
+        l.muted_ticks += readings
+        if l.muted_ticks >= 7 {
+            l.last = if l.sounded { .Short } else { .Muted }
+            l.tries += 1
+            l.seen_strums = ear.strums
+        }
+    }
+}
+
+/// Takes in a strum of the whole chord, with its sound. Only a clean one earns a star. A string that is hard to hear keeps its star,
+/// and is looked at by itself when it happens again.
+pub fn Lesson.take(mut l: Lesson, j: Judgement, clip: Vec<f32>) {
+    if l.done || l.string != 6 || j.chord != l.chord { return }
+    l.seen_strums = j.strum
+    l.heard = j
+    let tip = j.advice()
+    l.teaching.remember(tip)
+    l.teaching.clip = if j.earns_credit() || tip.focus is .Some(_) { clip.clone() } else { [] }
+    if j.earns_credit() {
+        l.strums += 1
+        l.done = l.strums >= STRUMS_TO_PASS
+    }
+    if l.done { l.teaching.repair = .None }
+    if l.teaching.repair is .Some(s) { l.string = s }
+}
+
+/// Changing between two chords, for as long as the player likes.
+@derive(Copy)
+pub struct Drill {
+    a: u64
+    b: u64
+    changes: u64 = 0
+    seen_strums: u64 = 0
+    /// Seconds into the current set of `CHANGES_TO_PASS` changes, and changes a minute in the last one.
+    set_secs: f32 = 0.0
+    pace: u64 = 0
+    new_best: bool = false
+}
+
+/// Clean changes that pass a drill, at any speed. Playing on is up to the player.
+pub const CHANGES_TO_PASS: u64 = 15
+
+/// Clean changes so far. The first chord only starts the drill.
+pub fn Drill.clean(d: Drill) -> u64 { if d.changes == 0 { 0u64 } else { d.changes - 1 } }
+
+pub fn Drill.passed(d: Drill) -> bool { d.clean() >= CHANGES_TO_PASS }
+
+/// The chord to play now.
+pub fn Drill.now(d: Drill) -> u64 { if d.changes % 2 == 0 { d.a } else { d.b } }
+
+pub fn Drill.tick(mut d: Drill, dt: f32) { if d.changes > 0 { d.set_secs += dt } }
+
+/// Takes in a strum. Only a clean one moves on to the other chord. Returns whether that completed a set of
+/// `CHANGES_TO_PASS` clean changes.
+pub fn Drill.take(mut d: Drill, j: Judgement) -> bool {
+    if !j.earns_credit() || j.chord != d.now() { return false }
+    d.changes += 1
+    d.seen_strums = j.strum
+    if d.clean() == 0 || d.clean() % CHANGES_TO_PASS != 0 { return false }
+    d.pace = (CHANGES_TO_PASS.to_f32() * 60.0 / std.num.max(d.set_secs, 1.0)).to_u64()
+    d.set_secs = 0.0
+    true
+}
+
+/// The string nearest to `p` and how many cents `p` is from it.
+pub fn nearest_string(p: f32) -> (u64, f32) {
+    let best: u64 = 0
+    for s in 0..6u64 {
+        if (p - TUNING[s].to_f32()).abs() < (p - TUNING[best].to_f32()).abs() { best = s }
+    }
+    (best, (p - TUNING[best].to_f32()) * 100.0)
+}
+
+/// How a strum landed relative to the groove.
+@derive(Copy, Eq)
+pub enum Timing { Waiting, Early, OnBeat, Late }
+
+pub const RHYTHM_GOAL: u64 = 16
+/// How long after a strum the ear reports it, in seconds, measured with the pretend player.
+const NOTICE: f32 = 0.03
+
+/// Strumming / rhythm trainer: mute the strings and lock into an 8-slot pattern.
+pub struct RhythmDrill {
+    pattern: u64 = 0
+    speed: f32 = 1.0
+    beat: f32 = -4.0
+    running: bool = false
+    good: u64 = 0
+    total: u64 = 0
+    streak: u64 = 0
+    seen_strums: u64 = 0
+    last: Timing = .Waiting
+    /// Signed offset in beats (-0.5 early .. +0.5 late) of the latest strum.
+    last_err: f32 = 0.0
+    last_at: f32 = -100.0
+    /// For each slot, how far off its last strum was, and the beat it came on.
+    landed: [f32; 8] = [0.0; 8]
+    landed_at: [f32; 8] = [-100.0; 8]
+    /// Which of the 8 slots in the current bar have been hit cleanly.
+    slot_hit: [bool; 8] = [false; 8]
+    last_bar: i64 = -1
+    complete: u64 = 0
+    missed: Option<u64> = .None
+    extra: bool = false
+    extra_last_bar: bool = false
+    /// The groove plays on after 16 hits including at least two full patterns.
+    done: bool = false
+}
+
+pub fn RhythmDrill.new(pattern: u64, ear: Ear) -> RhythmDrill {
+    RhythmDrill { pattern, beat: -COUNT_IN, seen_strums: ear.strums }
+}
+
+/// Goes back to before the bar, and keeps what was reached.
+pub fn RhythmDrill.count_in(mut r: RhythmDrill) {
+    r.beat = -COUNT_IN
+    r.last_bar = -1
+    r.slot_hit = [false; 8]
+    r.missed = .None
+    r.extra = false
+    r.extra_last_bar = false
+    r.streak = 0
+    r.last = .Waiting
+    r.last_at = -100.0
+    r.landed_at = [-100.0; 8]
+}
+
+pub fn RhythmDrill.restart(mut r: RhythmDrill, ear: Ear) {
+    let speed = r.speed
+    let pattern = r.pattern
+    r = RhythmDrill.new(pattern, ear)
+    r.speed = speed
+    r.running = true
+}
+
+priv fn RhythmDrill.missing(r: RhythmDrill) -> Option<u64> {
+    for s in 0..8u64 {
+        if PATTERNS[r.pattern].strum.byte(s) != '-' && !r.slot_hit[s] { return .Some(s) }
+    }
+    .None
+}
+
+pub fn RhythmDrill.advice(r: RhythmDrill) -> str {
+    if r.done { return "You've got the pattern!" }
+    if r.missed is .Some(s) {
+        let beat = 1 + s / 2
+        if s % 2 == 1 { return "Catch the & after $beat" }
+        return "Catch beat $beat next time"
+    }
+    if r.extra_last_bar { return "Glide past the dots in silence" }
+    if r.good >= RHYTHM_GOAL { return "Play every arrow for two bars" }
+    "${r.good} of $RHYTHM_GOAL on time  ·  ${r.complete} full ${if r.complete == 1 { "bar" } else { "bars" }}"
+}
+
+/// Returns whether a new on-beat strum landed on this tick.
+pub fn RhythmDrill.tick(mut r: RhythmDrill, ear: Ear, dt: f32) -> bool {
+    if !r.running { return false }
+    let pat = PATTERNS[r.pattern]
+    r.beat += dt * pat.bpm * r.speed / 60.0
+    if r.beat < -0.25 {
+        r.seen_strums = ear.strums
+        return false
+    }
+    // Switch bars between the final eighth and the first downbeat, so an
+    // early downbeat never earns a second mark when the bar line passes.
+    let fresh = ear.strums > r.seen_strums
+    // Advance through rests even if the last attack was several beats ago.
+    let delay = if fresh { ear.attack_delay(NOTICE) } else { ear.device_delay + NOTICE }
+    let struck = r.beat - delay * pat.bpm * r.speed / 60.0
+    let bar = std.f32.floor(std.num.max(0.0, struck + 0.25) / BEATS_PER_BAR).to_i64()
+    if bar > r.last_bar {
+        if r.last_bar >= 0 {
+            r.missed = r.missing()
+            r.extra_last_bar = r.extra
+            if r.missed is .Some(_) || r.extra { r.streak = 0 }
+            else { r.complete += 1 }
+            if r.good >= RHYTHM_GOAL && r.complete >= 2 { r.done = true }
+        }
+        r.extra = false
+        r.last_bar = bar
+        r.slot_hit = [false; 8]
+    }
+    if !fresh { return false }
+    r.seen_strums = ear.strums
+    if bar < r.last_bar { return false }
+    // Find the nearest active strum slot ('D' or 'U') in the 4-beat bar (wrapping across barline).
+    let pos = struck - bar.to_f32() * BEATS_PER_BAR
+    let best_err: f32 = 10.0
+    let best_slot: u64 = 0
+    for s in 0..8u64 {
+        let ch = pat.strum.byte(s)
+        if ch != 'D' && ch != 'U' { continue }
+        let target = s.to_f32() * 0.5
+        let err = pos - target
+        if err > 2.0 { err -= 4.0 }
+        if err < -2.0 { err += 4.0 }
+        if err.abs() < best_err.abs() {
+            best_err = err
+            best_slot = s
+        }
+    }
+    r.total += 1
+    if r.slot_hit[best_slot] && best_err.abs() <= ON_BEAT { return false }
+    r.last_err = std.num.clamp(best_err, -0.5, 0.5)
+    r.last_at = struck
+    r.landed[best_slot] = r.last_err
+    r.landed_at[best_slot] = struck
+    if best_err.abs() <= ON_BEAT {
+        r.last = .OnBeat
+        r.good += 1
+        r.streak += 1
+        r.slot_hit[best_slot] = true
+        if r.good >= RHYTHM_GOAL && r.complete >= 2 { r.done = true }
+        return true
+    }
+    r.extra = true
+    if best_err < 0.0 {
+        r.last = .Early
+        r.streak = 0
+    } else {
+        r.last = .Late
+        r.streak = 0
+    }
+    false
+}
+
+/// Leave the player alone during the performance. Only mention a consistent bias.
+pub fn Session.timing_tip(s: Session) -> str {
+    let n = s.early + s.late + s.on_time
+    if n >= 4 && s.late * 2 > n { return "Most entries came late. Get ready during the last beat." }
+    if n >= 4 && s.early * 2 > n { return "Most entries came early. Wait for the beat before playing." }
+    ""
+}

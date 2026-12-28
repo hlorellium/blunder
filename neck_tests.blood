@@ -1,0 +1,366 @@
+namespace blunder
+
+test "the three fingertips match the full Am and C chord definitions" {
+    let a = shape(AM, false)
+    let b = shape(C_MAJOR, false)
+    assert a.name == "Am" && b.name == "C"
+    let fixed = anchor_strings(a, b)
+    assert fixed[2] && fixed[4]
+    assert a.fingers[4] == 1 && a.fingers[2] == 2
+    assert a.fingers[3] == 3 && a.frets[3] == 2
+    assert b.fingers[1] == 3 && b.frets[1] == 3
+    assert a.frets[0] == -1 && b.frets[0] == -1
+}
+
+test "3D preview holds, lifts, lands and smoothly loops at either speed" {
+    let n = NeckLesson { watching: true }
+    let d = Drill { a: AM, b: C_MAJOR }
+    n.advance(2.0, false)
+    assert n.position() == 0.0 && n.chord(d) == AM
+    n.advance(0.5, false)
+    assert n.position() == 0.5
+    n.paused = true
+    n.advance(0.5, false)
+    assert n.position() == 0.5
+    n.paused = false
+    n.slow = true
+    n.advance(1.0, false)
+    assert n.position() == 1.0 && n.chord(d) == C_MAJOR
+    n.advance(4.0, false)
+    assert n.position() == 1.0
+    n.advance(1.0, false)
+    assert n.position() == 0.5
+    n.advance(1.0, false)
+    assert n.position() == 0.0 && n.phase == 0.0
+}
+
+test "practice follows the drill independently of preview controls" {
+    let n = NeckLesson { paused: true, slow: true }
+    let d = Drill { a: 2, b: 6 }
+    n.advance(0.5, false)
+    assert n.chord(d) == 2
+    d.changes = 1
+    n.advance(0.25, true)
+    assert n.chord(d) == 6 && n.success == 1.0
+    n.advance(0.5, false)
+    assert n.chord(d) == 6 && n.success == 0.0
+}
+
+priv fn practice_app() -> App {
+    App.new("", [], Progress { done: [], best: [] }, .Listening)
+}
+
+test "an open string excites just that string in the studio and its peg in the tuner" {
+    for s in 0..6u64 {
+        let a = practice_app()
+        let _ = a.ear.feed(render([(TUNING[s].to_f32(), 0.0)], 0.6, 3))
+        let home = instrument(a)
+        assert home.camera == STUDIO_VIEW && home.pulse > 0.0
+        for i in 0..6u64 { assert (home.energy[i] > 0.0) == (s == i) }
+        a.open(.Tune)
+        let tuner = instrument(a)
+        assert tuner.camera == PEG_VIEW && tuner.tint[s] == 2 && tuner.energy[s] > 0.0
+        a.ear.forget()
+        assert instrument(a).energy[s] == 0.0
+    }
+}
+
+test "a fretted note between open pitches pulses the body without guessing the string" {
+    let a = practice_app()
+    let _ = a.ear.feed(render([(43.0, 0.0)], 0.5, 3))
+    let g = instrument(a)
+    assert g.pulse > 0.0
+    for s in 0..6u64 { assert g.energy[s] == 0.0 }
+}
+
+test "the jam shows the selected shape and only lights ringing strings" {
+    for i in 0..BASICS {
+        for easy in [true, false] {
+            let a = practice_app()
+            a.screen = .Jam
+            a.jam.chord = i
+            a.easy = easy
+            let c = shape(i, easy)
+            let _ = a.ear.feed(strum(c, 0.5, 11 + i))
+            let g = instrument(a)
+            let rings = a.ear.chord_rings(c)
+            let lit = false
+            for s in 0..6u64 {
+                assert g.frets[s] == c.frets[s] && g.fingers[s] == c.fingers[s]
+                assert (g.tint[s] == 2) == rings[s]
+                if g.energy[s] > 0.0 { lit = true; assert c.frets[s] >= 0 }
+            }
+            assert lit
+        }
+    }
+}
+
+test "reference animation leaves lesson and microphone evidence untouched" {
+    let a = practice_app()
+    a.open(.Learn(AM))
+    let s = a.lesson.string
+    a.reference(s, TUNING[s] + shape(AM, a.easy).frets[s])
+    assert a.band.busy > 0
+    let g = instrument(a)
+    assert g.camera == FRET_VIEW && g.tint[s] == 1 && g.energy[s] == 0.75
+    assert a.ear.strums == 0 && !a.lesson.rang[s] && a.lesson.string == s
+}
+
+test "rhythm pick parks for count-in and pause and skips rests across bars" {
+    let a = practice_app()
+    a.open(.Rhythm(2))
+    assert instrument(a).stroke == -1
+    a.rhythm.running = true
+    assert instrument(a).stroke == -1
+    a.rhythm.beat = 2.0
+    assert instrument(a).stroke == 0
+    a.rhythm.beat = 2.5
+    assert instrument(a).stroke == 1
+    a.rhythm.beat = 4.0
+    assert instrument(a).stroke == 1
+    a.rhythm.running = false
+    assert instrument(a).stroke == -1
+}
+
+test "a quick tuning check lights the pegs for all detected strings" {
+    let a = practice_app()
+    a.open(.Tune)
+    let open = Chord { name: "Open", frets: [0; 6], fingers: [0; 6], tip: "" }
+    let _ = a.ear.feed(strum(open, 0.6, 9))
+    let g = instrument(a)
+    assert a.ear.poly_count() >= 4
+    for s in 0..6u64 {
+        if a.ear.poly_cents[s] is .Some(cents) {
+            assert g.energy[s] > 0.0
+            assert (g.tint[s] == 2) == (cents.abs() <= 12.0)
+        } else { assert g.energy[s] == 0.0 }
+    }
+}
+
+test "the hand follows all nine chords in sequence in both shape sets" {
+    for easy in [true, false] {
+        let a = practice_app()
+        a.screen = .Jam
+        a.easy = easy
+        for i in 0..BASICS {
+            let c = shape(i, easy)
+            let _ = a.ear.feed(strum(c, 0.5, 11+i))
+            assert a.live_hand() == .Some(i)
+            let g = instrument(a)
+            assert g.hand
+            for s in 0..6u64 {
+                assert g.frets[s] == c.frets[s] && g.fingers[s] == c.fingers[s]
+            }
+        }
+        let silence: Vec<f32> = Vec.filled(24000, 0.0)
+        let _ = a.ear.feed(silence)
+        assert a.live_hand() is .None
+    }
+}
+
+test "all ordered transitions preserve their endpoints and shared fingers" {
+    let a = practice_app()
+    for easy in [true, false] {
+        a.easy = easy
+        for i in 0..BASICS {
+            for j in 0..BASICS {
+                if i == j { continue }
+                a.open(.Change(i, j))
+                let (x, y) = a.drill.pair(false, j)
+                assert x == j && y == i
+                a.neck.watching = true
+                let before = shape(i, easy)
+                let after = shape(j, easy)
+                let fixed = anchor_strings(before, after)
+                let left = instrument(a)
+                a.neck.phase = 3.0
+                let right = instrument(a)
+                assert left.hand && right.hand && left.camera == HAND_VIEW
+                for s in 0..6u64 {
+                    assert left.frets[s] == before.frets[s] && left.fingers[s] == before.fingers[s]
+                    assert right.frets[s] == after.frets[s] && right.fingers[s] == after.fingers[s]
+                    assert (left.tint[s] == 4) == fixed[s] && right.tint[s] == left.tint[s]
+                }
+            }
+        }
+    }
+}
+
+test "visual follow tolerates brief dropouts and rejects one-frame guesses" {
+    let f = ChordFollower {}
+    for i in 0..3u64 { f.observe(.Some(1)) }
+    f.observe(.None)
+    f.observe(.Some(3))
+    assert f.current == .Some(1)
+    f.observe(.None)
+    for i in 0..3u64 { f.observe(.Some(6)) }
+    assert f.current == .Some(6)
+    for i in 0..15u64 { f.observe(.None) }
+    assert f.current is .None
+}
+
+test "a different detected chord drives the hand without changing the goal or scoring" {
+    let a = practice_app()
+    a.easy = false
+    a.open(.Change(AM, C_MAJOR))
+    a.neck.follow = true
+    let _ = a.ear.feed(strum(shape(6, false), 0.5, 17))
+    assert a.live_hand() == .Some(6)
+    let g = instrument(a)
+    assert g.fingers[3] == 4 && g.frets[3] == 4
+    assert a.drill.now() == AM && a.drill.changes == 0
+    a.neck.follow = false
+    assert instrument(a).frets[3] == 2
+    a.neck.follow = true
+    a.neck.watching = true
+    assert instrument(a).frets[3] == 2
+    a.neck.watching = false
+    a.reference(3, 57)
+    assert a.live_hand() is .None
+    a.ear.forget()
+    assert a.ear.live.current is .None
+}
+
+test "the hand shows the target chord by default even when another chord is heard" {
+    let song = parse_song("Em | D\n")?
+    let a = App.new("", [Entry { slug: "t", path: "", song: move song, text: "" }], Progress { done: [], best: [] }, .Listening)
+    let em = shape(0, a.easy)
+    for step in [Step.Change(0, 1), Step.Song("t", false)] {
+        a.open(step)
+        let _ = a.ear.feed(strum(shape(AM, a.easy), 0.5, 17))
+        assert a.ear.live.current == .Some(AM)
+        let g = instrument(a)
+        assert g.hand
+        for s in 0..6u64 { assert g.frets[s] == em.frets[s] && g.fingers[s] == em.fingers[s] }
+    }
+}
+
+test "single string attacks never summon a chord hand in the studio" {
+    for seed in 0..6u64 {
+        for s in 0..6u64 {
+            let a = practice_app()
+            let audio_data = render([(TUNING[s].to_f32(), 0.0)], 0.6, seed)
+            for i in 0..audio_data.len() / 1024 {
+                let _ = a.ear.feed(audio_data.view_of()[i * 1024..i * 1024 + 1024])
+                assert !instrument(a).hand
+            }
+        }
+    }
+}
+
+test "studio releases the hand in silence and lesson string checks stay on target" {
+    let a = practice_app()
+    let _ = a.ear.feed(strum(shape(2, false), 0.5, 13))
+    assert a.live_hand() == .Some(2) && instrument(a).hand
+    a.open(.Learn(AM))
+    assert a.live_hand() is .None && instrument(a).frets[4] == 1
+    a.lesson.string = 6
+    assert a.live_hand() is .None && instrument(a).frets[4] == 1
+    a.neck.follow = true
+    assert a.live_hand() == .Some(2) && instrument(a).frets[4] == 3
+    a.screen = .Home
+    let silence: Vec<f32> = Vec.filled(24000, 0.0)
+    let _ = a.ear.feed(silence)
+    assert !instrument(a).hand
+}
+
+test "focus keeps the fingering" {
+    let a = practice_app()
+    a.open(.Change(AM, C_MAJOR))
+    for watch in [false, true] {
+        a.neck.watching = watch
+        a.neck.focus = false
+        a.tick_light(1.0)
+        let before = instrument(a)
+        a.neck.focus = true
+        a.tick_light(1.0)
+        let after = instrument(a)
+        assert before.frets == after.frets && before.fingers == after.fingers
+    }
+    a.open(.Learn(C_MAJOR))
+    assert !a.neck.focus
+}
+
+test "a change shows the chord to play and the one after it, and they trade places" {
+    let a = practice_app()
+    a.open(.Change(AM, C_MAJOR))
+    assert a.paged() && a.drill.now() == AM && a.drill.next() == C_MAJOR
+    a.drill.changes = 1
+    assert a.drill.now() == C_MAJOR && a.drill.next() == AM
+    a.neck.focus = true
+    assert !a.paged()
+    a.neck.focus = false
+    a.neck.watching = true
+    assert !a.paged()
+    a.open(.Learn(AM))
+    assert !a.paged()
+}
+
+test "options close when a drill starts over or another screen opens" {
+    let a = practice_app()
+    a.open(.Change(AM, C_MAJOR))
+    a.neck.options = true
+    a.start_drill(AM, C_MAJOR)
+    assert !a.neck.options
+    a.neck.options = true
+    a.open(.Learn(AM))
+    assert !a.neck.options
+}
+
+/// Where the hand presses each string of `a` and then of `b`, and where the frets are, in centimetres from the nut.
+priv fn placed(a: Chord, b: Chord) -> ([f32; 12], [f32; 25]) needs { NeckView } {
+    let frets: [i64; 12] = [0; 12]
+    let fingers: [u8; 12] = [0; 12]
+    for s in 0..6u64 { frets[s] = a.frets[s]; fingers[s] = a.fingers[s]; frets[6 + s] = b.frets[s]; fingers[6 + s] = b.fingers[s] }
+    let at: [f32; 12] = [0.0; 12]
+    let wire: [f32; 25] = [0.0; 25]
+    assert NeckView.place(frets, fingers, mut at, mut wire) == 0
+    (at, wire)
+}
+
+test "the hand presses every chord in the right fret, and right behind it when there is room" {
+    provide { NeckView } {
+        for ix in 0..CHORDS.len {
+            for easy in [false, true] {
+                let c = shape(ix, easy)
+                let (at, wire) = placed(c, c)
+                for s in 0..6u64 {
+                    if c.frets[s] <= 0 { continue }
+                    let f = c.frets[s].to_u64()
+                    assert at[s] < wire[f] && at[s] > wire[f - 1]
+                    // A finger with its fret to itself, or the last of those that share one, has no reason to be further back.
+                    let last = true
+                    for o in 0..6u64 { if c.frets[o] == c.frets[s] && c.fingers[o] > c.fingers[s] { last = false } }
+                    if last { assert wire[f] - at[s] < 0.7 }
+                    // A finger across several strings lies straight.
+                    for o in 0..6u64 { if c.fingers[o] == c.fingers[s] && c.frets[o] == c.frets[s] { assert at[o] == at[s] } }
+                }
+            }
+        }
+    }
+}
+
+test "a crowded shape still fits its fret high up the neck" {
+    provide { NeckView } {
+        for f in 2..16i64 {
+            let c = shape(8, false)
+            for s in 0..6u64 { if c.frets[s] > 0 { c.frets[s] = f } }
+            let (at, wire) = placed(c, c)
+            for s in 0..6u64 { if c.frets[s] > 0 { assert at[s] < wire[f.to_u64()] && at[s] > wire[f.to_u64() - 1] } }
+        }
+    }
+}
+
+test "a finger that two chords share stays in one spot between any two chords in the book" {
+    provide { NeckView } {
+        for i in 0..CHORDS.len {
+            for j in 0..CHORDS.len {
+                let a = shape(i, false)
+                let b = shape(j, false)
+                let fixed = anchor_strings(a, b)
+                let (at, _) = placed(a, b)
+                for s in 0..6u64 { if fixed[s] { assert at[s] == at[6 + s] } }
+            }
+        }
+    }
+}

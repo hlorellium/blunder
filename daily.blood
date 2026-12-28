@@ -1,0 +1,405 @@
+/// A day of practice: something again, one thing to work on, and part of a real song. Then it's over.
+///
+/// The song decides what there is to learn: its chords in the order they come, and the changes between
+/// them. One thing is worked on until it has gone well on two days, and keeps coming back until it has on
+/// three. There is no clock and no streak; day 9 is the ninth day of playing, whenever that is.
+namespace blunder
+
+@derive(std.Json, Eq, Copy)
+pub enum Kind { Again, Work, Play }
+
+/// One of the day's parts. `id` is a skill's (see `Step.id`) or a piece of a song's, `play:slug:Section`.
+@derive(std.Json)
+pub struct Part { kind: Kind, id: str, done: bool = false, well: bool = false }
+
+/// The plan for `day`, kept so that closing the app doesn't change it.
+@derive(std.Json)
+pub struct DayPlan { day: i64 = 0, tuned: bool = false, parts: Vec<Part> = [] }
+
+/// How `id` went on a day, counted in days since 1970: well if it went well at least once.
+@derive(std.Json)
+pub struct Went { id: str, day: i64, well: bool }
+
+/// Runtime state for the current day's practice session. `part` is none while tuning.
+pub struct DailyState {
+    today: i64 = 1
+    day_check: f32 = 0.0
+    active: bool = false
+    day_over: bool = false
+    part: Option<u64> = .None
+    part_strums: u64 = 0
+}
+
+/// These three are guesses, to be corrected by how the player's own days go.
+pub const DAYS_TO_MOVE_ON: u64 = 2
+pub const DAYS_TO_SOLID: u64 = 3
+/// This many days after the last one, the first day back has nothing new.
+const LONG_BREAK: i64 = 5
+/// Strums after which leaving something for another day is the sensible thing to do.
+pub const FAIR_TRY: u64 = 30
+/// The day of everything that was learned before days were kept. It counts as enough to move on.
+const BEFORE_DAYS: i64 = 0
+
+/// Today, as the player sees it: practice after midnight still belongs to the evening.
+priv fn day_now() -> i64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let zone = std.sys.Clock.zone_offset(t) catch { _ => 0i64 }
+    (t.ns / 1000000000 + zone - 4 * 3600) / 86400
+}
+
+/// The same skill whichever way round a change is played.
+pub fn Step.skill(s: Step) -> str {
+    if s is .Change(x, y) { return Step.Change(std.num.min(x, y), std.num.max(x, y)).id() }
+    s.id()
+}
+
+/// The chord, change or strum called `id`.
+pub fn skill_of(id: str) -> Option<Step> {
+    if id.starts_with("learn:") {
+        return if chord_of(part(id, 6, id.len())) is .Some(c) { .Some(.Learn(c)) } else { .None }
+    }
+    if id.starts_with("change:") {
+        let at = id.find("-") ?? id.len()
+        if at == id.len() { return .None }
+        let .Some(x) = chord_of(part(id, 7, at)) else { return .None }
+        let .Some(y) = chord_of(part(id, at + 1, id.len())) else { return .None }
+        return if x != y { .Some(.Change(x, y)) } else { .None }
+    }
+    for p in 0..PATTERNS.len { if Step.Rhythm(p).id() == id { return .Some(Step.Rhythm(p)) } }
+    .None
+}
+
+/// Any step called `id`, songs too.
+pub fn step_of(id: str) -> Option<Step> {
+    if id == "tune" { return .Some(.Tune) }
+    if id.starts_with("song:") || id.starts_with("time:") { return .Some(.Song(part(id, 5, id.len()), id.starts_with("time:"))) }
+    skill_of(id)
+}
+
+pub fn Progress.note(mut p: Progress, id: str, day: i64, well: bool) {
+    for i in 0..p.log.len() {
+        if p.log[i].day == day && p.log[i].id == id {
+            if well { p.log[i].well = true }
+            return
+        }
+    }
+    p.log.push(Went { id: id.clone(), day, well })
+}
+
+/// Gives progress from before days were kept a place in the log.
+pub fn Progress.start_log(mut p: Progress) {
+    if !p.log.is_empty() { return }
+    let old: Vec<(str, bool)> = []
+    for d in p.done { if skill_of(d) is .Some(s) { old.push((s.skill(), true)) } }
+    for b in p.best_changes { if skill_of(b.song) is .Some(s) { old.push((s.skill(), p.has(b.song))) } }
+    for (id, well) in old { p.note(id, BEFORE_DAYS, well) }
+}
+
+/// On how many days `id` went well.
+pub fn Progress.good_days(p: Progress, id: str) -> u64 {
+    let n: u64 = 0
+    for w in p.log { if w.well && w.id == id { n += if w.day == BEFORE_DAYS { DAYS_TO_MOVE_ON } else { 1u64 } } }
+    n
+}
+
+/// Which day of playing `day` is.
+pub fn Progress.day_number(p: Progress, day: i64) -> u64 {
+    let seen: Vec<i64> = []
+    for w in p.log { if w.day != BEFORE_DAYS && w.day < day && !seen.contains(w.day) { seen.push(w.day) } }
+    seen.len() + 1
+}
+
+priv fn Progress.back_from_break(p: Progress, day: i64) -> bool {
+    let last = BEFORE_DAYS
+    for w in p.log { if w.day < day { last = std.num.max(last, w.day) } }
+    last != BEFORE_DAYS && day - last >= LONG_BREAK
+}
+
+/// The shakiest thing from an earlier day: fewest good days, then longest ago.
+priv fn Progress.shakiest(p: Progress, day: i64, but: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    let best_good: u64 = 0
+    let best_last: i64 = 0
+    for w in p.log {
+        if w.day >= day || but.contains(w.id) || skill_of(w.id) is .None { continue }
+        let good = std.num.min(p.good_days(w.id), DAYS_TO_SOLID)
+        let last = w.day
+        for o in p.log { if o.id == w.id && o.day < day { last = std.num.max(last, o.day) } }
+        if best is .None || good < best_good || (good == best_good && last < best_last) {
+            best = .Some(w.id.clone())
+            best_good = good
+            best_last = last
+        }
+    }
+    best
+}
+
+/// What a song asks for, in the order it asks: each chord as it comes, each change once both its chords
+/// are there, and the strum before the fourth chord.
+pub fn road(song: Song) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let seen: Vec<str> = []
+    let chords: u64 = 0
+    // The strums it uses that there are lessons for. The first comes before the fourth chord, the others last.
+    let strums: Vec<u64> = []
+    for b in song.bars { for p in 0..PATTERNS.len { if PATTERNS[p].strum == b.strum && !strums.contains(p) { strums.push(p) } } }
+    let taught: u64 = 0
+    for i in 0..song.hits.len() {
+        let c = song.hits[i].chord
+        if !seen.contains(Step.Learn(c).id()) {
+            seen.push(Step.Learn(c).id())
+            chords += 1
+            if chords == 4 && !strums.is_empty() { out.push(.Rhythm(strums[0])); taught = 1 }
+            out.push(.Learn(c))
+        }
+        if i == 0 { continue }
+        let from = song.hits[i - 1].chord
+        let id = Step.Change(from, c).skill()
+        if from != c && !seen.contains(id) {
+            seen.push(id)
+            out.push(.Change(from, c))
+        }
+    }
+    for i in taught..strums.len() { out.push(.Rhythm(strums[i])) }
+    out
+}
+
+/// The song the days are about: the player's choice, or one that starts with easy chords.
+pub fn App.daily_song(a: App) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..a.songs.len() {
+        if a.songs[i].song.hits.is_empty() { continue }
+        if best is .Some(b) { if a.sooner(i, b) { best = .Some(i) } } else { best = .Some(i) }
+    }
+    best
+}
+
+/// What there is to learn for the daily song, or first when there is no song.
+priv fn App.daily_road(a: App) -> Vec<Step> {
+    if a.daily_song() is .Some(i) { return road(a.songs[i].song) }
+    first_steps()
+}
+
+priv fn App.next_skill(a: App, but: Vec<str>) -> Option<str> {
+    for s in a.daily_road() {
+        if a.progress.good_days(s.skill()) < DAYS_TO_MOVE_ON && !but.contains(s.skill()) { return .Some(s.skill()) }
+    }
+    .None
+}
+
+pub fn App.knows(a: App, chord: u64) -> bool { a.progress.good_days(Step.Learn(chord).id()) > 0 }
+
+/// The daily song can be played from start to end, every chord of it.
+pub fn App.song_learned(a: App) -> bool {
+    if a.daily_song() is .Some(i) { a.progress.good_days("play:${a.songs[i].slug}:") >= DAYS_TO_MOVE_ON } else { false }
+}
+
+/// The piece of the song to play: the one that uses `work` and has the most bars the player can play.
+/// Once everything in the song is learned, that's all of it.
+priv fn App.piece(a: App, i: u64, work: Option<str>) -> str {
+    let e = a.songs[i]
+    if a.next_skill([]) is .None { return "play:${e.slug}:" }
+    let new: Vec<u64> = []
+    if work is .Some(id) {
+        if skill_of(id) is .Some(s) {
+            if s is .Learn(c) { new.push(c) }
+            if s is .Change(x, y) { new.push(x); new.push(y) }
+        }
+    }
+    let best = ""
+    let best_score: u64 = 0
+    for (name, from, to) in sections_of(e.song) {
+        let bars: u64 = 0
+        let uses: u64 = 0
+        for h in e.song.hits {
+            if h.bar < from || h.bar >= to { continue }
+            if new.contains(h.chord) { uses += 1 }
+            if new.contains(h.chord) || a.knows(h.chord) { bars += 1 }
+        }
+        let score = bars + (if uses > 0 { 1000u64 } else { 0u64 }) + 1
+        if score > best_score { best = name.clone(); best_score = score }
+    }
+    "play:${e.slug}:$best"
+}
+
+/// Takes the first part of this kind out of `from`.
+priv fn take_part(mut from: Vec<Part>, kind: Kind) -> Option<Part> {
+    let rest: Vec<Part> = []
+    let out: Option<Part> = .None
+    for p in from { if out is .None && p.kind == kind { out = .Some(p.clone()) } else { rest.push(p.clone()) } }
+    from = move rest
+    out
+}
+
+/// The parts of `day`. Those in `kept` are done and stay.
+priv fn App.parts_for(a: App, day: i64, move kept: Vec<Part>) -> Vec<Part> {
+    let used: Vec<str> = []
+    for k in kept { used.push(k.id.clone()) }
+    let kinds: Vec<Kind> = [.Again, .Work]
+    let work = a.next_skill(used)
+    // The first day back is an easy one.
+    if a.progress.back_from_break(day) { kinds = [.Again, .Again]; work = .None }
+    if work is .Some(id) { used.push(id.clone()) }
+    let out: Vec<Part> = []
+    for kind in kinds {
+        if take_part(mut kept, kind) is .Some(p) { out.push(p); continue }
+        let id = if kind == .Work { work.clone() } else { a.progress.shakiest(day, used) }
+        if id is .Some(x) { used.push(x.clone()); out.push(Part { kind, id: x }) }
+    }
+    if take_part(mut kept, .Play) is .Some(p) { out.push(p) }
+    else if a.daily_song() is .Some(i) { out.push(Part { kind: .Play, id: a.piece(i, work) }) }
+    out
+}
+
+/// Plans today, leaving what is already done.
+pub fn App.plan_day(mut a: App) {
+    let kept: Vec<Part> = []
+    let tuned = false
+    if a.progress.plan.day == a.daily.today {
+        tuned = a.progress.plan.tuned
+        for p in a.progress.plan.parts { if p.done { kept.push(p.clone()) } }
+    }
+    let parts = a.parts_for(a.daily.today, move kept)
+    a.progress.plan = DayPlan { day: a.daily.today, tuned, parts: move parts }
+}
+
+/// What the next day will bring, if nothing else happens today.
+pub fn App.next_day(a: App) -> Vec<Part> { a.parts_for(a.daily.today + 1, []) }
+
+/// Notices a new day. One that is being played goes on until the player stops.
+pub fn App.tick_day(mut a: App, dt: f32) needs { std.sys.Clock } {
+    a.daily.day_check -= dt
+    if a.daily.day_check > 0.0 || a.daily.active { return }
+    a.daily.day_check = 1.0
+    a.see_day(day_now())
+}
+
+pub fn App.see_day(mut a: App, day: i64) {
+    if day != a.daily.today { a.daily.today = day; a.daily.day_over = false }
+    if a.progress.plan.day != a.daily.today { a.plan_day() }
+}
+
+/// The first part of today that is still to do.
+pub fn App.part_left(a: App) -> Option<u64> {
+    for i in 0..a.progress.plan.parts.len() { if !a.progress.plan.parts[i].done { return .Some(i) } }
+    .None
+}
+
+/// Opens whatever comes next today, or the end of the day.
+pub fn App.go_on(mut a: App) {
+    if a.progress.plan.day != a.daily.today { a.plan_day() }
+    a.daily.part = .None
+    let left = a.part_left()
+    if left is .None {
+        a.daily.active = false
+        a.daily.day_over = true
+        a.band.silence()
+        a.play.session.running = false
+        a.home_tab = .Studio
+        a.screen = .Home
+        return
+    }
+    a.daily.active = true
+    a.daily.part_strums = a.ear.strums
+    if !a.progress.plan.tuned { a.open(.Tune); return }
+    a.daily.part = left
+    if left is .Some(i) {
+        let id = a.progress.plan.parts[i].id.clone()
+        if skill_of(id) is .Some(s) { a.open(s) }
+        else { a.open_piece(id, a.progress.good_days(id) >= DAYS_TO_MOVE_ON) }
+    }
+}
+
+/// Leaves the current part, well or not. What didn't come today is kept as tried.
+pub fn App.leave_part(mut a: App) {
+    if a.daily.part is .Some(i) {
+        if !a.progress.plan.parts[i].done {
+            a.progress.plan.parts[i].done = true
+            if a.ear.strums > a.daily.part_strums {
+                let id = a.progress.plan.parts[i].id.clone()
+                a.progress.note(id, a.daily.today, false)
+            }
+        }
+    } else { a.progress.plan.tuned = true }
+}
+
+/// Something went well, in a daily part or just for fun: it counts either way.
+pub fn App.went_well(mut a: App, id: str) {
+    a.progress.note(id, a.daily.today, true)
+    // Clean changes show that both chords are there.
+    if skill_of(id) is .Some(s) {
+        if s is .Change(x, y) { for c in [x, y] { a.progress.note(Step.Learn(c).id(), a.daily.today, true) } }
+    }
+    if a.progress.plan.day != a.daily.today { return }
+    for i in 0..a.progress.plan.parts.len() {
+        if a.progress.plan.parts[i].id == id { a.progress.plan.parts[i].done = true; a.progress.plan.parts[i].well = true }
+    }
+}
+
+pub fn App.part_well(a: App) -> bool {
+    if a.daily.part is .Some(i) { a.daily.active && a.progress.plan.parts[i].well } else { false }
+}
+
+pub fn App.fair_try(a: App) -> bool { a.daily.active && a.ear.strums >= a.daily.part_strums + FAIR_TRY }
+
+/// The slug and section in `play:slug:Section`.
+priv fn piece_of(id: str) -> (str, str) {
+    let parts: Vec<str> = []
+    for p in id.split(":") { parts.push(p.clone()) }
+    if parts.len() < 3 { return ("", "") }
+    let name = parts[2].clone()
+    for i in 3..parts.len() { name.push(":${parts[i]}") }
+    (parts[1].clone(), name)
+}
+
+/// Opens a piece of a song, with Blunder on the chords the player doesn't know yet.
+pub fn App.open_piece(mut a: App, id: str, in_time: bool) {
+    let (slug, name) = piece_of(id)
+    a.leave_screen()
+    a.play.clear_piece()
+    let .Some(i) = a.song_ix(slug) else { return }
+    // Its chords, even when it has a tune that isn't learned yet.
+    a.open_song(i, in_time)
+    a.play.melody = false
+    a.play.fill = true
+    a.play.piece_id = id.clone()
+    if name != "" {
+        for (n, from, to) in sections_of(a.songs[a.play.song].song) { if n == name { a.play.piece_bars = .Some((from, to)); break } }
+    }
+    a.reset_session()
+}
+
+/// Hands Blunder the chords the player can't play yet. Something is always left for the player.
+pub fn App.share_out(mut a: App) {
+    if !a.play.fill { return }
+    let mine: Vec<u64> = []
+    for c in a.songs[a.play.song].song.chords() { if a.knows(c) { mine.push(c) } }
+    let (from, to) = a.play.piece_bars ?? (0u64, a.songs[a.play.song].song.bars.len())
+    let any = false
+    for t in a.play.session.targets { if t.bar >= from && t.bar < to && mine.contains(t.chord) { any = true } }
+    if !any {
+        for t in a.play.session.targets { if t.bar >= from && t.bar < to { mine.push(t.chord); break } }
+    }
+    for i in 0..a.play.session.targets.len() { a.play.session.theirs[i] = !mine.contains(a.play.session.targets[i].chord) }
+}
+
+/// Blunder's own chords, in the song's strum. It stops half a beat early, so that the ear is free and
+/// the player hears their turn coming.
+pub fn App.play_theirs(mut a: App) {
+    let i = a.play.session.at
+    if !a.play.session.is_theirs(i) || a.play.session.mode == .Listen { a.play.fill_slot = -100; return }
+    let t = a.play.session.targets[i]
+    let past = if a.play.session.loop_end is .Some(eb) { t.bar >= eb } else { false }
+    if past || a.play.session.beat < t.beat { a.play.fill_slot = -100; return }
+    let slot = std.f32.floor(a.play.session.beat * 2.0 + 0.01).to_i64()
+    if slot == a.play.fill_slot { return }
+    a.play.fill_slot = slot
+    let at = slot.to_f32() * 0.5
+    if !a.play.session.is_theirs(i + 1) && at + 0.5 >= t.beat + t.beats - 0.01 { a.band.silence(); return }
+    let capo = a.songs[a.play.song].song.capo
+    let stroke = a.songs[a.play.song].song.stroke(slot.to_u64())
+    if at - t.beat < 0.1 { a.band.strum_capo(shape(t.chord, a.easy), false, capo) }
+    else if stroke == 'D' || stroke == 'U' { a.band.strum_capo(shape(t.chord, a.easy), stroke == 'U', capo) }
+    else if stroke == 'X' { a.band.chuck() }
+    else if stroke == 'b' { a.band.bass_pluck(shape(t.chord, a.easy), capo) }
+}

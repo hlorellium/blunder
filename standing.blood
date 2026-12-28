@@ -1,0 +1,225 @@
+/// Where the player stands, from what Blunder heard and not from which lessons were done: each chord, each song, and
+/// the changes between them. It rests on the judgements in memory.blood.
+namespace blunder
+
+/// New: not heard enough. Coming: it comes out now and then. Shape: it's the chord nearly every time, with something
+/// left to clean up. Solid: and nearly always clean.
+@derive(Copy, Eq)
+pub enum Standing { New, Coming, Shape, Solid }
+
+/// Strums that say something about a chord, and strums that are enough to call it the player's.
+const SOME: u64 = 4
+const PLENTY: u64 = 12
+
+/// `n` out of `had`, scaled down to out of `need`.
+priv fn share(n: u64, need: u64, had: u64) -> u64 { (n * need * 2 + had) / (had * 2) }
+
+/// The latest strums of a chord, as many days back as it takes for plenty of them. An older day only fills up what is
+/// missing, in proportion, so a bad start doesn't outweigh today.
+pub fn Progress.lately(p: Progress, chord: str, easy: bool) -> ChordDay {
+    let out = ChordDay { chord: chord.clone(), day: 0, easy }
+    let before: i64 = 9000000
+    while out.strums + out.other < PLENTY {
+        let at: Option<u64> = .None
+        for i in 0..p.chord_days.len() {
+            let d = p.chord_days[i]
+            if d.chord != chord || d.easy != easy || d.day >= before { continue }
+            if at is .Some(b) { if p.chord_days[b].day > d.day { continue } }
+            at = .Some(i)
+        }
+        let .Some(i) = at else { break }
+        let d = p.chord_days[i].clone()
+        before = d.day
+        out.day = std.num.max(out.day, d.day)
+        let had = d.strums + d.other
+        let need = PLENTY - (out.strums + out.other)
+        let whole = d.day == out.day || had <= need
+        let strums = if whole { d.strums } else { share(d.strums, need, had) }
+        out.strums += strums
+        out.clean += if whole { d.clean } else { std.num.min(share(d.clean, need, had), strums) }
+        out.other += if whole { d.other } else { need - std.num.min(need, strums) }
+        out.unsure += d.unsure
+        for s in d.slips { out.slips.push(s) }
+    }
+    out
+}
+
+pub fn ChordDay.standing(d: ChordDay) -> Standing {
+    let all = d.strums + d.other
+    if all < SOME { return .New }
+    if all < PLENTY || d.strums * 10 < all * 7 { return .Coming }
+    if d.clean * 10 < d.strums * 7 { .Shape } else { .Solid }
+}
+
+pub fn App.standing(a: App, chord: u64) -> Standing { a.progress.lately(chord_key(chord), a.easy).standing() }
+
+/// Whether a chord is the player's. Before there is anything to go by, a finished lesson has to do.
+pub fn App.holds(a: App, chord: u64) -> bool {
+    match a.standing(chord) { .New => a.did(.Learn(chord)), .Coming => false, _ => true }
+}
+
+/// What to clean up first, in a few words, from what was heard for sure.
+pub fn ChordDay.first_fix(d: ChordDay) -> str {
+    let .Some(ix) = chord_of(d.chord) else { return "" }
+    let c = shape(ix, d.easy)
+    let best: Option<Slip> = .None
+    let most: u64 = 0
+    for s in d.slips {
+        if !s.sure || s.string >= 6 { continue }
+        let n = d.sure_of(s.kind, s.string)
+        if n > most { most = n; best = .Some(s) }
+    }
+    let .Some(s) = best else { return "" }
+    match s.kind {
+        .LowString => { for i in 0..6u64 { if c.frets[i] >= 0 { return "start your strum on the ${STRING_NAMES[i]} string" } }; "" }
+        .RangOpen => "press the ${STRING_NAMES[s.string]} string down"
+        .WrongFret => "check your finger on the ${STRING_NAMES[s.string]} string"
+        .NotHeard => ""
+    }
+}
+
+/// How many of a song's bars have only chords that are the player's, and how many bars have chords.
+pub fn App.bars_yours(a: App, song: Song) -> (u64, u64) {
+    let mine: Vec<u64> = []
+    for c in song.chords() { if a.holds(c) { mine.push(c) } }
+    let yours: u64 = 0
+    let all: u64 = 0
+    for b in 0..song.bars.len() {
+        let from = song.meter.start(b)
+        let (some, good) = (false, true)
+        for h in song.hits {
+            if h.beat + h.beats <= from + 0.05 || h.beat >= from + song.meter.beats - 0.05 { continue }
+            some = true
+            if !mine.contains(h.chord) { good = false }
+        }
+        if some { all += 1; if good { yours += 1 } }
+    }
+    (yours, all)
+}
+
+/// Whether anything was heard of this song's chords yet.
+pub fn App.heard_of(a: App, song: Song) -> bool {
+    for c in song.chords() { if a.standing(c) != .New { return true } }
+    false
+}
+
+/// The time a change takes, from the last day with enough of them, in tenths of a second. 0 when there is none.
+pub fn Progress.pace(p: Progress, from: u64, to: u64, easy: bool) -> u64 {
+    let (x, y) = (chord_key(from), chord_key(to))
+    let day: i64 = -1
+    let out: u64 = 0
+    for d in p.change_days {
+        if d.from == x && d.to == y && d.easy == easy && d.tenths.len() >= ENOUGH_TIMES && d.day > day { day = d.day; out = d.typical() }
+    }
+    out
+}
+
+fn tenths_words(n: u64) -> str { "${n / 10}.${n % 10}" }
+
+/// The change that is furthest from fast enough for this song, or that all of them are.
+pub fn App.pace_words(a: App, song: Song) -> str {
+    let worst: f32 = 1.0
+    let out = ""
+    let (known, all) = (0u64, 0u64)
+    for i in 1..std.num.max(song.hits.len(), 1) {
+        let (from, to) = (song.hits[i - 1].chord, song.hits[i].chord)
+        if from == to { continue }
+        all += 1
+        let takes = a.progress.pace(from, to, a.easy)
+        if takes == 0 { continue }
+        known += 1
+        let gives = (song.hits[i - 1].beats * 600.0 / song.bpm + 0.5).to_u64()
+        let over = takes.to_f32() / std.num.max(gives, 1).to_f32()
+        if over > worst { worst = over; out = "${chord_name(from)} to ${chord_name(to)} takes you ${tenths_words(takes)} seconds. The song gives you ${tenths_words(gives)}." }
+    }
+    if out == "" && all > 0 && known == all { "Your changes are fast enough for this song." } else { out }
+}
+
+priv fn and_list(names: Vec<str>) -> str {
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push(if i + 1 == names.len() { " and " } else { ", " }) }
+        out.push(names[i])
+    }
+    out
+}
+
+/// Where the player stands with a song's chords: which are theirs, and the one to clean up next. Right after a clean go
+/// there is nothing to `fix`.
+pub fn App.chords_words(a: App, song: Song, fix: bool) -> str {
+    let (solid, shape_of, coming) = (Vec.new<str>(), Vec.new<u64>(), Vec.new<str>())
+    for c in song.chords() {
+        match a.standing(c) { .Solid => solid.push(chord_name(c)), .Shape => shape_of.push(c), .Coming => coming.push(chord_name(c)), .New => {} }
+    }
+    let out = ""
+    if !solid.is_empty() { out = "${and_list(solid)} ${if solid.len() == 1 { "is" } else { "are" }} solid." }
+    if !shape_of.is_empty() {
+        let c = shape_of[0]
+        let next = if fix { a.progress.lately(chord_key(c), a.easy).first_fix() } else { "" }
+        out = "$out You have the ${chord_name(c)} shape${if next == "" { "." } else { ": $next." }}"
+    } else if !coming.is_empty() { out = "$out ${and_list(coming)} ${if coming.len() == 1 { "is" } else { "are" }} coming." }
+    out.trim().clone()
+}
+
+/// The clearest thing that got better in a song's chords and changes, and the chord and slip if it was one: since the last day,
+/// or else since the first.
+pub fn App.better_in(a: App, song: Song) -> (str, Option<(u64, Slip)>) {
+    let p = a.progress
+    let easy = a.easy
+    let day = a.daily.today
+    for first in [false, true] {
+        for c in song.chords() {
+            let (said, about) = p.better_from(chord_key(c), easy, day, first)
+            if about is .Some(slip) { return (said, .Some((c, slip))) }
+        }
+        for i in 1..std.num.max(song.hits.len(), 1) {
+            let (from, to) = (song.hits[i - 1].chord, song.hits[i].chord)
+            if from == to { continue }
+            let said = if first { p.faster_since_first(chord_key(from), chord_key(to), easy, day) } else { p.faster_change(chord_key(from), chord_key(to), easy, day) }
+            if said != "" { return (said, .None) }
+        }
+    }
+    ("", .None)
+}
+
+/// An earlier strum of `chord` with that slip in it, and a clean one from today: which recording, and when in it. Only
+/// when there is a clear example of both.
+pub fn App.then_and_now(a: App, chord: u64, slip: Slip) -> Option<((str, u64), (str, u64))> {
+    if a.play.tapes.is_empty() { return .None }
+    let name = chord_name(chord)
+    let new = a.play.tapes[0]
+    if played_on(new.when) != .Some(a.daily.today) || new.tune { return .None }
+    let now: Option<(str, u64)> = .None
+    for i in 0..new.strums.len() { if new.strums[i].good && new.strums[i].note == "" && new.strums[i].chord == name && new.rings(i) { now = .Some((new.file.clone(), new.strums[i].at_ms)); break } }
+    let .Some(n) = now else { return .None }
+    for e in a.play.examples { if e.chord == chord_key(chord) && e.easy == new.easy && e.slip.same(slip) { return .Some(((e.file.clone(), e.at_ms), n)) } }
+    let then: Option<(str, u64)> = .None
+    // The oldest is the last in the list.
+    for t in a.play.tapes {
+        if t.easy != new.easy || t.tune || played_on(t.when) == .Some(a.daily.today) { continue }
+        for i in 0..t.strums.len() {
+            if t.strums[i].chord != name || !t.rings(i) { continue }
+            if t.strums[i].slip is .Some(s) { if s.same(slip) { then = .Some((t.file.clone(), t.strums[i].at_ms)); break } }
+        }
+    }
+    let .Some(t) = then else { return .None }
+    .Some((t, n))
+}
+
+/// Whether strum `i` had time to be heard before the next.
+pub fn Take.rings(t: Take, i: u64) -> bool { (if i + 1 < t.strums.len() { t.strums[i + 1].at_ms } else { t.secs * 1000 }) >= t.strums[i].at_ms + 1200 }
+
+/// Plays those two for what got better in the open song, one after the other.
+pub fn App.play_difference(mut a: App) needs { std.sys.Fs } {
+    let (_, about) = a.better_in(a.songs[a.play.song].song)
+    let .Some((chord, slip)) = about else { return }
+    let .Some((then, now)) = a.then_and_now(chord, slip) else { return }
+    let clips: Vec<Vec<f32>> = []
+    for (file, at_ms) in [then, now] {
+        let sound = read_wav_pcm16(std.path.join(takes_dir(a.home), "$file.wav")) catch { _ => [] }
+        let from = std.num.min((at_ms - std.num.min(at_ms, 120)) * 48, sound.len())
+        clips.push(sound.slice(from, std.num.min(from + 76800, sound.len())))
+    }
+    if clips[0].is_empty() || clips[1].is_empty() { a.note = "I couldn't read those recordings."; return }
+    a.band.one_then_other(clips[0], clips[1])
+}

@@ -1,0 +1,70 @@
+namespace blunder
+
+const LATER: i64 = 4000000000000000000
+
+/// A recorder with `secs` of sound and a good strum in each second.
+priv fn played(secs: u64) -> Recorder {
+    let r = Recorder { on: true, title: "Learn D" }
+    r.pcm = Vec.filled(secs * BYTES_A_SEC, 5u8)
+    for i in 0..secs { r.strums.push(TakeStrum { at_ms: i * 1000, chord: "D", good: true, note: "" }) }
+    r
+}
+
+test "a recording that was cut short is there the next time" {
+    provide { std.sys.MemFs } {
+        let r = played(3)
+        assert r.due()
+        r.keep("/h", "2026-12-27 20:00:00")?
+        assert !r.due() && r.kept == 3 * BYTES_A_SEC
+        // It grows, and only by what is new.
+        for _ in 0..2 * BYTES_A_SEC { r.pcm.push(6u8) }
+        r.strums.push(TakeStrum { at_ms: 4000, chord: "D", good: false, note: "Early" })
+        r.keep("/h", "2026-12-27 20:00:02")?
+        assert std.sys.Fs.read("/h/unfinished/2026-12-27_20-00-00.pcm")? == r.pcm
+        // Here Blunder stops. While it could still be running, another window leaves it alone.
+        assert finish_recordings("/h", "2026-12-27_20-00-00", LATER) == 0
+        assert finish_recordings("/h", "", LATER) == 1
+        let t = load_takes("/h")
+        assert t.len() == 1 && t[0].title == "Learn D" && t[0].strums.len() == 4 && t[0].when == "2026-12-27 20:00:00" && t[0].secs == 5
+        assert read_wav_pcm16("/h/takes/${t[0].file}.wav")?.len() == 5 * 48000
+        assert std.sys.Fs.list("/h/unfinished")?.is_empty() && finish_recordings("/h", "", LATER) == 0
+    }
+}
+
+test "a recording in use a moment ago is left alone" {
+    provide { std.sys.MemFs } {
+        let r = played(3)
+        r.keep("/h", "2026-12-27 20:00:00")?
+        let at = std.sys.Fs.stat("/h/unfinished/2026-12-27_20-00-00.json")?.modified.ns
+        assert finish_recordings("/h", "", at + 3000000000) == 0 && finish_recordings("/h", "", at + 11000000000) == 1
+    }
+}
+
+test "strums without their sound are left out, and broken leftovers stay where they are" {
+    provide { std.sys.MemFs } {
+        let r = played(4)
+        r.keep("/h", "2026-12-27 20:00:00")?
+        let cut: Vec<u8> = Vec.filled(BYTES_A_SEC * 2 + 1, 5u8)
+        std.sys.Fs.write_atomic("/h/unfinished/2026-12-27_20-00-00.pcm", cut.view_of())?
+        std.sys.write_text("/h/unfinished/odd.json", "{")?
+        assert finish_recordings("/h", "", LATER) == 1
+        assert load_takes("/h")[0].strums.len() == 2 && std.sys.Fs.exists("/h/unfinished/odd.json")?
+    }
+}
+
+test "saving clears what was written on the way, and never writes over another recording" {
+    provide { std.sys.MemFs } {
+        for _ in 0..3u64 {
+            let r = played(3)
+            r.keep("/h", "2026-12-27 20:00:00")?
+            assert r.save("/h", "2026-12-27 20:00:03")? && r.file == ""
+            assert std.sys.Fs.list("/h/unfinished")?.is_empty()
+        }
+        assert load_takes("/h").len() == 3
+        // Nothing was played, so nothing stays behind either.
+        let r = played(3)
+        r.strums = []
+        r.keep("/h", "2026-12-27 20:00:00")?
+        assert !r.save("/h", "2026-12-27 20:01:00")? && std.sys.Fs.list("/h/unfinished")?.is_empty()
+    }
+}

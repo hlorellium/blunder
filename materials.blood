@@ -1,0 +1,1022 @@
+/// Cut paper in plain daylight. The room lights the stock and the writing together.
+namespace blunder
+
+/// A repeatable fraction for each fibre coordinate. Keep arithmetic bounded even for large seeds.
+priv fn fibre_sample(seed: u64, i: u64) -> f32 {
+    let n = ((seed % 65521) * 317 + i * 173 + 71) % 65521
+    ((n * n * 157 + n * 19) % 65521).to_f32() / 65521.0
+}
+
+/// Shadow offset and penumbra in points, from resting (0) to held (1).
+priv fn sheet_shadow(lift: f32) -> (f32, f32) {
+    let t = std.num.clamp(lift, 0.0, 1.0)
+    (2.5 + 17.0 * t, 3.5 + 19.0 * t)
+}
+
+/// Smooth seeded value noise along a fibre direction. Each octave doubles the
+/// frequency and loses two thirds of its amplitude, keeping the cut continuous.
+priv fn paper_wave(seed: u64, x: f32) -> f32 {
+    let y = 0.0f32
+    let weight = 1.0f32
+    let p = x*1.6
+    for i in 0..3u64 {
+        let j = p.to_u64()
+        let t = p-j.to_f32()
+        let a = fibre_sample(seed,400+16*i+j)
+        let b = fibre_sample(seed,401+16*i+j)
+        y += weight*(a+(b-a)*t*t*(3.0-2.0*t)-0.5)
+        p *= 2.0
+        weight *= 0.33
+    }
+    y
+}
+
+/// The same piece of stock can rest on the table or flex in the hand. Angles
+/// are in radians. A cylindrical roll runs along an edge, a cone favours a tip.
+@derive(Copy)
+priv struct PaperStock {
+    seed: u64, left: bool, top: bool, cone: bool
+    grain: f32, stiffness: f32, width: f32, angle: f32
+}
+
+/// Independent samples fix the grain, preferred corner, bend axis and springiness.
+priv fn paper_stock(seed: u64) -> PaperStock {
+    PaperStock {
+        seed, left: fibre_sample(seed,3) < 0.5, top: fibre_sample(seed,9) < 0.25
+        cone: fibre_sample(seed,5) < 0.84 && fibre_sample(seed,4) > 0.22
+        grain: (fibre_sample(seed,7)-0.5)*0.72
+        stiffness: 0.58+0.42*fibre_sample(seed,0)
+        width: 0.27+0.13*fibre_sample(seed,2)
+        angle: 0.49+0.50*fibre_sample(seed,4)
+    }
+}
+
+/// Bend parameters in points. The two curved regions are separated by a flat
+/// writing area. The cone's apex lies outside the paper, on its tangent line.
+@derive(Copy)
+priv struct CutLeaf {
+    w: f32, h: f32, lift: f32, stock: PaperStock
+    nx: f32, ny: f32, reach: f32, back: f32, arc: f32, return_arc: f32
+    /// How it lies, in degrees, turned about its middle. The paper, its ink and its shadow all turn together.
+    lean: f32 = 0.0
+    /// Coloured card is the same stock with a dye in it.
+    dye: Option<ui.Color> = .None
+    /// True for thick, stiff cardstock (chord cards, tabs, primary slips): deeper
+    /// cut edges, flatter matte reflection and crisper grounded contact shadow.
+    card: bool = false
+}
+
+/// Convert a grip height and exaggeration factor into two arc angles. At full
+/// strength even a soft sheet must leave its front face visible from above.
+priv fn cut_leaf(w: f32, h: f32, lift: f32, seed: u64, strength: f32) -> CutLeaf {
+    let stock = paper_stock(seed)
+    let size = std.num.min(w,h)
+    let axis = if stock.cone { stock.angle } else if stock.angle < 0.68 { 0.0f32 } else { 1.5707963f32 }
+    let nx = std.f32.cos(axis) * if stock.left { -1.0f32 } else { 1.0f32 }
+    let ny = std.f32.sin(axis) * if stock.top { -1.0f32 } else { 1.0f32 }
+    let reach = size*stock.width
+    let back = std.num.min(size*0.49, w*nx.abs()+h*ny.abs()-reach)
+    let flex = (0.59+0.17*lift)/stock.stiffness
+    let arc = std.num.min(1.02, strength*flex*if stock.cone { 1.0f32 } else { 0.59f32 })
+    let return_arc = strength*(0.12+0.27*fibre_sample(seed,1))*(0.86+0.34*lift)
+    CutLeaf { w,h,lift,stock,nx,ny,reach,back,arc,return_arc }
+}
+
+/// Position in the unprojected sheet's frame and horizontal components of its
+/// unit normal. z is local separation from the table before the whole sheet lifts.
+@derive(Copy)
+priv struct PaperPoint { x: f32, y: f32, z: f32, nx: f32, ny: f32 }
+
+/// Wrap distance d onto a cylinder without lengthening the paper. A negative
+/// direction bends the quieter edge opposite the main curl.
+priv fn roll_point(k: CutLeaf, x: f32, y: f32, d: f32, radius: f32, direction: f32) -> PaperPoint {
+    let theta = d/radius
+    let s = std.f32.sin(theta)
+    let shift = direction*(radius*s-d)
+    PaperPoint { x: x+k.nx*shift, y: y+k.ny*shift, z: radius*(1.0-std.f32.cos(theta))
+        nx: -direction*k.nx*s, ny: -direction*k.ny*s }
+}
+
+/// Unroll the corner about a cone. In polar coordinates the slant radius stays
+/// fixed and the angle expands by 1/sin(half angle), preserving arc length.
+priv fn cone_point(k: CutLeaf, x: f32, y: f32, d: f32, along: f32) -> PaperPoint {
+    let apex = 2.4*k.reach
+    let r = apex+along
+    let rho = std.f32.sqrt(r*r+d*d)
+    let sa = 1.0/std.f32.sqrt(1.0+2.4*2.4*k.arc*k.arc)
+    let ca = std.f32.sqrt(1.0-sa*sa)
+    let theta = std.f32.atan2(d,r)/sa
+    let s = std.f32.sin(theta)
+    let fall = 1.0-std.f32.cos(theta)
+    let across = rho*sa*s-d
+    let drift = rho*(1.0-sa*sa*fall)-r
+    let normal = sa*ca*fall
+    PaperPoint {
+        x: x+k.nx*across-k.ny*drift, y: y+k.ny*across+k.nx*drift, z: rho*normal
+        nx: -k.nx*ca*s-k.ny*normal, ny: -k.ny*ca*s+k.nx*normal
+    }
+}
+
+/// Evaluate the sheet at fractional coordinates. Both profiles have a horizontal
+/// tangent at the join with the flat centre.
+priv fn level_point(k: CutLeaf, u: f32, v: f32) -> PaperPoint {
+    let (x,y) = (u*k.w,v*k.h)
+    let dx = x - if k.stock.left { 0.0f32 } else { k.w }
+    let dy = y - if k.stock.top { 0.0f32 } else { k.h }
+    let near = -(dx*k.nx+dy*k.ny)
+    let far = k.w*k.nx.abs()+k.h*k.ny.abs()-near
+    if near < k.reach && k.arc > 0.0 {
+        let d = k.reach-near
+        if k.stock.cone {
+            return cone_point(k,x,y,d,-dx*k.ny+dy*k.nx)
+        }
+        return roll_point(k,x,y,d,k.reach/k.arc,1.0)
+    }
+    if far < k.back && k.return_arc > 0.0 {
+        return roll_point(k,x,y,k.back-far,k.back/k.return_arc,-1.0)
+    }
+    PaperPoint { x,y,z: 0.0,nx: 0.0,ny: 0.0 }
+}
+
+/// The table is seen from slightly above. Stock and ink share this projection.
+/// Where a place on the sheet is, as it lies.
+priv fn paper_point(k: CutLeaf, u: f32, v: f32) -> PaperPoint {
+    let p = level_point(k,u,v)
+    if k.lean == 0.0 { return p }
+    let t = k.lean*0.0174533
+    let (co,si) = (std.f32.cos(t),std.f32.sin(t))
+    let (dx,dy) = (p.x-k.w*0.5,p.y-k.h*0.5)
+    PaperPoint { x: k.w*0.5+co*dx-si*dy, y: k.h*0.5+si*dx+co*dy, z: p.z, nx: p.nx, ny: p.ny }
+}
+
+priv fn project_paper(p: PaperPoint) -> ui.canvas.Pt { pt(p.x+0.08*p.z,p.y-0.47*p.z) }
+
+/// Sample the visible contour at a fractional location on the sheet.
+priv fn leaf_at(k: CutLeaf, u: f32, v: f32) -> ui.canvas.Pt { project_paper(paper_point(k,u,v)) }
+
+/// Neutral stock, cool grazing shade and a soft sheen at the turn. All three
+/// follow the local normal. The room still owns the time of day and window light.
+priv fn paper_tone(k: CutLeaf, p: PaperPoint, u: f32, v: f32) -> ui.Color {
+    let base = ui.Color.from_rgb(0xfff3d9u32,1.0)
+    let shade = ui.Color.from_rgb(0xdac6b7u32,1.0)
+    let glint = ui.Color.from_rgb(0xfffef2u32,1.0)
+    let slope = std.f32.sqrt(p.nx*p.nx+p.ny*p.ny)
+    let facing = p.nx*0.46-p.ny*0.54
+    let dip = std.num.max(0.0,1.0-(slope-0.33)*(slope-0.33)*9.18)
+    let wave = paper_wave(k.stock.seed,0.6*u+0.4*v)
+    let depth = std.num.clamp(0.68*dip-0.43*facing+0.09*wave,0.0,0.8)
+    let sheen_scale = if k.card { 0.45f32 } else { 1.0f32 }
+    let sheen = std.num.clamp((0.33*(1.0-v)+0.23*facing+2.3*std.num.max(0.0,slope-0.39))*sheen_scale,0.0,1.0)
+    // Blend in linear light and round only when the canvas packs the vertex.
+    let a = (1.0-depth)*(1.0-sheen)
+    let b = depth*(1.0-sheen)
+    let c = ui.Color { r: base.r*a+shade.r*b+glint.r*sheen
+        g: base.g*a+shade.g*b+glint.g*sheen
+        b: base.b*a+shade.b*b+glint.b*sheen, a: 1.0 }
+    let .Some(dye) = k.dye else { return c }
+    ui.Color { r: c.r*dye.r/base.r, g: c.g*dye.g/base.g, b: c.b*dye.b/base.b, a: 1.0 }
+}
+
+// The face, backing and cut edge share these boundary samples.
+const CUT_X: [f32; 13] = [0.0,0.035,0.085,0.15,0.235,0.35,0.5,0.65,0.765,0.85,0.915,0.965,1.0]
+const CUT_Y: [f32; 11] = [0.0,0.046,0.11,0.20,0.33,0.50,0.67,0.80,0.89,0.954,1.0]
+
+/// Clockwise traversal shared by the undercoat and the shadow.
+priv fn paper_boundary(i: u64) -> (f32,f32) {
+    if i <= 12 { (CUT_X[i],0.0f32) }
+    else if i <= 22 { (1.0f32,CUT_Y[i-12]) }
+    else if i <= 34 { (CUT_X[34-i],1.0f32) }
+    else { (0.0f32,CUT_Y[44-i]) }
+}
+
+/// Three nested shadow contours. Blur grows with the local air gap, even if
+/// the rest of the sheet is touching the table. Round off the outer corners.
+@derive(Copy)
+priv struct ShadeEdge { inner: ui.canvas.Pt, middle: ui.canvas.Pt, outer: ui.canvas.Pt }
+
+/// Project one perimeter sample onto the table. The outer width is in points.
+priv fn shade_edge(k: CutLeaf, i: u64) -> ShadeEdge {
+    let (u,v) = paper_boundary(i)
+    let p = paper_point(k,u,v)
+    let (dy,blur) = sheet_shadow(k.lift)
+    let x = p.x-0.31*dy-0.19*p.z
+    let y = p.y+dy+0.12*p.z
+    let r = blur+0.34*p.z
+    // Fan the outside of the penumbra around a corner. Offsetting both
+    // coordinates by a full radius makes pointed spurs at the turn.
+    let nx = (2.0*u-1.0)*std.num.max(0.0,1.0-14.0*std.num.min(u,1.0-u))
+    let ny = (2.0*v-1.0)*std.num.max(0.0,1.0-14.0*std.num.min(v,1.0-v))
+    let reach = r/std.f32.sqrt(nx*nx+ny*ny)
+    ShadeEdge {
+        inner: pt(x-r*(2.0*u-1.0)*0.86,y-r*(2.0*v-1.0)*0.86)
+        middle: pt(x+nx*reach*0.18,y+ny*reach*0.18)
+        outer: pt(x+nx*reach*1.14,y+ny*reach*1.14)
+    }
+}
+
+/// The blurred perimeter needs fewer samples than the cut. Six segments per
+/// side each draw a core triangle and two soft bands, 120 triangles in total.
+priv fn CutLeaf.shadow(k: CutLeaf, mut c: ui.canvas.Ctx) {
+    let ink = ui.Color.from_rgb(0x301c3du32,0.44-0.11*k.lift)
+    let half = ink.with_alpha(0.145-0.048*k.lift)
+    let clear = ink.with_alpha(0.0)
+    let mid = pt(k.w*0.5,k.h*0.5)
+    let a = shade_edge(k,0)
+    for i in [1u64,3,6,9,11,12, 13,15,17,19,21,22, 23,25,28,31,33,34, 35,37,39,41,43,44] {
+        let b = shade_edge(k,i)
+        c.tri(mid,a.inner,b.inner,ink,ink,ink,0u32)
+        c.tri(a.inner,b.inner,a.middle,ink,ink,half,0u32)
+        c.tri(b.inner,b.middle,a.middle,ink,half,half,0u32)
+        c.tri(a.middle,b.middle,a.outer,half,half,clear,0u32)
+        c.tri(b.middle,b.outer,a.outer,half,clear,clear,0u32)
+        a = b
+    }
+}
+
+/// The close shadow follows the actual lower cut, fading quickly near raised tips.
+priv fn CutLeaf.contact(k: CutLeaf, mut c: ui.canvas.Ctx) {
+    let ink = ui.Color.from_rgb(0x32192bu32,1.0)
+    let clear = ink.with_alpha(0.0)
+    let a = leaf_at(k,0.0,1.0)
+    let b = a
+    let l = clear
+    for u in CUT_X {
+        let p = paper_point(k,u,1.0)
+        let q = project_paper(p)
+        let air = k.lift*24.0+p.z
+        let toe = pt(q.x-1.0,q.y+(if k.card { 3.6 } else { 4.4 })+air*0.4)
+        let r = ink.with_alpha((if k.card { 0.70 } else { 0.60 })*(1.0-k.lift)/(1.0+air*0.23))
+        if u > 0.0 {
+            c.tri(a,q,b,l,r,clear,0u32)
+            c.tri(q,toe,b,r,clear,clear,0u32)
+        }
+        a = q
+        b = toe
+        l = r
+    }
+}
+
+/// Continuous stock under the facets seals the fine antialiased joins. Match the
+/// local paper tone at each vertex so shaded curls never show bright seams.
+priv fn CutLeaf.backing(k: CutLeaf, mut c: ui.canvas.Ctx) {
+    let mp = paper_point(k,0.47,0.43)
+    let mid = project_paper(mp)
+    let mc = paper_tone(k,mp,0.47,0.43)
+    let p0 = paper_point(k,0.0,0.0)
+    let a = project_paper(p0)
+    let ac = paper_tone(k,p0,0.0,0.0)
+    for i in 1..45u64 {
+        let (u,v) = paper_boundary(i)
+        let pb = paper_point(k,u,v)
+        let b = project_paper(pb)
+        let bc = paper_tone(k,pb,u,v)
+        c.tri(mid,a,b,mc,ac,bc,0u32)
+        a = b
+        ac = bc
+    }
+}
+
+/// One half of the sheet, five rows of twelve quads. Retain the previous
+/// row of positions and normals as colours, sharing each sample across faces.
+priv fn CutLeaf.face(k: CutLeaf, mut c: ui.canvas.Ctx, first: u64) {
+    let above = [pt(0.0,0.0); 13]
+    let colors = [c_clear(); 13]
+    for j in first..first+6 {
+        let v = CUT_Y[j]
+        let prev = above[0]
+        let ink = colors[0]
+        for i in 0..13u64 {
+            let u = CUT_X[i]
+            let p = paper_point(k,u,v)
+            let q = project_paper(p)
+            let color = paper_tone(k,p,u,v)
+            if i > 0 && j > first {
+                // Align the diagonal with the ruling of the bend, whichever
+                // way the corner faces, so the sheen follows a continuous arc.
+                if k.stock.left == k.stock.top {
+                    c.tri(prev,above[i],above[i-1],ink,colors[i],colors[i-1],0u32)
+                    c.tri(above[i],q,above[i-1],colors[i],color,colors[i-1],0u32)
+                } else {
+                    c.tri(prev,above[i],q,ink,colors[i],color,0u32)
+                    c.tri(prev,q,above[i-1],ink,color,colors[i-1],0u32)
+                }
+            }
+            prev = above[i]
+            ink = colors[i]
+            above[i] = q
+            colors[i] = color
+        }
+    }
+}
+
+/// An exposed cross section along the cut edges. Thin paper shows a narrow
+/// bottom rim (1.4 pt); thick cardstock shows a substantial 2.8 pt bottom
+/// caliper plus a 1.5 pt right-edge thickness tinted to match its dye.
+priv fn CutLeaf.edge(k: CutLeaf, mut c: ui.canvas.Ctx) {
+    let base = k.dye ?? ui.Color.from_rgb(0xfff3d9u32,1.0)
+    let edge = ui.Color { r: base.r*0.79, g: base.g*0.72, b: base.b*0.65, a: 1.0 }
+    let thick: f32 = if k.card { 2.8 } else { 1.4 }
+    let a = leaf_at(k,0.0,1.0)
+    let b = pt(a.x,a.y+thick)
+    for i in 1..13u64 {
+        let u = CUT_X[i]
+        let p = leaf_at(k,u,1.0)
+        let q = pt(p.x,p.y+thick-0.7*paper_point(k,u,1.0).ny.abs())
+        c.tri(a,p,b,edge,edge,edge,0u32)
+        c.tri(p,q,b,edge,edge,edge,0u32)
+        a = p
+        b = q
+    }
+    if k.card {
+        let side = ui.Color { r: base.r*0.86, g: base.g*0.80, b: base.b*0.74, a: 1.0 }
+        let sa = leaf_at(k,1.0,0.0)
+        let sb = pt(sa.x+1.5,sa.y+1.2)
+        for j in 1..11u64 {
+            let v = CUT_Y[j]
+            let p = leaf_at(k,1.0,v)
+            let q = pt(p.x+1.5,p.y+1.2)
+            c.tri(sa,p,sb,side,side,side,0u32)
+            c.tri(p,q,sb,side,side,side,0u32)
+            sa = p
+            sb = q
+        }
+    }
+}
+
+/// Fibres follow the bend. Three noise octaves warp the grain direction across
+/// the sheet. Cardstock uses shorter, tighter matte pulp flecks.
+priv fn paper_fibres(k: CutLeaf, mut c: ui.canvas.Ctx) {
+    let n = std.num.min(116u64,(k.w*k.h/(if k.card { 520.0 } else { 640.0 })).to_u64())
+    let seed = k.stock.seed
+    for i in 0..n {
+        let u = 0.024+0.952*fibre_sample(seed,520+4*i)
+        let v = 0.024+0.952*fibre_sample(seed,521+4*i)
+        let warp = paper_wave(seed,0.12*u+0.88*v)
+        let curl = paper_wave(seed,0.5+0.7*u+0.3*v+0.13*warp)
+        let r = fibre_sample(seed,522+4*i)
+        let angle = k.stock.grain+0.4*curl+(r-0.5)*if i%7 == 0 { 2.8f32 } else { 0.36f32 }
+        let length = (if k.card { 0.55+1.15*fibre_sample(seed,523+4*i) } else { 0.7+1.8*fibre_sample(seed,523+4*i) })
+        let a = leaf_at(k,u,v)
+        let b = leaf_at(k,u+length*std.f32.cos(angle)/k.w,v+length*std.f32.sin(angle)/k.h)
+        let ink = if i%3 == 0 { ui.Color.from_rgb(0xffffffu32,if k.card { 0.22 } else { 0.29 }) } else { ui.Color.from_rgb(0x865b43u32,(if k.card { 0.095 } else { 0.072 })+0.046*r) }
+        c.line(a,b,pen(if k.card { 0.75 } else { 0.65 },ink))
+    }
+}
+
+/// Draw behind native content. Lift runs from table (0) to hand (1). Strength
+/// scales the angle of the bend, leaving the seed and the grip unchanged.
+priv fn sheet_study(mut v: ui.View<Msg>, s: ui.Size, lift: f32, seed: u64, strength: f32, lean: f32, dye: Option<ui.Color>, card: bool) -> CutLeaf {
+    let t = std.num.clamp(lift,0.0,1.0)
+    let bend = if card { strength * 0.24 } else { strength }
+    let k = cut_leaf(s.w,s.h,t,seed,bend)
+    k.lean = lean
+    k.dye = dye
+    k.card = card
+    let c = dye ?? c_clear()
+    if v.begin_memo("paper",ui.Stamp.stamp(((s,t,seed,bend),(lean,card),(c.r,c.g,c.b)))) is .Some(group) {
+        v.canvas_static("shadow",s) { mut c => k.shadow(mut c) }
+        v.canvas_static("stock",s) { mut c =>
+            if t < 1.0 { k.contact(mut c) }
+            k.edge(mut c)
+            k.backing(mut c)
+            // A narrow cut catches light on the upper edge; thick cardstock catches it along the left edge too.
+            let rim = ui.Color.from_rgb(0xfffef2u32,if card { 0.90 } else { 0.86 })
+            let rw: f32 = if card { 1.1 } else { 0.85 }
+            for i in 1..13u64 {
+                c.line(leaf_at(k,CUT_X[i-1],0.0),leaf_at(k,CUT_X[i],0.0),pen(rw,rim))
+            }
+            if card {
+                for j in 1..11u64 {
+                    c.line(leaf_at(k,0.0,CUT_Y[j-1]),leaf_at(k,0.0,CUT_Y[j]),pen(0.9,rim.with_alpha(0.62)))
+                }
+            }
+        }
+        v.canvas_static("upper",s) { mut c => k.face(mut c,0) }
+        v.canvas_static("lower",s) { mut c => k.face(mut c,5) }
+        v.canvas_static("fibres",s) { mut c => paper_fibres(k,mut c) }
+        v.end_memo(move group)
+    }
+    k
+}
+
+/// Stock at the standard bend strength. The seed belongs to the item, independent of lift.
+pub fn cut_sheet(mut v: ui.View<Msg>, s: ui.Size, lift: f32, seed: u64) {
+    let _ = sheet_study(mut v,s,lift,seed,1.0,0.0,.None,false)
+}
+
+/// Smooth seeded value noise in [-1, 1] for torn profiles and bevel variation.
+priv fn tear_noise(seed: u64, x: f32) -> f32 {
+    let px = std.num.max(0.0, x + 64.0)
+    let j = px.to_u64()
+    let t = px - j.to_f32()
+    let s = t * t * (3.0 - 2.0 * t)
+    let a = fibre_sample(seed, 900 + j) * 2.0 - 1.0
+    let b = fibre_sample(seed, 901 + j) * 2.0 - 1.0
+    a + (b - a) * s
+}
+
+/// How strongly a tear cuts across the paper's machine direction (0 = along grain,
+/// 1 = cross-grain). Cross-grain tears wander farther, delaminate wider and pull
+/// out longer cellulose fibre tufts.
+priv fn tear_cross_grain(seed: u64) -> f32 {
+    0.25 + 0.75 * fibre_sample(seed + 19, 7)
+}
+
+/// Self-affine tear displacement in design points at horizontal coordinate x.
+/// Five octaves follow Hurst scaling H ≈ 0.70 (amplitude ratio 2^-0.70 ≈ 0.616),
+/// domain-warped for irregular long pulls and scaled by MD/CD grain anisotropy.
+priv fn tear_pull(seed: u64, x: f32) -> f32 {
+    let cross = tear_cross_grain(seed)
+    let warp = (14.0 + 18.0 * cross) * tear_noise(seed + 11, x / 62.0)
+    let wx = x + warp
+    // 5 self-affine octaves with H = 0.70 (ratio 0.616 per frequency doubling).
+    let o0 = 3.80 * tear_noise(seed + 1, wx / 92.0)
+    let r1 = tear_noise(seed + 2, wx / 46.0)
+    let o1 = 2.34 * r1 * (0.48 + 0.52 * r1.abs())
+    let o2 = 1.44 * tear_noise(seed + 3, wx / 23.0)
+    let o3 = 0.89 * tear_noise(seed + 4, x / 11.5)
+    let o4 = 0.55 * tear_noise(seed + 5, x / 5.75)
+    let amp = 0.70 + 0.50 * cross
+    std.num.clamp((o0 + o1 + o2 + o3 + o4) * amp, -7.2, 7.2)
+}
+
+/// Local tear slope |dh/dx| used to couple out-of-plane delamination and fibre
+/// pull-out to sudden crack deflections across fibre bundles.
+priv fn tear_slope(seed: u64, x: f32) -> f32 {
+    ((tear_pull(seed, x + 2.5) - tear_pull(seed, x - 2.5)) / 5.0).abs()
+}
+
+/// Width of the pale delaminated inner pulp bevel in design points. Widens where
+/// the tear cuts across grain or deflects sharply (higher Mode II/III shear).
+priv fn tear_bevel(seed: u64, x: f32) -> f32 {
+    let cross = tear_cross_grain(seed)
+    let slope = tear_slope(seed, x)
+    let base = 0.85 + 1.55 * cross + 1.80 * std.num.min(1.4, slope)
+    let var = 1.85 * tear_noise(seed + 7, x / 44.0) + 0.90 * tear_noise(seed + 8, x / 15.0) + 0.35 * tear_noise(seed + 9, x / 5.5)
+    std.num.clamp(base + var, 0.25, 5.6)
+}
+
+/// Outer torn edge coordinate in fractional sheet v, with `top` choosing y=0 or y=h.
+/// `scale` maps design points to window points so the tear grain stays physical.
+priv fn torn_edge_y(k: CutLeaf, top: bool, seed: u64, x_pt: f32, scale: f32) -> f32 {
+    let out = if top { -1.0f32 } else { 1.0f32 }
+    let base_y = if top { 0.0f32 } else { k.h }
+    base_y + out * tear_pull(seed, x_pt) * scale
+}
+
+/// Inner ply boundary where the top paper surface ends and the pale core shows.
+priv fn torn_ply_y(k: CutLeaf, top: bool, seed: u64, x_pt: f32, scale: f32, inset: f32) -> f32 {
+    let out = if top { -1.0f32 } else { 1.0f32 }
+    let outer = torn_edge_y(k, top, seed, x_pt, scale)
+    let ply = outer - out * tear_bevel(seed, x_pt) * scale
+    if top { std.num.min(ply, inset - 0.5) } else { std.num.max(ply, k.h - inset + 0.5) }
+}
+
+/// Pale delaminated pulp tone, modulated by the local surface lighting so the
+/// torn rim catches highlights and darkens in curved troughs with the sheet.
+priv fn pulp_tone(k: CutLeaf, p: PaperPoint, u: f32, v: f32) -> ui.Color {
+    let face = paper_tone(k, p, u, v)
+    let pulp = ui.Color.from_rgb(0xfffcf2u32, 1.0)
+    let m = 0.72f32
+    ui.Color {
+        r: std.num.min(1.0, face.r * (1.0 - m) + pulp.r * m * (0.86 + 0.14 * face.r))
+        g: std.num.min(1.0, face.g * (1.0 - m) + pulp.g * m * (0.86 + 0.14 * face.g))
+        b: std.num.min(1.0, face.b * (1.0 - m) + pulp.b * m * (0.86 + 0.14 * face.b))
+        a: 1.0
+    }
+}
+
+/// Shaded body mesh of a torn strip, inset from the top and bottom so the ragged
+/// tear strips own the outer contour without any rectangular edge poking through.
+priv fn torn_body_face(k: CutLeaf, mut c: ui.canvas.Ctx, inset: f32, first: u64) {
+    let v0 = inset / k.h
+    let v1 = 1.0 - v0
+    let above = [pt(0.0,0.0); 13]
+    let colors = [c_clear(); 13]
+    for j in first..first+6 {
+        let v = v0 + (v1 - v0) * CUT_Y[j]
+        let prev = above[0]
+        let ink = colors[0]
+        for i in 0..13u64 {
+            let u = CUT_X[i]
+            let p = paper_point(k, u, v)
+            let q = project_paper(p)
+            let color = paper_tone(k, p, u, v)
+            if i > 0 && j > first {
+                if k.stock.left == k.stock.top {
+                    c.tri(prev, above[i], above[i-1], ink, colors[i], colors[i-1], 0u32)
+                    c.tri(above[i], q, above[i-1], colors[i], color, colors[i-1], 0u32)
+                } else {
+                    c.tri(prev, above[i], q, ink, colors[i], color, 0u32)
+                    c.tri(prev, q, above[i-1], ink, color, colors[i-1], 0u32)
+                }
+            }
+            prev = above[i]
+            ink = colors[i]
+            above[i] = q
+            colors[i] = color
+        }
+    }
+}
+
+/// Shaded backing fan for a torn strip, inset to match `torn_body_face`.
+priv fn torn_body_backing(k: CutLeaf, mut c: ui.canvas.Ctx, inset: f32) {
+    let v0 = inset / k.h
+    let v1 = 1.0 - v0
+    let mp = paper_point(k, 0.5, 0.5)
+    let mid = project_paper(mp)
+    let mc = paper_tone(k, mp, 0.5, 0.5)
+    let p0 = paper_point(k, 0.0, v0)
+    let a = project_paper(p0)
+    let ac = paper_tone(k, p0, 0.0, v0)
+    for i in 1..45u64 {
+        let (u, bv) = paper_boundary(i)
+        let v = v0 + (v1 - v0) * bv
+        let pb = paper_point(k, u, v)
+        let b = project_paper(pb)
+        let bc = paper_tone(k, pb, u, v)
+        c.tri(mid, a, b, mc, ac, bc, 0u32)
+        a = b
+        ac = bc
+    }
+}
+
+/// Contact shadow following the ragged bottom tear. Fades quickly where the edge
+/// lifts off the table, and hugs the pulls where the strip lies flat.
+priv fn torn_contact_edge(k: CutLeaf, mut c: ui.canvas.Ctx, seed: u64, scale: f32, from: u64, to: u64, total: u64) {
+    let ink = ui.Color.from_rgb(0x32192bu32, 1.0)
+    let clear = ink.with_alpha(0.0)
+    let span = k.w / scale
+    let a = pt(0.0, 0.0)
+    let b = a
+    let l = clear
+    for i in from..to+1 {
+        let u = i.to_f32() / total.to_f32()
+        let x_pt = u * span
+        let ey = torn_edge_y(k, false, seed, x_pt, scale)
+        let p = paper_point(k, u, ey / k.h)
+        let q = project_paper(p)
+        let air = k.lift * 24.0 + p.z
+        let toe = pt(q.x - 1.0 * scale, q.y + (4.2 + air * 0.38) * scale)
+        let r = ink.with_alpha(0.56 * (1.0 - 0.85 * k.lift) / (1.0 + air * 0.22))
+        if i > from {
+            c.tri(a, q, b, l, r, clear, 0u32)
+            c.tri(q, toe, b, r, clear, clear, 0u32)
+        }
+        a = q
+        b = toe
+        l = r
+    }
+}
+
+/// One chunk of a torn top or bottom edge: the shaded surface strip to the ply
+/// line, the pale delaminated core bevel to the outer tear, and a faint ply step.
+priv fn torn_edge_chunk(k: CutLeaf, mut c: ui.canvas.Ctx, top: bool, seed: u64, scale: f32,
+                        inset: f32, from: u64, to: u64, total: u64) {
+    let span = k.w / scale
+    let v_in = if top { inset / k.h } else { 1.0 - inset / k.h }
+    let prev_in = pt(0.0, 0.0)
+    let prev_ply = pt(0.0, 0.0)
+    let prev_out = pt(0.0, 0.0)
+    let prev_cin = c_clear()
+    let prev_cply = c_clear()
+    let prev_cout = c_clear()
+    for i in from..to+1 {
+        let u = i.to_f32() / total.to_f32()
+        let x_pt = u * span
+        let y_out = torn_edge_y(k, top, seed, x_pt, scale)
+        let y_ply = torn_ply_y(k, top, seed, x_pt, scale, inset)
+        let pin = paper_point(k, u, v_in)
+        let pply = paper_point(k, u, y_ply / k.h)
+        let pout = paper_point(k, u, y_out / k.h)
+        let qin = project_paper(pin)
+        let qply = project_paper(pply)
+        let qout = project_paper(pout)
+        let cin = paper_tone(k, pin, u, v_in)
+        let cply = paper_tone(k, pply, u, y_ply / k.h)
+        let cout = pulp_tone(k, pout, u, y_out / k.h)
+        if i > from {
+            // Surface face from inset to delaminated ply line.
+            c.tri(prev_in, qin, prev_ply, prev_cin, cin, prev_cply, 0u32)
+            c.tri(qin, qply, prev_ply, cin, cply, prev_cply, 0u32)
+            // Pale fibrous core bevel from ply line to ragged outer tear.
+            c.tri(prev_ply, qply, prev_out, prev_cout, cout, prev_cout, 0u32)
+            c.tri(qply, qout, prev_out, cout, cout, prev_cout, 0u32)
+            // Delicate shadow along the step where the top ply tore away.
+            let lip = ui.Color.from_rgb(0xb89f8du32, if top { 0.24 } else { 0.19 })
+            c.line(prev_ply, qply, pen(0.65 * scale, lip))
+        }
+        prev_in = qin
+        prev_ply = qply
+        prev_out = qout
+        prev_cin = cin
+        prev_cply = cply
+        prev_cout = cout
+    }
+}
+
+/// Soft cellulose fuzz and bevel pulp micro-fibres along a torn edge.
+/// Short, low-contrast wisps hug the torn rim and cluster only where oblique
+/// delamination widens the pale core, avoiding spiky perpendicular hairs.
+priv fn torn_edge_fibres(k: CutLeaf, mut c: ui.canvas.Ctx, top: bool, seed: u64, scale: f32,
+                         inset: f32, from: u64, to: u64, total: u64) {
+    let span = k.w / scale
+    let out = if top { -1.0f32 } else { 1.0f32 }
+    let grain = k.stock.grain
+    let cross = tear_cross_grain(seed)
+    for i in from..to {
+        let u = (i.to_f32() + 0.15 + 0.70 * fibre_sample(seed + 31, i)) / total.to_f32()
+        let x_pt = u * span
+        let y_out = torn_edge_y(k, top, seed, x_pt, scale)
+        let y_ply = torn_ply_y(k, top, seed, x_pt, scale, inset)
+        let bev = tear_bevel(seed, x_pt)
+        let r0 = fibre_sample(seed + 41, i)
+        let r1 = fibre_sample(seed + 53, i)
+        let r2 = fibre_sample(seed + 67, i)
+        // Soft, shallowly angled cellulose fuzz clustered on wider bevels.
+        if bev > 1.6 && r0 < 0.24 + 0.16 * cross + 0.06 * bev {
+            let pull = r1 * r1
+            let len = (0.85 + (1.25 + 0.75 * cross) * pull) * scale
+            let dir = if r2 < 0.5 { -1.0f32 } else { 1.0f32 }
+            let dx = dir * len * (0.72 + 0.22 * r0)
+            let dy = out * len * (0.38 + 0.35 * r1 + 0.15 * grain.abs())
+            let a_y = y_out - out * 0.35 * scale
+            let pa = leaf_at(k, u, a_y / k.h)
+            let pb = leaf_at(k, std.num.clamp((u * k.w + dx) / k.w, -0.01, 1.01), (y_out + dy) / k.h)
+            let tint = ui.Color.from_rgb(0xfffbf0u32, 0.24 + 0.20 * (1.0 - pull * 0.5))
+            c.line(pa, pb, pen((0.55 + 0.25 * r2) * scale, tint))
+        }
+        // Fine fibrous texture inside wider parts of the exposed pale bevel.
+        if bev > 1.35 && r2 < 0.68 {
+            let t = 0.22 + 0.58 * r1
+            let fy = y_ply + (y_out - y_ply) * t
+            let dx = (2.0 + 2.6 * r0) * scale
+            let dy = out * (0.45 * (r2 - 0.5)) * scale
+            let pa = leaf_at(k, u, fy / k.h)
+            let pb = leaf_at(k, std.num.clamp((u * k.w + dx) / k.w, 0.0, 1.0), (fy + dy) / k.h)
+            c.line(pa, pb, pen(0.6 * scale, ui.Color.from_rgb(0xcab5a2u32, 0.20 + 0.14 * r0)))
+        }
+    }
+}
+
+/// Torn paper strip in the same club stock as cut sheets, with ragged top and
+/// bottom tears, delaminated pale bevels and protruding cellulose fibres.
+priv fn torn_study(mut v: ui.View<Msg>, s: ui.Size, lift: f32, seed: u64, strength: f32, scale: f32, lean: f32) -> CutLeaf {
+    let t = std.num.clamp(lift, 0.0, 1.0)
+    let k = cut_leaf(s.w, s.h, t, seed, strength)
+    k.lean = lean
+    let inset = std.num.min(13.5 * scale, s.h * 0.18)
+    let top_seed = seed * 13 + 3
+    let bot_seed = seed * 17 + 11
+    let span = s.w / std.num.max(0.1, scale)
+    let segs = std.num.max(24u64, (span / 3.8).to_u64())
+    let chunk: u64 = 24
+    let chunks = (segs + chunk - 1) / chunk
+    let fibre_n = std.num.max(18u64, (span / 5.5).to_u64())
+    let fchunk: u64 = 52
+    let fchunks = (fibre_n + fchunk - 1) / fchunk
+    if v.begin_memo("torn-paper", ui.Stamp.stamp(((s, t, seed), (strength, scale, lean)))) is .Some(group) {
+        v.canvas_static("shadow", s) { mut c => k.shadow(mut c) }
+        for ch in 0..chunks {
+            let from = ch * chunk
+            let to = std.num.min(segs, from + chunk)
+            v.canvas_static("contact-$ch", s) { mut c =>
+                if t < 1.0 { torn_contact_edge(k, mut c, bot_seed, scale, from, to, segs) }
+            }
+        }
+        v.canvas_static("backing", s) { mut c => torn_body_backing(k, mut c, inset) }
+        v.canvas_static("upper", s) { mut c => torn_body_face(k, mut c, inset, 0) }
+        v.canvas_static("lower", s) { mut c => torn_body_face(k, mut c, inset, 5) }
+        for (label, is_top, eseed) in [("top", true, top_seed), ("bot", false, bot_seed)] {
+            for ch in 0..chunks {
+                let from = ch * chunk
+                let to = std.num.min(segs, from + chunk)
+                v.canvas_static("$label-$ch", s) { mut c =>
+                    torn_edge_chunk(k, mut c, is_top, eseed, scale, inset, from, to, segs)
+                }
+            }
+            for ch in 0..fchunks {
+                let from = ch * fchunk
+                let to = std.num.min(fibre_n, from + fchunk)
+                v.canvas_static("$label-f-$ch", s) { mut c =>
+                    torn_edge_fibres(k, mut c, is_top, eseed, scale, inset, from, to, fibre_n)
+                }
+            }
+        }
+        v.canvas_static("fibres", s) { mut c => paper_fibres(k, mut c) }
+        v.end_memo(move group)
+    }
+    k
+}
+
+/// Torn strip at standard bend strength. Seed fixes the stock and both torn edges.
+pub fn torn_sheet(mut v: ui.View<Msg>, s: ui.Size, lift: f32, seed: u64, scale: f32) {
+    let _ = torn_study(mut v, s, lift, seed, 0.72, scale, 0.0)
+}
+
+/// Paint a torn strip and return its exact geometry to the writing layer.
+priv fn writing_torn(mut v: ui.View<Msg>, size: ui.Size, lift: f32, seed: u64, strength: f32, scale: f32, lean: f32) -> WritingSurface {
+    let k = torn_study(mut v, size, lift, seed, strength, scale, lean)
+    WritingSurface { scale, page: .Some(k) }
+}
+
+/// A writing surface maps local design points to the visible object. The flat
+/// reference, tilted board and cut paper use the same pen paths and ink recipes.
+@derive(Copy)
+priv struct WritingSurface { scale: f32, page: Option<CutLeaf> = .None, lean: f32 = 0.0 }
+
+@derive(Copy, Eq)
+priv enum Nib { Print, Marker, Pencil, Chalk }
+
+/// Where one point of a stroke lands. Surface coordinates include no window offset.
+priv fn ink_at(s: WritingSurface, x: f32, y: f32) -> ui.canvas.Pt {
+    let g = s.scale
+    if s.page is .Some(k) { return leaf_at(k,x*g/k.w,y*g/k.h) }
+    let (px, py) = (x * g, y * g)
+    if s.lean == 0.0 { return pt(px, py) }
+    let a = s.lean * 0.0174532925
+    let (c, sn) = (std.f32.cos(a), std.f32.sin(a))
+    pt(px * c - py * sn, px * sn + py * c)
+}
+
+/// Reflectance of the ink on the local stock. Keep pigment translucent enough
+/// for fibres to show through and let graphite lighten along a turned edge.
+priv fn ink_on(s: WritingSurface, x: f32, y: f32, pigment: ui.Color, nib: Nib) -> ui.Color {
+    let .Some(k) = s.page else { return pigment }
+    let (u,v) = (x*s.scale/k.w,y*s.scale/k.h)
+    let p = paper_point(k,u,v)
+    let stock = paper_tone(k,p,u,v)
+    let slope = p.nx*p.nx+p.ny*p.ny
+    let cover: f32 = match nib { .Print => 0.99, .Marker => 0.993, .Pencil => 0.98-0.09*slope, .Chalk => 0.96 }
+    ui.Color { r: pigment.r*stock.r, g: pigment.g*stock.g, b: pigment.b*stock.b, a: pigment.a*cover }
+}
+
+/// A ruled line in local points. Sample long spans so that a straight stroke
+/// on the flat sheet follows the arc when held by the corner.
+priv fn ink_rule(s: WritingSurface, mut c: ui.canvas.Ctx, x: f32, y: f32, to: f32, end: f32, width: f32, ink: ui.Color) {
+    let n = 1u64+(std.num.max((to-x).abs(),(end-y).abs())/21.0).to_u64()
+    let a = ink_at(s,x,y)
+    for i in 1..n+1 {
+        let t = i.to_f32()/n.to_f32()
+        let (u,v) = (x+(to-x)*t,y+(end-y)*t)
+        let b = ink_at(s,u,v)
+        c.line(a,b,pen(s.scale*width,ink_on(s,u,v,ink,.Print)))
+        a = b
+    }
+}
+
+/// A translucent chisel stroke. Slanted ends and small changes in pressure
+/// are attached to the local surface.
+priv fn ink_swipe(s: WritingSurface, mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    // The tip is only so broad: a tall patch leans no more than one stroke does.
+    let tip = std.num.min(h,32.0)
+    let a = ink_at(s,x,y)
+    let b = a
+    let l = ink
+    for i in 0..17u64 {
+        let t = i.to_f32()/16.0
+        let u = x+w*t
+        let v = y-2.0*t+1.6*paper_wave(58,2.0*t)
+        let p = ink_at(s,u+0.18*tip,v)
+        let q = ink_at(s,u,v+h+0.1*tip*paper_wave(76,t))
+        let r = ink_on(s,u,v,ink.with_alpha(ink.a*(0.91+0.09*fibre_sample(26,i))),.Marker)
+        if i > 0 {
+            c.tri(a,p,b,l,r,l,0u32)
+            c.tri(p,q,b,r,r,l,0u32)
+        }
+        a = p
+        b = q
+        l = r
+    }
+}
+
+/// Original single-line lettering. Each pair is x,y in a ten-unit cap height,
+/// A through D mean 10 through 13. Space lifts the pen, Q takes a control point
+/// and an endpoint. The advance includes the gap before the next character.
+priv fn ink_letter(ch: u8) -> (u64,str) {
+    match ch {
+        ' ' => (5,"")
+        'A' => (10,"0A408A 1666")
+        'B' => (9,"0A0030Q6062Q653505 35Q7577Q7A3A0A")
+        'C' => (9,"71Q6040Q0005Q0A4AQ6A79")
+        'D' => (10,"0A0030Q8085Q8A3A0A")
+        'E' => (8,"60000A6A 0555")
+        'F' => (8,"60000A 0555")
+        'G' => (10,"81Q6040Q0005Q0A4AQ7A898545")
+        'H' => (10,"000A 808A 0585")
+        'I' => (6,"0040 202A 0A4A")
+        'J' => (8,"206067Q6A3AQ0A08")
+        'K' => (9,"000A 7007 357A")
+        'L' => (8,"000A6A")
+        'M' => (10,"0A0046808A")
+        'N' => (10,"0A008A80")
+        'O' => (10,"40Q0005Q0A4AQ8A85Q8040")
+        'P' => (9,"0A0040Q7073Q764606")
+        'Q' => (10,"40Q0005Q0A4AQ8A85Q8040 578B")
+        'R' => (9,"0A0040Q7073Q754505 357A")
+        'S' => (9,"71Q5030Q0002Q0435Q7678Q7A4AQ1A09")
+        'T' => (10,"0080 404A")
+        'U' => (10,"0006Q0A4AQ8A8680")
+        'V' => (10,"004A80")
+        'W' => (12,"002A548AA0")
+        'X' => (10,"008A 800A")
+        'Y' => (10,"004580 454A")
+        'Z' => (9,"00700A7A")
+        'a' => (8,"65Q5333Q0307Q0A3AQ5A68 636A")
+        'b' => (8,"000A 05Q1333Q6367Q6A3AQ1A08")
+        'c' => (8,"64Q5333Q0307Q0A3AQ5A69")
+        'd' => (8,"606A 65Q5333Q0307Q0A3AQ5A68")
+        'e' => (8,"0666Q6333Q0306Q0A3AQ5A69")
+        'f' => (6,"51Q4011Q12141A 0444")
+        'g' => (8,"65Q5333Q0307Q0A3AQ5A68 636AQ6D3DQ1D0C")
+        'h' => (8,"000A 05Q1333Q63666A")
+        'i' => (4,"1110 131A")
+        'j' => (5,"3130 333AQ3D0D")
+        'k' => (8,"000A 6308 366A")
+        'l' => (4,"1019Q1A2A")
+        'm' => (12,"030A 05Q1323Q53555A 55Q6373QA3A5AA")
+        'n' => (8,"030A 05Q1333Q63666A")
+        'o' => (8,"33Q0307Q0A3AQ6A67Q6333")
+        'p' => (8,"030D 05Q1333Q6367Q6A3AQ1A08")
+        'q' => (8,"636D 65Q5333Q0307Q0A3AQ5A68")
+        'r' => (6,"030A 06Q1343")
+        's' => (7,"54Q4323Q0305Q0626Q5758Q5A3AQ1A09")
+        't' => (7,"2128Q2A4A59 0454")
+        'u' => (8,"0307Q0A3AQ5A68 636A")
+        'v' => (8,"033A63")
+        'w' => (12,"032A558AA3")
+        'x' => (8,"036A 630A")
+        'y' => (8,"033A 633AQ2D0D")
+        'z' => (8,"03630A6A")
+        '0' => (9,"30Q0005Q0A3AQ7A75Q7030")
+        '1' => (7,"02303A 0A6A")
+        '2' => (9,"02Q1030Q7073Q75560A7A")
+        '3' => (9,"007035Q7577Q7A3AQ1A09")
+        '4' => (9,"505A 500777")
+        '5' => (9,"701005Q2444Q7477Q7A3AQ1A09")
+        '6' => (9,"60Q0007Q0A3AQ7A77Q7444Q1406")
+        '7' => (9,"00702A")
+        '8' => (9,"35Q0502Q0030Q7072Q7535Q0508Q0A3AQ7A78Q7535")
+        '9' => (9,"1AQ7A73Q7030Q0003Q0636Q6674")
+        '.' => (4,"191A")
+        ',' => (4,"291B")
+        ':' => (4,"1415 191A")
+        '!' => (4,"1016 191A")
+        '?' => (8,"02Q1030Q6062Q643537 393A")
+        '-' => (7,"0656")
+        '/' => (8,"0A60")
+        '#' => (10,"301A 705A 0484 0787")
+        _ => (0,"")
+    }
+}
+
+
+/// A local pen frame. The nib controls width, slant and baseline variation,
+/// while the surface controls the projection of all endpoints and controls.
+@derive(Copy)
+priv struct LetterPen {
+    surface: WritingSurface, x: f32, y: f32, unit: f32, lean: f32, aspect: f32
+}
+
+/// The cap starts at zero, A is the baseline and D is the descender.
+priv fn ink_digit(ch: u8) -> f32 {
+    if ch >= 'A' { (ch-'A').to_f32()+10.0 } else { (ch-'0').to_f32() }
+}
+
+/// Read an unprojected grid point. Slant belongs to the pen and is applied
+/// before projection, so moving a note never changes the writer's hand.
+priv fn letter_point(p: LetterPen, path: str, i: u64) -> ui.canvas.Pt {
+    let x = ink_digit(path.byte(i))
+    let y = ink_digit(path.byte(i+1))
+    pt(p.x+p.unit*(x*p.aspect+(10.0-y)*p.lean),p.y+p.unit*y)
+}
+
+/// Pen pressure is stronger on downstrokes. Across the grain graphite catches
+/// differently, with a little variation tied to the same spot on the sheet.
+priv fn pen_contact(p: LetterPen, a: ui.canvas.Pt, b: ui.canvas.Pt, mid: ui.canvas.Pt,
+                    nib: Nib, width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle {
+    let color = ink_on(p.surface,mid.x,mid.y,ink,nib)
+    if nib == .Print { return pen(width,color) }
+    let distance = std.num.max(0.01,ui.canvas.Pt.dist(a,b))
+    let pressure = (b.y-a.y)/distance
+    if nib == .Marker { return pen(width*(1.0+0.07*pressure),color) }
+    if nib == .Chalk { return pen(width*(1.0+0.09*pressure),color) }
+    let grain = 0.0f32
+    let tooth = 0.0f32
+    if p.surface.page is .Some(k) {
+        grain = k.stock.grain
+        tooth = paper_wave(k.stock.seed,0.07*(mid.y+mid.x*(1.0-grain)))
+    }
+    let across = ((b.y-a.y)*std.f32.cos(grain)-(b.x-a.x)*std.f32.sin(grain)).abs()/distance
+    let deposit = std.num.clamp(0.90+0.08*pressure+0.08*across+0.19*tooth,0.72,1.0)
+    pen(width*(1.0+0.11*pressure),color.with_alpha(color.a*deposit))
+}
+
+/// Project both ends and the true midpoint of each segment. Reconstruct the
+/// quadratic from those samples so that straight stems also bend over a curl.
+priv fn trace_letter(p: LetterPen, mut c: ui.canvas.Ctx, path: str, width: f32, ink: ui.Color, nib: Nib) {
+    let i: u64 = 0
+    let down = false
+    let a = pt(0.0,0.0)
+    while i < path.len() {
+        let ch = path.byte(i)
+        if ch == ' ' { down = false; i += 1; continue }
+        let curve = ch == 'Q'
+        let b = letter_point(p,path,if curve { i+3 } else { i })
+        if down {
+            let mid = ui.canvas.Pt.mid(a,b)
+            if curve { mid = ui.canvas.Pt.mid(mid,letter_point(p,path,i+1)) }
+            let start = ink_at(p.surface,a.x,a.y)
+            let end = ink_at(p.surface,b.x,b.y)
+            let centre = ink_at(p.surface,mid.x,mid.y)
+            let half = ui.canvas.Pt.mid(start,end)
+            let style = pen_contact(p,a,b,mid,nib,width,ink)
+            if ui.canvas.Pt.dist(half,centre) < 0.045 { c.line(start,end,style) }
+            else { c.quad_bezier(start,pt(2.0*centre.x-half.x,2.0*centre.y-half.y),end,style) }
+        }
+        down = true
+        a = b
+        i += if curve { 5u64 } else { 2u64 }
+    }
+}
+
+/// Stroke lettering in design points, positioned at the upper left of the caps.
+/// Offset is the first letter index, so a change of canvas cannot change the hand.
+priv fn pen_words(s: WritingSurface, mut c: ui.canvas.Ctx, text: str, x: f32, y: f32, height: f32, nib: Nib, ink: ui.Color, offset: u64) -> f32 {
+    let aspect: f32 = match nib { .Marker => 0.83, .Pencil => 0.85, .Print => 0.88, .Chalk => 0.86 }
+    let lean: f32 = match nib { .Marker => 0.045, .Pencil => 0.18, .Print => 0.0, .Chalk => 0.025 }
+    let weight: f32 = match nib { .Marker => 0.145, .Pencil => 0.10, .Print => 0.113, .Chalk => 0.158 }
+    let drift: f32 = match nib { .Marker => 0.052, .Pencil => 0.089, .Print => 0.0, .Chalk => 0.042 }
+    let at = x
+    for i in 0..text.len() {
+        let (advance,path) = ink_letter(text.byte(i))
+        let jitter = drift*(fibre_sample(32,offset+i)-0.5)
+        let top = y+height*jitter
+        let p = LetterPen { surface: s,x: at,y: top,unit: height*0.1*(1.0-jitter*0.7),lean: lean+jitter,aspect }
+        trace_letter(p,mut c,path,height*s.scale*weight*(1.0+jitter*3.0),ink,nib)
+        at += (advance.to_f32()*aspect+0.5)*height*0.1
+    }
+    at
+}
+
+/// Paint the stock and pass the exact same geometry to the handwriting layer.
+priv fn writing_sheet(mut v: ui.View<Msg>, size: ui.Size, lift: f32, seed: u64, strength: f32, scale: f32, lean: f32, dye: Option<ui.Color>) -> WritingSurface {
+    let k = sheet_study(mut v,size,lift,seed,strength,lean,dye,false)
+    WritingSurface { scale,page: .Some(k) }
+}
+
+/// Paint thick, stiff cardstock and pass its geometry to the handwriting layer.
+priv fn writing_card(mut v: ui.View<Msg>, size: ui.Size, lift: f32, seed: u64, strength: f32, scale: f32, lean: f32, dye: Option<ui.Color>) -> WritingSurface {
+    let k = sheet_study(mut v,size,lift,seed,strength,lean,dye,true)
+    WritingSurface { scale,page: .Some(k) }
+}
+
+/// Keep unsupported runs together for native shaping. Splitting a UTF-8 string
+/// into individual bytes would lose accents, ligatures and non-Latin letters.
+priv fn can_letter(text: str) -> bool {
+    for i in 0..text.len() {
+        let (advance,_) = ink_letter(text.byte(i))
+        if advance == 0 { return false }
+    }
+    true
+}
+
+/// Place a native shaped run on the tangent to the sheet. Use this for body
+/// copy and as a whole-run fallback for scripts outside the stroke alphabet.
+/// Keep one typeface for all poses. Width is the shaped advance in local points.
+priv fn printed_run(mut v: ui.View<Msg>, key: str, s: WritingSurface, text: str, x: f32, y: f32,
+                    size: f32, face: u8, pigment: ui.Color) {
+    let font = ui.Font.sized(size*s.scale,face)
+    let w = v.measure_text(text,font)/s.scale
+    let mid = y+0.55*size
+    let a = ink_at(s,x,mid)
+    let b = ink_at(s,x+w,mid)
+    let turn = std.f32.atan2(b.y-a.y,b.x-a.x)*360.0/std.f32.TAU
+    let ratio = ui.canvas.Pt.dist(a,b)/std.num.max(1.0,w*s.scale)
+    let st = v.style(ui.Style { rotation: turn,scale: std.num.clamp(ratio,0.82,1.05),anchor_x: 0.0,anchor_y: 0.5 })
+    v.col(key,ui.Box { w: .Hug,h: .Hug,pad: ui.Insets { left: a.x,top: a.y-0.55*size*s.scale,right: 0.0,bottom: 0.0 } }) { mut v =>
+        v.col("tangent",ui.Box { w: .Hug,h: .Hug,style: st }) { mut v =>
+            say(mut v,"type",text,size*s.scale,face,ink_on(s,x+0.5*w,mid,pigment,.Print))
+        }
+    }
+}
+
+/// A line of surface lettering, broken into batches of twelve glyphs to stay
+/// within the static canvas budget. Native fallback preserves a complete run.
+priv fn surface_text(mut v: ui.View<Msg>, key: str, s: WritingSurface, size: ui.Size, text: str,
+                     x: f32, y: f32, height: f32, nib: Nib, ink: ui.Color, face: u8) {
+    if nib == .Print || !can_letter(text) {
+        printed_run(mut v,key,s,text,x,y,height,face,ink)
+        return
+    }
+    v.stack(key,ui.Box { w: .Fixed { pt: size.w },h: .Fixed { pt: size.h } }) { mut v =>
+        let at = x
+        for i in 0..(text.len()+11)/12 {
+            let from = i*12
+            let run = text[from..std.num.min(from+12,text.len())]
+            v.canvas_static("run-$i",size) { mut c =>
+                at = pen_words(s,mut c,run,at,y,height,nib,ink,from)
+            }
+        }
+    }
+}

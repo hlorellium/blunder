@@ -1,0 +1,159 @@
+namespace blunder
+
+priv fn loudest(sound: [f32]) -> f32 {
+    let top: f32 = 0.0
+    for x in sound { top = std.num.max(top, x.abs()) }
+    top
+}
+
+priv fn power(sound: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for x in sound { sum += x * x }
+    sum / sound.len.to_f32()
+}
+
+/// How sharply the wave bends at its sharpest: a sound that breaks off shows here as a click.
+priv fn sharpest(sound: [f32]) -> f32 {
+    let top: f32 = 0.0
+    for i in 2..sound.len { top = std.num.max(top, (sound[i] - 2.0 * sound[i - 1] + sound[i - 2]).abs()) }
+    top
+}
+
+/// How strong the tone at `hz` is.
+priv fn tone(sound: [f32], hz: f32) -> f32 {
+    let (re, im): (f32, f32) = (0.0, 0.0)
+    for i in 0..sound.len {
+        let w = std.f32.TAU * std.f32.fract(hz * i.to_f32() / RATE_F)
+        re += sound[i] * std.f32.cos(w)
+        im += sound[i] * std.f32.sin(w)
+    }
+    std.f32.sqrt(re * re + im * im) / sound.len.to_f32()
+}
+
+test "every open string is in tune and rings on like a real one" {
+    for s in 0..6u64 {
+        let p = Plucked.new()
+        let hz = midi_hz(TUNING[s].to_f32())
+        p.pluck(hz, 0.8, 0.18, 1.0, 5)
+        let out: Vec<f32> = []
+        for _ in 0..72000u64 { out.push(p.step()) }
+        let whole = out.view_of()
+        // Three cents to either side are weaker than the note itself.
+        let ring = whole[4800..72000]
+        assert tone(ring, hz) > tone(ring, hz * 1.00173) && tone(ring, hz) > tone(ring, hz * 0.99827)
+        // Two recorded guitars lose 5 to 6 dB in these 0.6 seconds; a high string some more.
+        let lost = power(whole[16800..21600]) / power(whole[45600..50400])
+        assert lost > 2.0 && lost < 10.0
+    }
+}
+
+test "the quick tuning check hears a simulated strum however it is plucked" {
+    let open = Chord { name: "Open", frets: [0; 6], fingers: [0; 6], tip: "" }
+    for seed in 0..12u64 {
+        let e = Ear.new()
+        let _ = e.feed(strum(open, 0.6, seed))
+        assert e.poly_count() >= 4
+    }
+}
+
+test "the guitar and the bass stop without a click" {
+    let b = Band.new()
+    b.strum(shape(0, false), false)
+    b.play_bass(0, 1.2, false)
+    let before = b.mix(14400)
+    b.silence()
+    assert !b.is_silent()
+    let after = b.mix(960)
+    let joined: Vec<f32> = []
+    for i in 14300..14400u64 { joined.push(before[i]) }
+    joined.append_copy(after)
+    assert sharpest(joined.view_of()) < 0.02
+    assert loudest(after.view_of()[TOUCH..960]) == 0.0 && b.is_silent()
+}
+
+test "a new bass note lets go of the last one without a click" {
+    let b = Band.new()
+    b.play_bass(0, 1.2, false)
+    let out = b.mix(12000)
+    b.play_bass(3, 1.2, false)
+    out.append_copy(b.mix(2400))
+    assert sharpest(out.view_of()[11900..14400]) < 0.02
+}
+
+test "strings the new chord does not have are damped, also going up" {
+    let b = Band.new()
+    b.strum(shape(0, false), false)
+    let _ = b.mix(12000)
+    let low = b.sounding[0]
+    assert low >= 0.0
+    // An upstroke of the same chord leaves the low strings ringing.
+    b.strum(shape(0, false), true)
+    let _ = b.mix(12000)
+    assert b.sounding[0] == low
+    // C has no low E, and D neither of the lowest two.
+    b.strum(shape(3, false), true)
+    let _ = b.mix(12000)
+    assert b.sounding[0] < 0.0
+    b.strum(shape(2, false), false)
+    let _ = b.mix(12000)
+    assert b.sounding[1] < 0.0 && b.sounding[5] >= 0.0
+}
+
+test "a chuck stops the strings and a strum right after it is not held back" {
+    let b = Band.new()
+    b.strum(shape(0, false), false)
+    let _ = b.mix(12000)
+    b.chuck()
+    let _ = b.mix(480)
+    b.strum(shape(0, false), false)
+    let _ = b.mix(6000)
+    for s in 0..6u64 { assert b.sounding[s] >= 0.0 && b.left[s] == 1.0 }
+    b.chuck()
+    let _ = b.mix(4800)
+    for s in 0..6u64 { assert b.sounding[s] < 0.0 }
+}
+
+test "the shaker does not cut off the thump under it" {
+    let (alone, both) = (Band.new(), Band.new())
+    alone.groove(0)
+    both.groove(0)
+    let _ = alone.mix(1200)
+    let _ = both.mix(1200)
+    both.groove(1)
+    let (a, c) = (alone.mix(2400), both.mix(2400))
+    let shaker = Band.new()
+    shaker.groove(1)
+    let d = shaker.mix(2400)
+    for i in 0..2400u64 { assert (c[i] - a[i] - d[i]).abs() < 0.001 }
+}
+
+test "the guitar has faded by the time the ear listens again" {
+    let b = Band.new()
+    b.strum(shape(4, false), false)
+    let out = b.mix(RINGS)
+    assert b.busy == 0
+    assert power(out.view_of()[RINGS - 480..RINGS]) < power(out.view_of()[4800..9600]) * 0.001
+}
+
+test "each part keeps its place in the mix" {
+    provide { std.sys.Host } {
+        let g = Band.new()
+        g.strum(shape(4, false), false)
+        let guitar = loudest(g.mix(24000).view_of())
+        let bass = loudest(bass_note(33, 1.0, true).view_of())
+        let thump = loudest(groove_hit(0).view_of())
+        let chuck = loudest(palm_chuck(3).view_of())
+        std.sys.Stdio.eprintln("guitar $guitar, bass $bass, thump $thump, chuck $chuck")
+        assert guitar > 0.35 && guitar < 0.8
+        assert bass > 0.15 && bass < 0.35 && chuck > 0.12 && chuck < 0.4
+    }
+}
+
+test "every strum in a row of chord changes is noticed once" {
+    let ear = Ear.new()
+    for i in 0..14u64 {
+        let before = ear.strums
+        let _ = ear.feed(strum(shape(i % 2, true), 0.4, i))
+        assert ear.strums == before + 1
+    }
+}

@@ -1,0 +1,215 @@
+/// A tune in the songbook: staves with the strings and frets below them, two bars to a line and two lines to a page.
+/// The book around it, with its tabs, tools and marking of bars, is in song_book.blood.
+namespace blunder
+
+const TUNE_BARS: u64 = 4
+
+/// How many bars a page of the songbook holds.
+pub fn SongPlay.page_bars(p: SongPlay) -> u64 { if p.melody { TUNE_BARS } else { PAGE_BARS } }
+
+/// Where things are on a line of music, from its top, when it is 225 high.
+const STAFF: f32 = 64.0
+const STAFF_GAP: f32 = 9.0
+const TAB: f32 = 126.0
+const TAB_GAP: f32 = 13.5
+/// The margin of the page, and the room for the clef.
+const TUNE_LEFT: f32 = 16.0
+const CLEF: f32 = 36.0
+
+/// The bar at a place on the open book, both from 0 to 1.
+priv fn tune_bar(first: u64, pages: u64, count: u64, x: f32, y: f32) -> u64 {
+    let page = if pages == 2 && x >= 0.5 { 1u64 } else { 0u64 }
+    let across = x * pages.to_f32() - page.to_f32()
+    let bar = (if y >= 0.5 { 2u64 } else { 0u64 }) + (if across >= 0.53 { 1u64 } else { 0u64 })
+    std.num.min(count - 1, first + page * TUNE_BARS + bar)
+}
+
+/// The bars of one page, from `start` on, between `top` and `top + h`.
+priv fn tune_page(a: App, mut v: ui.View<Msg>, p: Page, song: Song, start: u64, w: f32, top: f32, h: f32) {
+    let count = song.bars.len()
+    let bar_w = (w - TUNE_LEFT * 2.0 - CLEF) / 2.0
+    for r in 0..TUNE_BARS / 2 {
+        let from = start + r * 2
+        if from >= count { break }
+        let n = std.num.min(2, count - from)
+        let y = top + r.to_f32() * h * 0.5
+        v.stack_at("line", from, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v =>
+            for b in from..from + n {
+                v.stack_at("bar", b, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v => tune_cell(a, mut v, p, song, b, TUNE_LEFT + CLEF + (b - from).to_f32() * bar_w, y, bar_w, h * 0.5) }
+            }
+            tune_clef(mut v, p, y)
+        }
+    }
+}
+
+priv fn tune_clef(mut v: ui.View<Msg>, p: Page, y: f32) {
+    p.draw(mut v, "clef") { mut m =>
+        for i in 0..5u64 { let ly = y + STAFF + i.to_f32() * STAFF_GAP; m.line(TUNE_LEFT, ly, TUNE_LEFT + CLEF, ly, 1.0, c_ink_dim()) }
+        for i in 0..6u64 { let ly = y + TAB + i.to_f32() * TAB_GAP; m.line(TUNE_LEFT, ly, TUNE_LEFT + CLEF, ly, 1.0, c_ink_dim().with_alpha(0.62)) }
+        m.clef(TUNE_LEFT - 5.0, y + STAFF + 3.0 * STAFF_GAP, c_ink())
+    }
+    // Guitar music is written an octave above where it sounds, and the small 8 says so.
+    p.write_mid(mut v, "8", "8", TUNE_LEFT + 17.0, y + STAFF + 54.0, 20.0, 12.0, .Marker, c_ink_dim())
+    for i in 0..3u64 { p.write_mid(mut v, "t$i", ["T", "A", "B"][i], TUNE_LEFT + 13.0, y + TAB + 9.0 + i.to_f32() * 19.0, 20.0, 16.0, .Marker, c_ink_dim()) }
+}
+
+/// One bar at `x`, `w` wide, in a line from `y` down that is `h` high.
+priv fn tune_cell(a: App, mut v: ui.View<Msg>, p: Page, song: Song, b: u64, x: f32, y: f32, w: f32, h: f32) {
+    let s = a.play.session
+    let now = b == s.bar_now(song.bars.len())
+    let chosen = a.bar_chosen(b)
+    if chosen || now { p.wash(mut v, "here", x + 1.0, y + 1.0, w - 3.0, h - 9.0, if chosen { c_paper_gold().with_alpha(0.36) } else { ui.Color.from_rgb(0x74bd91u32, 0.22) }) }
+    let start = s.meter.start(b)
+    let slot = (w - 24.0) / s.meter.beats
+    // Where beat 0 of the song would be, so a beat is `zero + beat * slot`.
+    let zero = x + 17.0 - start * slot
+    let bottom = y + TAB + TAB_GAP * 5.0
+
+    let nw = p.write(mut v, "n", "${b + 1}", x + 5.0, y + 7.0, 40.0, 15.0, .Pencil, if now { c_ink_green() } else { c_ink_dim() })
+    if !song.bars[b].section.is_empty() && (b == 0 || song.bars[b - 1].section != song.bars[b].section) {
+        let sw = line_width(mut v, song.bars[b].section, 16.0, .Marker)
+        p.wash(mut v, "tint", x + nw + 11.0, y + 3.0, std.num.min(sw, w - 50.0) + 9.0, 18.0, ui.Color.from_rgb(0xe9a64du32, 0.27))
+        let _ = p.write(mut v, "section", song.bars[b].section, x + nw + 15.0, y + 7.0, w - 50.0, 16.0, .Marker, terra())
+    }
+    for i in 0..song.hits.len() {
+        if song.hits[i].bar == b { let _ = p.write(mut v, "c$i", chord_name(song.hits[i].chord), zero + song.hits[i].beat * slot - 6.0, y + 28.0, 60.0, 19.0, .Marker, pine()) }
+    }
+
+    // What is to be played has no rests in it, so count along to find each note's mark.
+    let tones: Vec<(Tone, f32, ui.Color, bool)> = []
+    let k: u64 = 0
+    for t in song.tones {
+        if t.bar == b {
+            let mark = if t.note >= 0 && k < s.marks.len() { s.marks[k] } else { Mark.Open }
+            tones.push((t, zero + t.beat * slot, match mark { .Good => c_ink_green(), .Missed => c_ink_red(), .Open => if t.note < 0 { c_ink_dim() } else { c_ink() } }, t.note >= 0 && k == s.at))
+        }
+        if t.note >= 0 { k += 1 }
+    }
+    for i in 0..tones.len() { let (_, tx, _, due) = tones[i]; if due { p.wash(mut v, "due", tx - 16.0, y + STAFF - 13.0, 26.0, bottom - y - STAFF + 25.0, c_paper_gold().with_alpha(0.85)) } }
+    p.draw(mut v, "music") { mut m =>
+        for i in 0..5u64 { let ly = y + STAFF + i.to_f32() * STAFF_GAP; m.line(x, ly, x + w, ly, 1.0, c_ink_dim()) }
+        for string in 0..6u64 {
+            // A string stops on both sides of a fret, so the number can be read.
+            let ly = y + TAB + (5 - string).to_f32() * TAB_GAP
+            let from = x
+            for (t, tx, _, due) in tones {
+                if t.note < 0 { continue }
+                let (on, fret) = place(t.note)
+                if on != string { continue }
+                let air: f32 = (if due { 10.0 } else { 8.0 }) + (if fret > 9 { 5.0 } else { 0.0 })
+                if tx - air > from { m.line(from, ly, tx - air, ly, 1.0, c_ink_dim().with_alpha(0.62)) }
+                from = tx + air
+            }
+            m.line(from, ly, x + w, ly, 1.0, c_ink_dim().with_alpha(0.62))
+        }
+        m.line(x + w, y + STAFF, x + w, y + STAFF + STAFF_GAP * 4.0, 1.5, c_ink_dim())
+        m.line(x + w, y + TAB, x + w, bottom, 1.5, c_ink_dim())
+        for (t, tx, ink, _) in tones { if t.note < 0 { m.rest(tx, y + STAFF + 2.0 * STAFF_GAP, t.beats, ink) } else { m.note(tx, y + STAFF + 4.0 * STAFF_GAP, t, ink) } }
+    }
+    for i in 0..tones.len() {
+        let (t, tx, ink, due) = tones[i]
+        if t.note < 0 { continue }
+        let (string, fret) = place(t.note)
+        let size: f32 = if due { 28.0 } else { 21.0 }
+        p.write_mid(mut v, "f$i", "$fret", tx, y + TAB + (5 - string).to_f32() * TAB_GAP - size * CAP * 0.5, 40.0, size, .Marker, ink)
+    }
+    if a.play.aids.words {
+        let text = ""
+        for line in song.lyrics { for word in line.words { if word.beat >= start && word.beat < start + s.meter.beats { if text != "" { text.push(" ") }; text.push(word.text) } } }
+        if text != "" { let _ = p.write(mut v, "words", text, x + 9.0, bottom + 11.0, w - 14.0, 17.0, .Print, c_ink()) }
+    }
+    // It never rests, so it isn't kept like the drawings are.
+    if now && s.running && s.mode != .Wait && s.beat >= start {
+        let px = zero + std.num.min(s.beat, start + s.meter.beats) * slot
+        v.canvas("head", p.size) { mut c, _ => c.line(p.at(px, y + STAFF - 14.0), p.at(px, bottom + 8.0), pen(2.2 * p.surface.scale, terra().with_alpha(0.75))) }
+    }
+}
+
+/// A treble clef, curling around the G line at `g`.
+pub fn Marks.clef(mut m: Marks, x: f32, g: f32, ink: ui.Color) {
+    m.curve(x + 20.0, g + 3.6, x + 13.0, g + 2.7, x + 14.0, g - 7.2, x + 21.0, g - 7.2, 2.2, ink)
+    m.curve(x + 21.0, g - 7.2, x + 32.0, g - 6.3, x + 31.0, g + 9.9, x + 19.0, g + 9.0, 2.2, ink)
+    m.curve(x + 19.0, g + 9.0, x + 3.0, g + 7.2, x + 6.0, g - 10.8, x + 18.0, g - 19.8, 2.2, ink)
+    m.curve(x + 18.0, g - 19.8, x + 29.0, g - 28.8, x + 24.0, g - 41.4, x + 20.0, g - 36.0, 2.2, ink)
+    m.curve(x + 20.0, g - 36.0, x + 15.0, g - 27.0, x + 21.0, g - 3.6, x + 24.0, g + 16.2, 2.2, ink)
+    m.curve(x + 24.0, g + 16.2, x + 24.0, g + 24.3, x + 14.0, g + 23.4, x + 15.0, g + 18.0, 2.2, ink)
+}
+
+/// A note on the staff whose bottom line is at `low`.
+pub fn Marks.note(mut m: Marks, x: f32, low: f32, t: Tone, ink: ui.Color) {
+    let (step, sharp) = staff_step(t.note + 12)
+    // E4, the bottom line, is 30 steps above C0.
+    let up = step - 30
+    let y = low - up.to_f32() * STAFF_GAP * 0.5
+    let ledger: i64 = -2
+    while ledger >= up { let ly = low - ledger.to_f32() * STAFF_GAP * 0.5; m.line(x - 9.5, ly, x + 9.5, ly, 1.0, c_ink_dim()); ledger -= 2 }
+    ledger = 10
+    while ledger <= up { let ly = low - ledger.to_f32() * STAFF_GAP * 0.5; m.line(x - 9.5, ly, x + 9.5, ly, 1.0, c_ink_dim()); ledger += 2 }
+    if t.beats >= 2.0 {
+        m.curve(x - 5.4, y + 2.0, x - 7.1, y - 2.5, x + 3.7, y - 6.5, x + 5.4, y - 2.0, 1.8, ink)
+        m.curve(x - 5.4, y + 2.0, x - 3.7, y + 6.5, x + 7.1, y + 2.5, x + 5.4, y - 2.0, 1.8, ink)
+    } else { m.line(x - 1.9, y + 0.9, x + 1.9, y - 0.9, 8.2, ink) }
+    if t.beats < 4.0 {
+        let d: f32 = if up < 4 { 1.0 } else { -1.0 }
+        let sx = x + 5.2 * d
+        let tip = y - 29.0 * d
+        m.line(sx, y - 0.6 * d, sx, tip, 1.5, ink)
+        if t.beats < 1.0 { m.curve(sx, tip, sx + 1.0, tip + 8.0 * d, sx + 10.0, tip + 9.0 * d, sx + 6.5, tip + 19.0 * d, 2.0, ink) }
+    }
+    if t.beats == 1.5 || t.beats == 3.0 { m.dot(x + 11.5, y - 2.4, 1.9, ink) }
+    if sharp {
+        m.line(x - 14.0, y - 6.5, x - 14.0, y + 7.5, 1.2, ink); m.line(x - 10.0, y - 7.5, x - 10.0, y + 6.5, 1.2, ink)
+        m.line(x - 16.5, y - 1.2, x - 7.5, y - 3.6, 1.9, ink); m.line(x - 16.5, y + 3.6, x - 7.5, y + 1.2, 1.9, ink)
+    }
+}
+
+/// A rest around the middle line `y`: a zigzag for a beat, a bar for longer.
+pub fn Marks.rest(mut m: Marks, x: f32, y: f32, beats: f32, ink: ui.Color) {
+    if beats >= 2.0 { m.line(x - 5.0, y - 2.7, x + 5.0, y - 2.7, 4.6, ink); return }
+    m.line(x - 3.0, y - 11.0, x + 3.0, y - 3.6, 2.2, ink)
+    m.line(x + 3.0, y - 3.6, x - 3.0, y + 2.7, 3.0, ink)
+    m.line(x - 3.0, y + 2.7, x + 3.0, y + 10.0, 2.2, ink)
+}
+
+/// The note to play now, large, and how the last one went. It ends at `end`.
+priv fn tune_now(a: App, mut v: ui.View<Msg>, p: Page, x: f32, end: f32) {
+    let s = a.play.session
+    if s.targets.is_empty() { return }
+    let start: f32 = if s.loop_start is .Some(b) { s.meter.start(b) } else { 0.0 }
+    if s.running && s.mode != .Wait && s.beat < start {
+        let _ = p.write(mut v, "ready", "Get ready  ${s.meter.taps(start - s.beat)}", x, 18.0, end - x, 33.0, .Marker, c_ink())
+        return
+    }
+    let t = s.targets[std.num.min(s.at, s.targets.len() - 1)]
+    let n = t.note ?? 0
+    let (string, fret) = place(n)
+    let ok = s.running && t.heard(a.ear)
+    let w = p.write(mut v, "note", note_name(n), x, 18.0, 70.0, 37.0, .Marker, if ok { c_ink_green() } else { club_blue() })
+    let where = if fret == 0 { "${STRING_NAMES[string]} string, open" } else { "${STRING_NAMES[string]} string, fret $fret" }
+    let next = x + w + 14.0
+    next += p.write(mut v, "where", where, next, 21.0, end - next, 28.0, .Marker, c_ink()) + 16.0
+    let (word, color) = cue_look(s.cue)
+    let (said, ink) = if !a.mic.active() { let (line, _) = mic_line(a.mic); (line, c_ink_red()) }
+        else if s.mode == .Listen { ("", c_ink_dim()) }
+        else if s.mode == .Play && word != "" && s.cue_age < 1.2 { (word, on_paper(color)) }
+        else if s.streak >= 3 { ("${s.streak} in a row", c_ink_dim()) }
+        else if a.ear.level >= a.ear.quiet() && a.ear.pitch is .Some(h) { ("I hear ${note_name(std.f32.floor(h + 0.5).to_i64())}", if ok { c_ink_green() } else { c_ink_dim() }) }
+        else { ("", c_ink_dim()) }
+    if said != "" && end - next > 40.0 {
+        let sw = std.num.min(line_width(mut v, said, 18.0, .Pencil), end - next)
+        let _ = p.write(mut v, "said", said, end - sw, 26.0, end - next, 18.0, .Pencil, ink)
+    }
+}
+
+/// The first few notes from bar `b` on, by name.
+priv fn tune_names(song: Song, b: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for t in song.tones {
+        if t.bar < b || t.note < 0 || n == 4 { continue }
+        if out != "" { out.push(" ") }
+        out.push(note_name(t.note))
+        n += 1
+    }
+    out
+}

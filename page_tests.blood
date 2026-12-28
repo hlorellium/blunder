@@ -1,0 +1,266 @@
+/// Writing and drawing on paper.
+namespace blunder
+
+test "the pen knows the letters that names and titles are made of" {
+    for t in ["Knockin' on Heaven's Door", "Don’t Think Twice", "Señorita", "Für Elise", "Déjà Vu", "F#m7/B", "← all recordings", "Most often: D (3 times)", "Rock & Roll", "27 Dec, 16:42 · 1:34", "Getting lyrics…", "100% \"good\"", "Žaš", "✓ good", "B♭ → C", "Whole sheet ↗", "▶ Hear it", "mic ▾", "● Stop recording  0:42", "Bars 1–4  ×", "Step 1 of 2 · one string"] { assert can_write(t) }
+    // Other scripts are set in type, whole.
+    for t in ["Катюша", "上を向いて歩こう", "Song 上"] { assert !can_write(t) }
+}
+
+test "a letter that is cut off at the end of the text is not read past it" {
+    let k = letter_at("é", 0)
+    assert k.bytes == 2 && k.advance > 0
+    let i: u64 = 0
+    let t = "aé→b"
+    while i < t.len() { i += letter_at(t, i).bytes }
+    assert i == t.len()
+}
+
+priv fn called(m: Msg) -> str {
+    match m {
+        .ToggleOptions => "options", .PickMic => "mic", .ToggleMute => "mute", .RetryMic => "retry", .Restart => "again", .ToggleHand => "hand"
+        .ResetView => "reset", .ChooseChord(second, ix) => "${if second { "to" } else { "from" }} $ix", .HoldShape(_) => "hold", .PauseChange => "pause", .SlowChange => "slow", .PracticeChange => "practise", .HearIt => "hear", .SetEasy(_) => "easy", .Go(_) => "go", .ToggleFocus => "focus", .PlayPause => "play", .ToggleSongSheet => "back"
+        .Book(b) => match b { .Show => "show", .Single => "single", .Browse(_) => "browse", .Section(_, _) => "section", .Practise => "practise", .Rhythm => "rhythm", .Words => "words", .Diagram => "shapes", _ => "other" }
+        _ => "other"
+    }
+}
+
+/// What can be pressed in a part of a window of 1180 by 780: everything that answers somewhere in it.
+priv fn answers(move a: App, x: f32, y: f32, to: f32, end: f32) -> Vec<str> {
+    a.arrive()
+    let app = Pressed { a: move a }
+    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    let all: Vec<str> = []
+    let v = y
+    while v < end {
+        let u = x
+        while u < to {
+            app.got = .None
+            w.input(mut app, .Move { x: u, y: v })
+            let _ = w.step(app, mut sh, text)
+            w.input(mut app, .Down { x: u, y: v })
+            let _ = w.step(app, mut sh, text)
+            w.input(mut app, .Up { x: u, y: v })
+            let _ = w.step(app, mut sh, text)
+            if app.got is .Some(m) { all.push(called(m)) }
+            u += 22.0
+        }
+        v += 11.0
+    }
+    all
+}
+
+test "everything on the small notes can be pressed" {
+    let song = parse_song("title: One\n[V]\nEm | D | Em | D")?
+    let lesson = App.new("/nowhere", [Entry { slug: "one", path: "", song, text: "" }], Progress { done: [], best: [], song: "one" }, .Listening)
+    lesson.open(.Learn(0))
+    lesson.neck.options = true
+    let got = answers(move lesson, 860.0, 0.0, 1180.0, 330.0)
+    for m in ["options", "mic", "mute", "again", "hand", "reset", "focus"] { assert got.contains(m) }
+    let home = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Denied)
+    let got = answers(move home, 0.0, 690.0, 760.0, 780.0)
+    assert got.contains("mic") && got.contains("retry")
+    let rhythm = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
+    rhythm.open(.Rhythm(0))
+    assert answers(move rhythm, 0.0, 690.0, 300.0, 780.0).contains("play")
+}
+
+priv fn watch_app() -> App {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
+    a.open(.Change(AM, C_MAJOR))
+    a.neck.watching = true
+    a
+}
+
+test "both chords of a change can be picked, held and practised" {
+    let foot = answers(watch_app(), 20.0, 640.0, 1180.0, 770.0)
+    for i in 0..BASICS { assert foot.contains("from $i") && foot.contains("to $i") }
+    assert foot.contains("hear") && foot.contains("practise")
+    let now = answers(watch_app(), 940.0, 140.0, 1180.0, 220.0)
+    for m in ["hold", "pause", "slow"] { assert now.contains(m) }
+    assert answers(watch_app(), 30.0, 180.0, 220.0, 230.0).contains("easy")
+}
+
+test "the hand fills the window while the fingers are watched, and the board keeps still" {
+    let a = watch_app()
+    let f = neck_frame(a, [0.0, 0.0, 800.0, 600.0], true)
+    assert f.full && !f.covered
+    let id = a.board_id()
+    a.neck.phase = a.neck.phase + 0.5
+    assert a.board_id() == id
+}
+
+test "a card can be picked up by its tape" {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
+    a.home_tab = .Chords
+    // The first card's tape, in the middle of its top edge.
+    a.arrive()
+    let app = Pressed { a: move a }
+    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    w.input(mut app, .Move { x: 514.0, y: 42.0 })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Down { x: 514.0, y: 42.0 })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Up { x: 514.0, y: 42.0 })
+    let _ = w.step(app, mut sh, text)
+    assert app.got is .Some(.Open(.Learn(_)))
+}
+
+test "every chord there is hangs from its tape without slowing the page" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
+        a.home_tab = .Chords
+        a.all_chords = true
+        a.arrive()
+        let app = Pressed { a: move a }
+        let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let timer = std.time.Timer.start()
+        for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+        let cold = timer.elapsed_ns()
+        let times: Vec<u64> = []
+        for i in 0..120u64 {
+            w.input(mut app, .Move { x: 500.0 + (i % 40).to_f32() * 14.0, y: 200.0 + (i % 7).to_f32() * 60.0 })
+            let start = timer.elapsed_ns()
+            w.invalidate()
+            let _ = w.step(app, mut sh, text)
+            times.push(timer.elapsed_ns() - start)
+        }
+        times.sort()
+        std.sys.Stdio.eprintln("42 chord cards, cold ${cold / 1000} us, median ${times[60] / 1000} us, p95 ${times[113] / 1000} us")
+        assert times[60] < 8000000
+    }
+}
+
+/// Measuring needs a window, so these checks run as one is drawn.
+priv struct Easel {}
+impl ui.App<Msg> for Easel {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        for t in ["One", "When the Saints Go Marching In", "Supercalifragilisticexpialidocious Song With a Very Long Title Indeed", "上を向いて歩こう上を向いて歩こう"] {
+            for room in [40.0f32, 120.0, 260.0] {
+                for hand in [Hand.Marker, Hand.Pencil] {
+                    let (line, size, w) = fitted(mut v, t, room, 24.0, hand)
+                    assert w <= room + 0.5 && size <= 24.0 && size >= 17.0
+                    assert (line_width(mut v, line, size, hand) - w).abs() < 0.01
+                }
+            }
+        }
+        let t = "You can also drop song files here, or a whole folder."
+        let lines = wrapped(mut v, t, 160.0, 16.0, .Pencil)
+        assert lines.len() > 1
+        let all = ""
+        for l in lines { if !all.is_empty() { all.push(" ") }; all.push(l); assert line_width(mut v, l, 16.0, .Pencil) <= 160.0 }
+        assert all == t
+        assert (written_height(mut v, t, 160.0, 16.0, .Pencil) - lines.len().to_f32() * 16.0 * LINE).abs() < 0.01
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {}
+}
+
+test "a line never takes more than its room, and wrapping keeps every word" {
+    provide { std.sys.Host } {
+        let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let _ = w.step(Easel {}, mut sh, text)
+    }
+}
+
+test "ten letters always fit in one picture" {
+    // The most strokes there are in any letter, with its accent.
+    for t in ["&&&&&&&&&&", "%%%%%%%%%%", "ÅÅÅÅÅÅÅÅÅÅ", "ŠŠŠŠŠŠŠŠŠŠ", "8888888888", "gggggggggg", "BBBBBBBBBB"] {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 400.0, 100.0), 0)
+        let i: u64 = 0
+        let x: f32 = 0.0
+        for n in 0..RUN { let k = letter_at(t, i); x = one_letter(WritingSurface { scale: 1.0 }, mut c, k, x, 0.0, 12.0, .Marker, c_ink(), n); i += k.bytes }
+        assert c.dropped() == 0
+    }
+}
+
+test "paper that lies crooked turns about its middle, with whatever is on it" {
+    let k = cut_leaf(300.0, 200.0, 0.0, 7, 0.0)
+    let level = leaf_at(k, 1.0, 0.5)
+    k.lean = 2.0
+    let mid = leaf_at(k, 0.5, 0.5)
+    assert (mid.x - 150.0).abs() < 0.01 && (mid.y - 100.0).abs() < 0.01
+    let turned = leaf_at(k, 1.0, 0.5)
+    assert turned.y > level.y + 5.0 && turned.y < level.y + 5.5
+    let ink = ink_at(WritingSurface { scale: 1.0, page: .Some(k) }, 300.0, 100.0)
+    assert (ink.x - turned.x).abs() < 0.01 && (ink.y - turned.y).abs() < 0.01
+}
+
+test "the greenboard surface tilts every point with the frame" {
+    let s = WritingSurface { scale: 1.0, lean: BOARD_LEAN }
+    let top_right = ink_at(s, 344.0, 0.0)
+    let bot_left = ink_at(s, 0.0, 400.0)
+    assert top_right.y < -9.5 && top_right.y > -11.0
+    assert bot_left.x > 11.5 && bot_left.x < 12.5
+}
+
+test "sixty songs scroll, and one of them can still be picked" {
+    provide { std.sys.Host, Sound, Network } {
+        let songs: Vec<Entry> = []
+        for i in 0..60u64 { songs.push(Entry { slug: "song-$i", path: "", song: parse_song("title: Song Number $i\nartist: Somebody\n[V]\nEm | D | G | C")?, text: "" }) }
+        let a = App.new("/nowhere", move songs, Progress { done: [], best: [], song: "song-1" }, .Pretend)
+        a.update(.SetTab(.Songs), 0.0)
+        a.arrive()
+        let app = Pressed { a: move a }
+        let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let timer = std.time.Timer.start()
+        let _ = w.step(app, mut sh, text)
+        let cold = timer.elapsed_ns()
+        let times: Vec<u64> = []
+        for i in 0..120u64 {
+            let start = timer.elapsed_ns()
+            w.input(mut app, .Wheel { x: 600.0, y: 300.0, dy: 24.0, precise: true })
+            w.input(mut app, .Tick { now_ns: (i + 1) * 16666667 })
+            let _ = w.step(app, mut sh, text)
+            times.push(timer.elapsed_ns() - start)
+        }
+        times.sort()
+        std.sys.Stdio.eprintln("60 songs, cold ${cold / 1000} us, median ${times[60] / 1000} us, p95 ${times[113] / 1000} us")
+        // The sheet that is under the pointer by then can still be picked up.
+        w.input(mut app, .Move { x: 600.0, y: 150.0 })
+        let _ = w.step(app, mut sh, text)
+        w.input(mut app, .Down { x: 600.0, y: 150.0 })
+        let _ = w.step(app, mut sh, text)
+        w.input(mut app, .Up { x: 600.0, y: 150.0 })
+        let _ = w.step(app, mut sh, text)
+        assert app.got is .Some(.Open(.Song(slug, _))) && slug != "song-0"
+    }
+}
+
+test "a note keeps up while the sound on it moves" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Listening)
+        a.open(.Learn(0))
+        a.neck.options = true
+        a.arrive()
+        let app = Pressed { a: move a }
+        let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+        let timer = std.time.Timer.start()
+        let times: Vec<u64> = []
+        for i in 0..120u64 {
+            app.a.ear.level = 0.07 * (i % 9).to_f32() / 9.0
+            let start = timer.elapsed_ns()
+            w.invalidate()
+            let _ = w.step(app, mut sh, text)
+            times.push(timer.elapsed_ns() - start)
+        }
+        times.sort()
+        // Anything quicker would mean that nothing was painted.
+        assert times[60] > 20000
+        std.sys.Stdio.eprintln("a lesson with its options open, median ${times[60] / 1000} us, p95 ${times[113] / 1000} us")
+    }
+}

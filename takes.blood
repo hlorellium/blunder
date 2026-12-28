@@ -1,0 +1,285 @@
+/// Recordings of practice, to look back at: the sound, and what Blunder made of every strum.
+///
+/// Each is a WAV file and a JSON file in `takes` in the app's folder. They never leave this Mac.
+namespace blunder
+
+/// One strum. `note` says what went wrong when it wasn't good. `almost` is the right chord with a clear mistake, and
+/// `slip` is that mistake, when it was heard for sure.
+@derive(std.Json)
+pub struct TakeStrum { at_ms: u64, chord: str, good: bool, note: str, almost: bool = false, slip: Option<Slip> = .None }
+
+@derive(std.Json)
+pub struct Take {
+    file: str = ""
+    title: str = ""
+    when: str = ""
+    secs: u64 = 0
+    strums: Vec<TakeStrum> = []
+    easy: bool = false
+    capo: i64 = 0
+    /// A song that recorded itself (see `tapes.blood`): which one, its tune or its chords, in time or not, at what
+    /// speed in percent, and how many chords or notes came out of how many.
+    auto: bool = false
+    song: str = ""
+    tune: bool = false
+    timed: bool = false
+    speed: u64 = 100
+    got: u64 = 0
+    asked: u64 = 0
+    /// Blunder played some of the chords, and they are in the sound too.
+    mixed: bool = false
+    /// The player wants to keep it.
+    kept: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum TapeKey { Rewind, Play, Stop }
+
+/// State for browsing and playing back recorded takes.
+pub struct ReviewState {
+    takes: Vec<Take> = []
+    take: u64 = 0
+    /// The opened recording's sound, and the part that is still to play.
+    sound: Vec<f32> = []
+    play_from: u64 = 0
+    play_to: u64 = 0
+    /// Throwing it away was asked for once.
+    sure: bool = false
+    /// How fast it is played, and with what (see `faster.blood`).
+    pace: Pace = Pace {}
+}
+
+pub fn ReviewState.playing(r: ReviewState) -> bool { r.play_from < r.play_to }
+
+pub fn ReviewState.stop(mut r: ReviewState) { r.play_to = r.play_from; r.pace.cut() }
+
+pub struct Recorder {
+    /// Stays on from step to step, until the player turns it off. Each step is a recording of its own.
+    on: bool = false
+    title: str = ""
+    /// 16-bit samples.
+    pcm: Vec<u8> = []
+    strums: Vec<TakeStrum> = []
+    seen_strums: u64 = 0
+    /// How the player was asked to hold the chords, so the recording can be judged again.
+    easy: bool = false
+    capo: i64 = 0
+    /// What is written down already (see unfinished.blood): under which name, since when, and how many bytes.
+    file: str = ""
+    since: str = ""
+    kept: u64 = 0
+    /// What is known about a song that records itself, and what it was when the tape started (see `tapes.blood`).
+    about: Take = Take {}
+    what: str = ""
+    marked: u64 = 0
+    marks: Vec<Mark> = []
+    /// The last second before the tape rolls; whether it does, and whether that is for real playing; and the seconds
+    /// since any was heard.
+    lead: Vec<u8> = []
+    open: bool = false
+    sure: bool = false
+    quiet: f32 = 0.0
+    from_pcm: u64 = 0
+    from_strum: u64 = 0
+    /// In time, the tape rolls through the rests.
+    patient: bool = false
+    paused: bool = false
+    ended: f32 = 0.0
+    /// Pretend playing is recorded too.
+    pretend: bool = false
+}
+
+/// Longer sessions are split, so one recording stays below 60 MB.
+const MOST_SECS: u64 = 600
+const BYTES_A_SEC: u64 = 96000
+const UNSURE: str = "Not a clear chord"
+const MISSED: str = "missed"
+
+pub fn Recorder.start(mut r: Recorder, title: str, ear: Ear) {
+    r.title = title.clone()
+    r.pcm = []
+    r.strums = []
+    r.seen_strums = ear.strums
+    r.easy = ear.easy
+    r.capo = ear.capo
+    r.file = ""
+    r.kept = 0
+    r.about = Take {}
+    r.marked = 0
+    r.marks = []
+    r.lead = []
+    r.open = false
+    r.sure = false
+    r.patient = false
+    r.paused = false
+    r.ended = 0.0
+}
+
+/// Everything there is to write down about it.
+pub fn Recorder.sheet(r: Recorder, file: str, when: str) -> Take {
+    let t = r.about.clone()
+    t.file = file.clone()
+    t.title = r.title.clone()
+    t.when = when.clone()
+    t.secs = r.secs()
+    t.strums = r.strums.clone()
+    t.easy = r.easy
+    t.capo = r.capo
+    t
+}
+
+pub fn Recorder.secs(r: Recorder) -> u64 { r.pcm.len() / BYTES_A_SEC }
+pub fn Recorder.full(r: Recorder) -> bool { r.secs() >= MOST_SECS }
+
+pub fn push_pcm16(mut out: Vec<u8>, samples: [f32]) {
+    for x in samples {
+        let v = (std.num.clamp(x, -1.0, 1.0) * 32767.0).to_i64()
+        let u = (if v < 0 { v + 65536 } else { v }).to_u64()
+        out.push((u & 255).to_u8())
+        out.push((u >> 8).to_u8())
+    }
+}
+
+/// Starts a new strum in the list. Strings raked slowly can sound like two strums; those are one.
+pub fn Recorder.begin(mut r: Recorder, chord: str) {
+    let at_ms = r.pcm.len() * 1000 / BYTES_A_SEC
+    if !r.strums.is_empty() {
+        let last = r.strums.len() - 1
+        if !r.strums[last].good && at_ms < r.strums[last].at_ms + 250 { r.strums.truncate(last) }
+    }
+    r.strums.push(TakeStrum { at_ms, chord: chord.clone(), good: false, note: UNSURE })
+}
+
+/// Notes each strum while the player is asked for chord `want`.
+pub fn Recorder.follow(mut r: Recorder, ear: Ear, want: Option<u64>) {
+    if ear.strums == r.seen_strums { return }
+    r.seen_strums = ear.strums
+    if want is .Some(ix) { r.begin(chord_name(ix)) }
+}
+
+/// Writes down the judgement of the latest strum.
+pub fn Recorder.take(mut r: Recorder, j: Judgement) {
+    if r.strums.is_empty() || r.seen_strums != j.strum { return }
+    let last = r.strums.len() - 1
+    r.strums[last].good = j.verdict == .Clean
+    r.strums[last].almost = j.verdict == .Partial
+    r.strums[last].slip = .None
+    if j.verdict == .Partial { if j.slip() is .Some(s) { if s.sure { r.strums[last].slip = .Some(s) } } }
+    let hint = j.advice().hint(shape(j.chord, j.easy))
+    r.strums[last].note = match j.verdict {
+        .Clean => ""
+        .Partial => if hint != "" { hint } else { j.say() }
+        .Wrong => {
+            if hint != "" { hint } else if j.assessment.other is .Some(o) { "Sounded like ${chord_name(o)}" }
+            else if j.reason == .OpenStrings { "Open strings, no chord held" } else { j.say() }
+        }
+        .Unsure => UNSURE
+    }
+}
+
+/// Notes a rhythm strum, which is judged by its timing.
+pub fn Recorder.beat(mut r: Recorder, ear: Ear, timing: Timing) {
+    if ear.strums == r.seen_strums { return }
+    r.seen_strums = ear.strums
+    r.begin("Strum")
+    let last = r.strums.len() - 1
+    r.strums[last].good = timing == .OnBeat
+    r.strums[last].note = match timing { .Early => "Early", .Late => "Late", _ => "" }
+}
+
+pub fn wav_bytes(pcm: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str("RIFF")
+    out.push_u32_le((36 + pcm.len()).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    // PCM, one channel.
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(RATE)
+    out.push_u32_le(BYTES_A_SEC.to_u32())
+    // Two bytes a frame, 16 bits a sample.
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(pcm.len().to_u32())
+    out.append_copy(pcm)
+    out
+}
+
+pub fn file_name(stamp: str) -> str { stamp.replace(":", "-").replace(" ", "_") }
+
+pub fn takes_dir(home: str) -> str { std.path.join(home, "takes") }
+
+/// Saves what was recorded, unless nothing was played. `stamp` names the files.
+pub fn Recorder.save(mut r: Recorder, home: str, stamp: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    // A strum cut off by the end was never judged.
+    let secs_ms = r.pcm.len() * 1000 / BYTES_A_SEC
+    if !r.strums.is_empty() {
+        let last = r.strums.len() - 1
+        if !r.strums[last].good && r.strums[last].at_ms + 400 > secs_ms { r.strums.truncate(last) }
+    }
+    if r.strums.is_empty() || (r.about.auto && !r.worth()) { r.drop_kept(home); return false }
+    let dir = takes_dir(home)
+    std.sys.Fs.make_dir_all(dir)?
+    // Two recordings can end in the same second.
+    let file = file_name(stamp)
+    let n: u64 = 2
+    while std.sys.Fs.exists(std.path.join(dir, "${file}.wav"))? { file = "${file_name(stamp)}-$n"; n += 1 }
+    std.sys.Fs.write_atomic(std.path.join(dir, "${file}.wav"), wav_bytes(r.pcm).view_of())?
+    let take = r.sheet(file, stamp)
+    std.sys.write_text(std.path.join(dir, "${file}.json"), std.json.encode(take))?
+    r.drop_kept(home)
+    r.pcm = []
+    r.strums = []
+    true
+}
+
+/// Every recording, newest first.
+pub fn load_takes(home: str) -> Vec<Take> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(takes_dir(home)) ?? []
+    for e in entries { if e.name.ends_with(".json") { names.push(e.name.clone()) } }
+    names.sort()
+    let out: Vec<Take> = []
+    for i in 0..names.len() {
+        let text = std.sys.Fs.read_text(std.path.join(takes_dir(home), names[names.len() - 1 - i])) ?? ""
+        let take = std.json.decode<Take>(text) catch { _ => continue }
+        take.file = part(names[names.len() - 1 - i], 0, names[names.len() - 1 - i].len() - 5)
+        out.push(move take)
+    }
+    out
+}
+
+pub fn Take.good(t: Take) -> u64 {
+    let n: u64 = 0
+    for s in t.strums { if s.good { n += 1 } }
+    n
+}
+
+/// How each chord went, `(name, good, strums)`, in the order they were first played.
+pub fn Take.chords(t: Take) -> Vec<(str, u64, u64)> {
+    let out: Vec<(str, u64, u64)> = []
+    for s in t.strums {
+        let at = out.len()
+        for i in 0..out.len() { if out[i].0 == s.chord { at = i } }
+        if at == out.len() { out.push((s.chord.clone(), 0, 0)) }
+        let (name, good, all) = out[at].clone()
+        out[at] = (name, good + (if s.good { 1 } else { 0 }), all + 1)
+    }
+    out
+}
+
+/// What went wrong most often, and how many times.
+pub fn Take.trouble(t: Take) -> Option<(str, u64)> {
+    let best: Option<(str, u64)> = .None
+    let most: u64 = 0
+    for s in t.strums {
+        if s.good || s.note == "" { continue }
+        let what = "${s.chord}: ${s.note}"
+        let n: u64 = 0
+        for o in t.strums { if !o.good && o.chord == s.chord && o.note == s.note { n += 1 } }
+        if n > most { most = n; best = .Some((what, n)) }
+    }
+    best
+}

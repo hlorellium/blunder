@@ -1,0 +1,239 @@
+/// Learning a tune from sheet music, a bit at a time.
+namespace blunder
+
+priv fn reading_app(text: str) -> App fails { BadSong } {
+    let a = App.new("/nowhere", [Entry { slug: "ode", path: "", song: parse_song(text)?, text: "" }], Progress { done: [], best: [] }, .Pretend)
+    a.open(.Song("ode", false))
+    a
+}
+
+/// Lets time pass until `until` says so, or for `secs` at most. Returns the seconds it took.
+priv fn wait_for(mut a: App, secs: f32, until: |App| -> bool) -> f32 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Sound, Network } {
+    let t: f32 = 0.0
+    while t < secs && !until(a) { a.update(.Tick, 1.0 / 60.0); t += 1.0 / 60.0 }
+    t
+}
+
+/// A note on its own, for the ear.
+priv fn pluck(mut r: Reading, mut ear: Ear, note: f32, seed: u64) {
+    let sound = render([(note, 0.0)], 0.7, seed)
+    let at: u64 = 0
+    while at < sound.len() {
+        let end = std.num.min(at + 800, sound.len())
+        let n = ear.feed(sound.view_of()[at..end])
+        r.notice(ear, n)
+        r.session.tick(ear, n, 800.0 / 48000.0)
+        at = end
+    }
+}
+
+/// The same sound for a session, in steps as short as the app's.
+priv fn play_on(mut s: Session, mut ear: Ear, sound: Vec<f32>) {
+    let at: u64 = 0
+    while at < sound.len() { let end = std.num.min(at + 800, sound.len()); let n = ear.feed(sound.view_of()[at..end]); s.tick(ear, n, 800.0 / 48000.0); at = end }
+}
+
+test "a tune is taken apart into its notes, its new bars and its lines" {
+    let song = parse_song(ODE)?
+    let r = Reading.of(song)
+    assert r.lines.len() == 4
+    // The second line is the first with another ending, and the last is the second again.
+    let want: [TuneBit; 15] = [.Notes(0), .Bar(0), .Bar(1), .Bar(2), .Bar(3), .Line(0), .Bar(7), .Line(1), .Notes(2), .Bar(8), .Bar(9), .Bar(10), .Bar(11), .Line(2), .Line(3)]
+    assert r.bits.len() == 15
+    for i in 0..15u64 { assert r.bits[i] == want[i] }
+}
+
+test "a bar comes with the first note of the next one" {
+    let song = parse_song(ODE)?
+    let ear = Ear.new()
+    let r = Reading.of(song)
+    r.show(song, 0, ear)
+    assert r.page.len() == 5 && r.session.targets.len() == 5
+    r.show(song, 1, ear)
+    assert r.page.len() == 15 && r.session.targets.len() == 5
+    assert r.session.targets[4].note == .Some(67) && r.session.targets[4].beat == 4.0
+    r.show(song, 4, ear)
+    assert r.session.targets.len() == 3 && r.session.total == 4.0
+    r.show(song, 5, ear)
+    assert r.session.targets.len() == 15 && r.session.total == 16.0
+}
+
+test "a wrong note is named, and the right one clears it" {
+    let song = parse_song("* F4 G4 E4 C4")?
+    let ear = Ear.new()
+    let r = Reading.of(song)
+    r.show(song, 1, ear)
+    r.begin(song, .Find, ear)
+    pluck(mut r, mut ear, 65.0, 1)
+    assert r.session.at == 1 && r.wrong is .None
+    pluck(mut r, mut ear, 66.0, 2)
+    assert r.session.at == 1 && r.wrong == .Some(66)
+    let (head, more) = r.words(song)
+    assert head == "That was F sharp." && more == "G is one fret higher, under your third finger."
+    assert r.lettered(1) && !r.lettered(2)
+    pluck(mut r, mut ear, 67.0, 3)
+    assert r.session.at == 2
+}
+
+test "the note before that still rings is no mistake" {
+    let song = parse_song("* E4 F4 E4 D4")?
+    let ear = Ear.new()
+    let r = Reading.of(song)
+    r.show(song, 1, ear)
+    r.begin(song, .Find, ear)
+    let k: u64 = 0
+    for n in [64.0f32, 65.0, 64.0, 62.0] {
+        pluck(mut r, mut ear, n, 10 + k)
+        k += 1
+        assert r.wrong is .None && r.session.count(.Good) == k
+    }
+}
+
+test "the way to the right note is said from where the finger is" {
+    assert way_to(67, 65) == "G is two frets higher, under your third finger."
+    assert way_to(65, 67) == "F is two frets lower, under your first finger."
+    assert way_to(64, 65) == "E is the same string with no finger on it."
+    assert way_to(59, 64) == "B is the open B string."
+    assert way_to(60, 64) == "C is on the B string, fret 1, under your first finger."
+    assert way_to(64, 52) == "This E is on the high E string, open."
+    assert where_is(66) == "F sharp: high E string, fret 2, second finger"
+    assert where_is(40) == "E: low E string, open"
+}
+
+test "the same note twice has to be plucked twice" {
+    let song = parse_song("* E4 E4 E4h")?
+    let ear = Ear.new()
+    let once = Session.of(song, true, .Play, 1.0)
+    once.bpm = 60.0
+    once.restart(ear)
+    play_on(mut once, mut ear, Vec.filled(4 * 48000, 0.0))
+    play_on(mut once, mut ear, render([(64.0, 0.0)], 5.0, 1))
+    assert once.done && once.marks[0] == .Good && once.marks[1] == .Missed
+}
+
+test "a line is learned from start to end, and the last one opens the book" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = reading_app("title: Two lines\nbpm: 100\n* E4 F4 G4 E4 | D4 C4h R\n[B]\n* E4 F4 G4 E4 | C4w\n")?
+        assert a.screen == .Reading && a.reading.lines.len() == 2 && a.station() == .Board
+        while a.reading.bit() != .Line(0) {
+            let at = a.reading.at
+            a.update(.Read(.Hear), 0.0)
+            assert wait_for(mut a, 60.0) { a => a.reading.turn == .Over } < 60.0
+            assert a.reading.session.count(.Missed) == 0
+            a.update(.Read(.Next), 0.0)
+            assert a.reading.at == at + 1
+        }
+        a.update(.Read(.Again), 0.0)
+        assert wait_for(mut a, 60.0) { a => a.reading.turn == .Over } < 60.0
+        assert a.line_read(0) && !a.knows_tune(0)
+        // Coming back, it goes on with the next line.
+        a.update(.Go(.Home), 0.0)
+        a.open(.Song("ode", false))
+        assert a.screen == .Reading && a.reading.line_of(a.reading.bit()) == 1
+        a.update(.Read(.Pick(a.reading.bits.len() - 1)), 0.0)
+        a.update(.Read(.Again), 0.0)
+        assert wait_for(mut a, 60.0) { a => a.reading.turn == .Over } < 60.0
+        assert a.knows_tune(0) && a.reading.next_words() == "The whole tune →"
+        a.update(.Read(.Next), 0.0)
+        assert a.screen == .Song && a.in_book() && a.play.melody
+        // From now on it is a tune the player knows.
+        a.update(.Go(.Home), 0.0)
+        a.open(.Song("ode", false))
+        assert a.screen == .Song && a.play.melody
+    }
+}
+
+test "missed notes get one more round and their letters, and never hold anyone up" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = reading_app(ODE)?
+        a.ghost.fumbles = true
+        a.update(.Read(.Pick(4)), 0.0)
+        a.update(.Read(.Hear), 0.0)
+        assert wait_for(mut a, 60.0) { a => a.reading.rounds == 1 } < 60.0
+        assert a.reading.lettered(13) && !a.reading.lettered(12)
+        assert wait_for(mut a, 60.0) { a => a.reading.turn == .Over } < 60.0
+        let (head, _) = a.reading.words(a.songs[0].song)
+        assert head == "Nearly. The D got away."
+        assert a.reading.next_words() == "The whole line →"
+        // One quick note out of fifteen doesn't spoil the line.
+        a.update(.Read(.Next), 0.0)
+        a.update(.Read(.Again), 0.0)
+        assert wait_for(mut a, 60.0) { a => a.reading.turn == .Over } < 60.0
+        assert a.reading.session.count(.Missed) == 1 && a.reading.hard_bar() == .Some(3) && a.line_read(0)
+    }
+}
+
+test "a player who isn't there is waited for, and one who plays goes ahead" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = reading_app(ODE)?
+        let _ = wait_for(mut a, 5.0) { a => a.reading.turn != .Ready }
+        assert a.reading.turn == .Ready
+        a.update(.Read(.Pick(1)), 0.0)
+        let sound = render([(64.0, 0.0)], 0.7, 3)
+        let n = a.ear.feed(sound)
+        for _ in 0..n { a.reading.session.tick(a.ear, 1, 0.02) }
+        assert a.reading.session.count(.Good) == 1
+    }
+}
+
+test "a song with a tune opens the lesson, and its chords are one press away" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = reading_app(ODE)?
+        assert a.screen == .Reading && a.way_back().0 == "← Songs"
+        a.update(.Read(.Chords), 0.0)
+        assert a.screen == .Song && !a.play.melody && a.song_page()
+        a.update(.Read(.Learn), 0.0)
+        assert a.screen == .Reading
+        a.update(.Read(.Book), 0.0)
+        assert a.in_book() && a.play.melody
+        // The days are about chords.
+        a.open_piece("play:ode:", false)
+        assert a.screen == .Song && !a.play.melody
+        a.songs[0].song.tones = []
+        a.update(.Go(.Home), 0.0)
+        a.open(.Song("ode", false))
+        assert a.screen == .Song
+    }
+}
+
+test "the hand shows one finger on the string of the note" {
+    let a = reading_app(ODE)?
+    a.reading.pressed = .Some(4)
+    let g = neck_frame(a, [0.0, 0.0, 800.0, 600.0], true)
+    assert g.frets[5] == 3 && g.fingers[5] == 3u8 && g.hand && g.full
+    for s in 0..5u64 { assert g.frets[s] == 0 && g.fingers[s] == 0u8 }
+}
+
+test "other meters, rests, sharps and short tunes can be read too" {
+    provide { std.sys.Host, Sound, Network } {
+        for text in ["* C4", "time: 3/4\n* E4 F#4 G4 | R E4h | A4h R", "time: 6/8\nbpm: 60\n* E4e E4e E4e G4d", "[A]\nEm | D\n[B]\n* E4 R R E4 | R R R R | B4 E5h R", "bpm: 300\n* E2 A2 D3 G3"] {
+            let song = parse_song(text) catch { BadSong { why, .. } => { std.sys.Stdio.eprintln("$text: $why"); assert false; return } }
+            let a = App.new("/nowhere", [Entry { slug: "ode", path: "", song: move song, text: "" }], Progress { done: [], best: [] }, .Pretend)
+            a.open(.Song("ode", false))
+            assert a.screen == .Reading
+            for i in 0..a.reading.bits.len() {
+                a.update(.Read(.Pick(i)), 0.0)
+                a.update(.Read(if a.reading.bit() is .Line(_) { .Again } else { .Hear }), 0.0)
+                assert wait_for(mut a, 90.0) { a => a.reading.turn == .Over } < 90.0
+                assert a.reading.session.percent() >= 60
+            }
+            assert a.knows_tune(0)
+        }
+    }
+}
+
+/// What a press on the page of the first bar asks for.
+priv fn asks(x: f32, y: f32) -> Option<ReadAction> fails { BadSong } {
+    let a = reading_app(ODE)?
+    a.read_action(.Pick(1))
+    if press(move a, x, y) is .Some(m) { if m is .Read(r) { return .Some(r) } }
+    .None
+}
+
+test "notes, bits and ways on the page can be pressed" {
+    assert asks(264.0, 660.0)? is .Some(.Note(3))
+    assert asks(1065.0, 155.0)? is .Some(.Pick(3))
+    assert asks(1086.0, 213.0)? is .Some(.Letters(true))
+    assert asks(1050.0, 735.0)? is .Some(.Hear)
+    assert asks(1050.0, 684.0)? is .Some(.Next)
+}

@@ -1,0 +1,133 @@
+namespace blunder
+
+test "the first chord of a drill warms up without counting" {
+    let f = Flow {}
+    f.land(false, false)
+    assert f.run == 0 && f.first_try == 0 && f.heat == 0.0
+    f.land(true, false)
+    assert f.run == 1 && f.first_try == 1 && f.heat > 0.0
+}
+
+test "a muddy strum ends the run and nothing else" {
+    let f = Flow {}
+    for _ in 0..6u64 { f.land(true, false) }
+    let warm = f.heat
+    f.fluff()
+    assert f.run == 0 && f.longest == 6 && f.first_try == 6
+    assert f.heat > 0.0 && f.heat < warm
+    // Getting it on the second go counts, but not as a first try.
+    f.land(true, false)
+    assert f.run == 1 && f.first_try == 6 && f.longest == 6
+}
+
+test "however muddy it gets, the light never goes below morning" {
+    let f = Flow {}
+    for _ in 0..30u64 { f.fluff() }
+    assert f.heat == 0.0
+    for _ in 0..30u64 { f.land(true, false) }
+    assert f.heat == 1.0
+}
+
+test "a finished set keeps its numbers while the next one starts" {
+    let f = Flow {}
+    for i in 0..15u64 {
+        if i == 4 { f.fluff() }
+        f.land(true, i == 14)
+    }
+    assert f.set_shown()
+    assert f.last_first == 14 && f.last_longest == 11
+    assert f.first_try == 0
+    // The run itself carries on into the next set.
+    assert f.run == 11 && f.longest == 11
+    f.land(true, false)
+    assert !f.set_shown() && f.run == 12 && f.last_first == 14
+}
+
+test "landing a chord takes the correction down" {
+    let f = Flow { fix: "Press harder" }
+    f.wrong[4] = true
+    f.land(true, false)
+    assert f.fix == "" && !f.wrong[4]
+}
+
+priv fn judged(a: App, verdict: Verdict) -> Option<Judgement> {
+    .Some(Judgement { strum: a.ear.strums, chord: a.drill.now(), verdict })
+}
+
+priv fn drill_app() -> App {
+    let a = App.new("", [], Progress { done: [], best: [] }, .Listening)
+    a.screen = .Change
+    a.start_drill(1, 3)
+    a
+}
+
+test "waiting costs nothing, and a good run brings the evening" {
+    let a = drill_app()
+    a.drill.changes = 2
+    for _ in 0..12u64 { a.tick_flow(judged(a, .Clean), false) }
+    for _ in 0..600u64 { a.tick_flow(.None, false); a.tick_light(0.1) }
+    assert a.flow.run == 12 && a.flow.heat == 1.0
+    assert a.light.hour > 0.99
+}
+
+test "a drill starts over in the morning" {
+    let a = drill_app()
+    a.drill.changes = 2
+    for _ in 0..5u64 { a.tick_flow(judged(a, .Clean), false) }
+    a.start_drill(1, 3)
+    assert a.flow.run == 0 && a.flow.heat == 0.0 && a.drill.clean() == 0
+}
+
+test "a wrong strum ends the run, and its correction stays until the next strum" {
+    let a = drill_app()
+    a.drill.changes = 3
+    a.tick_flow(judged(a, .Clean), false)
+    a.ear.strums += 1
+    a.tick_flow(.None, false)
+    assert a.flow.run == 1 && a.flow.fix == ""
+    a.tick_flow(judged(a, .Wrong), false)
+    let after = a.flow.heat
+    for _ in 0..50u64 { a.tick_flow(.None, false) }
+    assert a.flow.run == 0 && a.flow.fix != "" && a.flow.heat == after && a.flow.muddy_age == 0.0
+    // The next strum takes the correction down at once.
+    a.ear.strums += 1
+    a.tick_flow(.None, false)
+    assert a.flow.fix == ""
+}
+
+test "a chord with a slip in it isn't a clean change, but the light stays" {
+    let a = drill_app()
+    a.drill.changes = 3
+    a.tick_flow(judged(a, .Clean), false)
+    let warm = a.flow.heat
+    a.tick_flow(judged(a, .Partial), false)
+    assert a.flow.run == 0 && a.flow.stumbled && a.flow.heat == warm && a.flow.fix.starts_with("You've got")
+}
+
+test "a strum Blunder isn't sure about costs nothing" {
+    let a = drill_app()
+    a.drill.changes = 3
+    a.tick_flow(judged(a, .Clean), false)
+    let warm = a.flow.heat
+    a.tick_flow(judged(a, .Unsure), false)
+    assert a.flow.run == 1 && !a.flow.stumbled && a.flow.heat == warm && a.flow.fix != ""
+}
+
+test "fluffing the very first chord gives a hint but is no mistake" {
+    let a = drill_app()
+    a.ear.strums += 1
+    a.tick_flow(judged(a, .Wrong), false)
+    assert a.flow.fix != "" && !a.flow.stumbled && a.flow.muddy_age > 10.0
+}
+
+test "switching to the full shapes keeps the count and drops the old correction" {
+    let a = drill_app()
+    a.drill.changes = 5
+    a.flow.run = 4
+    a.flow.fix = "The B string rings open"
+    a.flow.wrong[4] = true
+    a.set_easy(false)
+    assert !a.easy && a.flow.fix == "" && !a.flow.wrong[4]
+    assert a.drill.changes == 5 && a.flow.run == 4
+    assert a.flow.judged == a.ear.strums
+}

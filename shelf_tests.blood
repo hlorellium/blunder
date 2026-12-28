@@ -1,0 +1,108 @@
+/// Picking songs and chords, and the way back from what was picked.
+namespace blunder
+
+priv fn shelf_app() -> App fails { BadSong } {
+    let one = parse_song("title: One\n[V]\nEm | D | Em | D")?
+    let two = parse_song("title: Two\n[V]\nEm | Cadd9 | Em | Cadd9")?
+    App.new("/nowhere", [Entry { slug: "one", path: "", song: move one, text: "" }, Entry { slug: "two", path: "", song: move two, text: "" }], Progress { done: ["learn:Em"], best: [], song: "one" }, .Pretend)
+}
+
+test "a chord picked from the cards leads back to them, and from the start screen to that" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = shelf_app()?
+        a.update(.SetTab(.Chords), 0.0)
+        a.update(.Open(.Learn(0)), 0.0)
+        let (_, back) = a.way_back()
+        a.update(back, 0.0)
+        assert a.screen == .Home && a.home_tab == .Chords
+        a.update(.Go(.Home), 0.0)
+        a.update(.Open(.Rhythm(0)), 0.0)
+        // Another strum picked there doesn't change where it came from.
+        a.update(.Open(.Rhythm(1)), 0.0)
+        let (_, home) = a.way_back()
+        a.update(home, 0.0)
+        assert a.screen == .Home && a.home_tab == .Studio
+    }
+}
+
+test "a lesson picked on a song's board goes on with that song, and back to it" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = shelf_app()?
+        a.update(.SetTab(.Songs), 0.0)
+        a.update(.Open(.Song("two", false)), 0.0)
+        let added = road(a.songs[1].song)[1].clone()
+        a.update(.Open(added.clone()), 0.0)
+        a.progress.done.push(added.id())
+        assert a.next_step() is .Some(s) && s is .Change(_, _) && s.id().contains("Cadd9")
+        let (_, back) = a.way_back()
+        a.update(back, 0.0)
+        assert a.song_page() && a.songs[a.play.song].slug == "two"
+        // From the song itself, the way on is the player's own path.
+        assert a.next_step() is .Some(s) && s.id() != "song:two"
+        a.update(.Go(.Home), 0.0)
+        assert a.place is .Studio
+    }
+}
+
+test "the cards for my songs start with the song being learned, and count what is known" {
+    let a = shelf_app()?
+    let mine = a.my_chords()
+    assert chord_name(mine[0]) == "Em" && chord_name(mine[1]) == "D"
+    assert mine.len() == 3
+    let (known, all) = a.ready(a.songs[1].song)
+    assert known == 1 && all == 2
+    assert a.song_order()[0] == 0
+}
+
+test "rhythm starts with the first strum still to learn" {
+    let a = shelf_app()?
+    assert a.next_rhythm() == 0
+    a.progress.done.push("rhythm:0")
+    assert a.next_rhythm() == 1
+}
+
+/// The app in a window that only exists for the test. It remembers what was opened instead of opening it.
+priv struct Stand { a: App, opened: str = "" }
+impl ui.App<Msg> for Stand {
+    fn draw(s: Self, mut v: ui.View<Msg>) { draw(s.a, mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { if msg is .Open(step) { s.opened = step.id() } }
+}
+
+priv fn stand(tab: HomeTab) -> Stand fails { BadSong } {
+    let songs: Vec<Entry> = []
+    for i in 0..19u64 { songs.push(Entry { slug: "s${i + 10}", path: "", song: parse_song("title: Song $i\n[V]\nEm | D | Em | D")?, text: "" }) }
+    let a = App.new("/nowhere", move songs, Progress { done: [], best: [], song: "s10" }, .Pretend)
+    a.home_tab = tab
+    a.all_chords = true
+    a.arrive()
+    Stand { a: move a }
+}
+
+/// Scrolls the pile by `wheel`, presses at a point, and says what that opened.
+priv fn press_at(tab: HomeTab, x: f32, y: f32, wheel: f32) -> str fails { BadSong } {
+    let app = stand(tab)?
+    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    if wheel != 0.0 {
+        w.input(mut app, .Wheel { x, y, dy: wheel, precise: true })
+        for i in 0..90u64 { w.input(mut app, .Tick { now_ns: (i + 1) * 16000000 }); let _ = w.step(app, mut sh, text) }
+    }
+    w.input(mut app, .Move { x, y })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Down { x, y })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Up { x, y })
+    let _ = w.step(app, mut sh, text)
+    app.opened
+}
+
+test "the pile scrolls, and a press anywhere on a sheet or a card opens it" {
+    assert press_at(.Songs, 500.0, 150.0, 0.0)? == "song:s10"
+    // Two rows of sheets further down.
+    assert press_at(.Songs, 500.0, 150.0, 432.0)? == "song:s16"
+    assert press_at(.Songs, 500.0, 600.0, 5000.0)? == "song:s28"
+    assert press_at(.Chords, 500.0, 150.0, 0.0)? == "learn:Em"
+    assert press_at(.Chords, 500.0, 150.0, 464.0)? != "learn:Em"
+}

@@ -1,0 +1,102 @@
+/// A pretend player, for trying the app (and running headless tests) without a microphone.
+namespace blunder
+
+pub struct GhostState {
+    band: Band
+    wait: f32 = 0.5
+    strums: u64 = 0
+    repair: bool = false
+    overshoot: bool = false
+    /// Gets notes of a tune wrong now and then.
+    fumbles: bool = false
+}
+
+pub fn GhostState.new() -> GhostState { GhostState { band: Band.new() } }
+
+pub fn App.ghost_play(mut a: App) {
+    match a.screen {
+        .Home => {}
+        .Tuner => { for s in 0..6u64 { if !a.tuner.tuned[s] { a.ghost.band.pluck(s, TUNING[s].to_f32() + 0.02, 0); break } } }
+        .Learn => {
+            let c = shape(a.lesson.chord, a.easy)
+            if a.lesson.string < 6 { if c.note(a.lesson.string) is .Some(n) { a.ghost.band.silence(); a.ghost.band.pluck(a.lesson.string, n.to_f32(), 0) } }
+            else {
+                if a.ghost.overshoot && c.name == "D" && a.lesson.teaching.count == 0 {
+                    c.frets[0] = 0
+                    c.frets[1] = 0
+                    a.ghost.wait = 4.0
+                }
+                if a.ghost.repair && a.lesson.chord == C_MAJOR {
+                    let n = a.lesson.teaching.count
+                    if n == 0 { c.frets[4] = 2; a.ghost.wait = 2.5 }
+                    else if n < 3 {
+                        c.frets[3] = -1
+                        if n == 2 { a.ghost.wait = 4.0 }
+                    }
+                }
+                a.ghost.band.silence()
+                a.ghost.band.strum(c, false)
+            }
+        }
+        .Change => {
+            if !a.neck.watching {
+                a.ghost.band.silence()
+                // The pretend player fluffs a change now and then, as people do: one finger doesn't press
+                // hard enough, and its string rings open.
+                a.ghost.strums += 1
+                let c = shape(a.drill.now(), a.easy)
+                if a.ghost.strums % 6 == 4 { for s in 0..6u64 { if c.frets[s] > 0 { c.frets[s] = 0; break } } }
+                // Every other D starts on the A string, for trying what a drill says about that.
+                if a.ghost.overshoot && c.name == "D" && a.flow.verdict != .Partial { c.frets[1] = 0; a.ghost.wait = 4.0 }
+                else { a.ghost.wait = 1.5 }
+                a.ghost.band.strum(c, false)
+            }
+        }
+        .Rhythm => {
+            if a.rhythm.running && a.rhythm.beat >= 0.0 {
+                a.ghost.band.silence()
+                a.ghost.band.strum(shape(0, true), false)
+                // On to the next arrow, now and then a little early or late, as people are.
+                a.ghost.strums += 1
+                let off: f32 = match a.ghost.strums % 9 { 3 => 0.27, 6 => -0.30, 1 => 0.08, 4 => -0.07, _ => 0.0 }
+                let slot = std.f32.floor((a.rhythm.beat + 0.38) * 2.0 + 0.5).to_u64()
+                while PATTERNS[a.rhythm.pattern].strum.byte(slot % 8) == '-' { slot += 1 }
+                a.ghost.wait = std.num.max(0.05, (slot.to_f32() * 0.5 + off - a.rhythm.beat) * 60.0 / (PATTERNS[a.rhythm.pattern].bpm * a.rhythm.speed))
+            } else { a.ghost.wait = 0.02 }
+        }
+        .Song => {
+            if a.play.session.running && a.play.session.at < a.play.session.targets.len() && !a.play.session.is_theirs(a.play.session.at) {
+                a.ghost.band.silence()
+                play_target(mut a.ghost.band, a.play.session.targets[a.play.session.at], a.easy, false)
+            }
+        }
+        .Reading => a.ghost_reads()
+        .Review => {}
+        .Check => if !a.check.done() && !a.check.taking && a.check.rest <= 0.0 {
+            a.ghost.band.silence()
+            let c = a.check.shape()
+            if a.check.strokes.on() {
+                let p = a.check.strokes.plan[a.check.at]
+                if p.muted { a.ghost.band.chuck() } else { a.ghost.band.strum(c, p.requested == .Up) }
+                if p.bpm > 0 { a.ghost.wait = 30.0 / p.bpm.to_f32() }
+                return
+            }
+            let r = a.check.rounds
+            // In every other chord, the finger next to the G string touches it.
+            let task = intent_at(r.at)
+            let dead = if r.guided { task == .MuteTreble || task == .MuteB } else { r.on && r.at % 2 == 1 }
+            let target = if r.guided { task.string() } else { 3u64 }
+            if r.plucking() {
+                if dead && r.string == target { a.ghost.band.chuck() }
+                else if c.note(r.string) is .Some(n) { a.ghost.band.pluck(r.string, n.to_f32(), 0) }
+            } else {
+                if dead || (r.guided && task == .SkipTreble) { c.frets[target] = -1 }
+                a.ghost.band.strum(c, false)
+            }
+        }
+        .Jam => {
+            a.ghost.band.silence()
+            a.ghost.band.strum(shape(a.jam.chord, a.easy), false)
+        }
+    }
+}

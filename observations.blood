@@ -1,0 +1,128 @@
+/// Translate the current DSP and neural estimates into musical observations.
+/// Only this translation needs to know how the fitted amplitudes and the
+/// presence model are calibrated. See range.blood for the acoustic fit.
+namespace blunder
+
+pub fn Ear.listen(e: Ear) -> Listening {
+    let l = Listening { engine: e.engine, capo: e.capo, candidate: e.live.current,
+        open: e.sounds_open(), complete: e.stroke.frames == 3 }
+    if e.engine == .Chroma { l.enough = true; return l }
+    if e.notes.count == 0 { return l }
+    let top: f32 = 0.0
+    for level in e.notes.level { top = std.num.max(top, level) }
+    if top < 0.1 { return l }
+    l.enough = true
+    for i in 0..NOTES { l.levels[i] = e.notes.level[i] / top }
+    l
+}
+
+/// Test the requested pitches against the same sound. A string outside
+/// the shape is tested at its open pitch, even when the exercise allows it.
+pub fn Ear.heard_shape(e: Ear, c: Chord) -> Heard {
+    let l = e.listen()
+    let h = Heard { strum: e.strums, easy: e.easy, listening: l }
+    if !l.enough || e.engine == .Chroma { return h }
+    let voices = e.voices(c)
+    let rings = e.notes.strings_capo(c, l.capo)
+    for s in 0..6u64 {
+        let midi = (c.note(s) ?? TUNING[s]) + l.capo
+        if !e.notes.reaches(midi) { continue }
+        let strength = l.at(midi)
+        let v = voices[s]
+        let .Some(m) = c.note(s) else {
+            let clear = if l.complete {
+                v.fundamental > 0.16 && v.fitted[2] > 0.12 && v.score > 0.80 && strength > 0.12
+            } else { strength > 0.32 && e.bin_peak(midi_hz(midi.to_f32())) > 0.12 }
+            if clear {
+                let onset = if !l.complete { Onset.Unknown } else if v.fresh { Onset.Fresh } else { Onset.Lingering }
+                h.strings[s] = StringObservation { fret: .Some(0), presence: .Clear, onset }
+            }
+            continue
+        }
+        let octave = false
+        for t in 0..6u64 {
+            if c.note(t) == .Some(m - 12) || c.note(t) == .Some(m - 24) { octave = true }
+        }
+        let threshold = e.profile.faint(s)
+        let fret = match rings[s] {
+            .Open => 0i64
+            .Fret(f) => f
+            _ => c.frets[s]
+        }
+        let faint = if l.complete { v.missing(octave, strength, threshold) } else { !octave && strength < threshold }
+        let obs = StringObservation {}
+        if fret != c.frets[s] {
+            obs.fret = .Some(fret)
+            obs.presence = .Clear
+        } else if faint {
+            obs.presence = .Faint
+            obs.faded = !octave && v.faded && v.fitted[1] > 0.20
+        } else if strength >= 0.15 || (v.score > 0.80 && v.fitted[2] > 0.16) {
+            obs.presence = .Clear
+            obs.fret = .Some(fret)
+        }
+        if obs.presence == .Clear && l.complete { obs.onset = if v.fresh { .Fresh } else { .Unknown } }
+        h.strings[s] = obs
+    }
+    h
+}
+
+pub fn Ear.heard(e: Ear, ix: u64, recognized: bool) -> Heard {
+    let h = e.heard_shape(shape(ix, e.easy))
+    h.chord = ix
+    h.recognized = recognized
+    h
+}
+
+/// The network can hear an upper octave even when all of its energy
+/// belongs to the lower note. Require agreement with the joint fit and
+/// a weak presence score. Quiet instruments get the benefit of the doubt.
+priv fn Voice.missing(v: Voice, octave: bool, strength: f32, threshold: f32) -> bool {
+    let relative = threshold / 0.065
+    if octave {
+        if v.explained && strength < 0.25 * relative && v.fitted[2] < threshold && v.fitted[1] < 0.08 { return true }
+        if strength > 0.65 || v.fitted[1] > 0.22 { return false }
+        let residual: f32 = if v.score < 0.10 || v.calibrated { 0.18 } else { 0.10 }
+        return v.score < 0.20 * relative && v.fitted[2] < residual * relative
+    }
+    if v.fundamental >= threshold { return false }
+    // The full-window note estimate includes the early part of a choked
+    // pluck. A strong middle window and a steep decay can account for it.
+    if v.faded && v.score < 0.10 && v.fitted[1] > 0.20 && v.fitted[2] < v.fitted[1] * 0.45 { return true }
+    if strength < threshold && v.score < 0.05 { return true }
+    v.fitted[2] < 0.14 * relative && (v.score < 0.16 * relative || strength < threshold)
+}
+
+/// A deliberately conservative mic profile. Only lower the threshold for
+/// suspecting a missing note, never reject a chord because of calibration.
+pub struct StringProfile {
+    voices: [Timbre; 12] = [Timbre {}; 12]
+    learned: u64 = 0
+    level: [f32; 6] = [0.0; 6]
+    cents: [f32; 6] = [0.0; 6]
+    sustain: [f32; 6] = [0.0; 6]
+    sampled: u64 = 0
+    start: u64 = 0
+    string: Option<u64> = .None
+}
+
+pub fn StringProfile.sample(mut p: StringProfile, s: u64, id: u64, age: u64, level: f32, cents: f32) {
+    if id == 0 || age > 60 || cents.abs() > 12.0 { return }
+    if p.sampled != id {
+        p.sampled = id
+        p.start = age
+        p.string = .Some(s)
+        p.level[s] = if p.level[s] == 0.0 { level } else { 0.6 * p.level[s] + 0.4 * level }
+        p.cents[s] = cents
+    }
+    if p.string == .Some(s) && age >= p.start && level >= p.level[s] * 0.25 {
+        p.sustain[s] = std.num.max(p.sustain[s], (age - p.start).to_f32() * HOP.to_f32() / RATE_F)
+    }
+}
+
+pub fn StringProfile.faint(p: StringProfile, s: u64) -> f32 {
+    if p.level[s] == 0.0 { return 0.065 }
+    let loudest = p.level[s]
+    for v in p.level { loudest = std.num.max(loudest, v) }
+    0.065 * std.num.clamp(p.level[s] / loudest, 0.45, 1.0)
+}

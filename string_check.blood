@@ -1,0 +1,131 @@
+/// A prompt describes intent only. Keep the strum, any later isolated
+/// pluck, and the engine predictions independent for offline evaluation.
+namespace blunder
+
+@derive(std.Json, Copy, Eq)
+pub enum Intent { Clean, MuteTreble, SkipTreble, DampTreble, MuteB, Natural }
+
+pub fn intent_at(i: u64) -> Intent {
+    if i >= 25 { return .Natural }
+    [Intent.Clean, .MuteTreble, .SkipTreble, .DampTreble, .MuteB][i / 5]
+}
+
+pub fn Intent.string(i: Intent) -> u64 { if i == .MuteB { 4 } else { 5 } }
+
+pub fn Intent.label(i: Intent) -> str {
+    match i {
+        .Clean => "Clean D"
+        .MuteTreble => "Mute high E"
+        .SkipTreble => "Skip high E"
+        .DampTreble => "Damp high E"
+        .MuteB => "Mute B"
+        .Natural => "Natural"
+    }
+}
+
+pub fn Intent.cue(i: Intent) -> str {
+    match i {
+        .Clean => "Start on the D string. Let all four notes ring."
+        .MuteTreble => "Touch the high E lightly without pressing. Strum all four."
+        .SkipTreble => "Hold a full D. Stop your pick after the B string."
+        .DampTreble => "Strum D. Touch just the high E to stop it right after the strum."
+        .MuteB => "Touch the B lightly without pressing. Strum all four."
+        .Natural => "Change chords as usual. Strum once and let it ring."
+    }
+}
+
+pub fn Check.strings(ear: Ear, session: str) -> Check {
+    let r = Rounds { on: true, guided: true, session: session.clone() }
+    for i in 0..35u64 {
+        r.chords.push(chord_index(if i >= 25 && i % 2 == 1 { "Em" } else { "D" }) ?? 0)
+    }
+    Check { rounds: move r, seen_strums: ear.strums, rest: 1.0 }
+}
+
+pub fn Rounds.verify(r: Rounds) -> bool { r.at < 25 && (r.at % 5 == 0 || r.at % 5 == 3) }
+
+@derive(std.Json)
+pub struct StringTrial {
+    session: str
+    index: u64
+    chord: str
+    intent: Intent
+    plucks: Vec<KnownPluck>
+    predictions: Vec<StrumTrace>
+}
+
+pub fn sustain_words(x: StringObservation) -> str {
+    match x.sustain {
+        .Faded => "faded quickly"
+        .Quiet => "quiet tail"
+        .Ringing => "rang out"
+        .NoPitch => "no clear pitch"
+        .Lingering => "already ringing"
+        .Unknown => if x.presence == .Faint { "hard to hear" } else { "sustain unclear" }
+    }
+}
+
+pub fn Rounds.save_trial(mut r: Rounds, home: str) needs { std.sys.Fs, Network } fails { std.sys.IoError } {
+    let ix = r.chord()
+    let intent = intent_at(r.at)
+    let s = intent.string()
+    let dir = std.path.join(std.path.join(home, "string-checks"), r.session)
+    std.sys.Fs.make_dir_all(dir)?
+    let name = "trial-${r.at + 1}"
+    let path = std.path.join(dir, name)
+    let trial = StringTrial { session: r.session.clone(), index: r.at, chord: chord_name(ix), intent, plucks: [], predictions: [] }
+    let result = Round { at: r.at, chord: ix, plucks: r.plucks, judged: [.None; 3], path: path.clone() }
+    write_wav("${path}_strum.wav", r.strum)?
+    if !r.sounds.is_empty() {
+        trial.plucks.push(KnownPluck { string: s, heard: heard_word(r.plucks[s]) })
+        write_wav("${path}_s$s.wav", r.sounds[0])?
+    }
+    for engine in [Engine.Strings, Engine.Neural] {
+        if engine == .Neural && Network.ready() == 0i32 { continue }
+        let .Some(h) = first_heard(engine, false, ix, r.strum.view_of()) else { continue }
+        if h.listening.engine != engine { continue }
+        result.judged[engine.index()] = .Some(h.judgement())
+        result.summary[engine.index()] = sustain_words(h.strings[s])
+        trial.predictions.push(h.trace(name, 0))
+    }
+    std.sys.write_text("$path.json", std.json.encode(trial))?
+    r.results.push(move result)
+    r.restart()
+    r.at += 1
+}
+
+/// Replay the original WAV, leaving the trial and the pluck label untouched.
+/// Report observations side by side. Intent alone cannot measure accuracy.
+pub fn bench_strings(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Network } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("session\ttrial\tchord\tprompt\tstring\tpluck\tengine\toriginal\tcurrent\n")?
+    let count: u64 = 0
+    for path in paths {
+        if !path.ends_with(".json") { continue }
+        let .Some(t) = read_as<StringTrial>(std.sys.Fs.read_text(path) ?? "") else {
+            std.sys.Stdio.eprintln("Invalid String Check trial in $path")
+            return 1u8
+        }
+        let .Some(ix) = chord_index(t.chord) else { return 1u8 }
+        let s = t.intent.string()
+        let pluck = "unchecked"
+        for p in t.plucks { if p.string == s { pluck = p.heard.clone() } }
+        let wav = part(path, 0, path.len() - 5)
+        let sound = read_wav_pcm16("${wav}_strum.wav")?
+        for engine in [Engine.Strings, Engine.Neural] {
+            let original = "unavailable"
+            for old in t.predictions {
+                if old.engine == engine.name() && old.strings.len() == 6 { original = sustain_words(old.strings[s]) }
+            }
+            let now = "unavailable"
+            if engine != .Neural || Network.ready() != 0i32 {
+                if first_heard(engine, false, ix, sound.view_of()) is .Some(h) && h.listening.engine == engine {
+                    now = sustain_words(h.strings[s])
+                }
+            }
+            std.sys.Stdio.write_out("${t.session}\t${t.index + 1}\t${t.chord}\t${t.intent.label()}\t${STRING_NAMES[s]}\t$pluck\t${engine.name()}\t$original\t$now\n")?
+        }
+        count += 1
+    }
+    if count == 0 { std.sys.Stdio.eprintln("Supply String Check trial JSON files."); return 1u8 }
+    0u8
+}

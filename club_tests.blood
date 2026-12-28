@@ -1,0 +1,331 @@
+/// What things in the room sound like, and the club next door.
+namespace blunder
+
+const TOUCHES_ALL: [Touch; 10] = [.Chalk, .Eraser, .Card, .Page, .Sheets, .Knob, .Switch, .Key, .Cassette, .GuitarDown]
+
+test "a touch is short, quiet, starts at once, ends in silence and is never quite the same twice" {
+    for t in TOUCHES_ALL {
+        let x = t.sound(3, 0.0)
+        let y = t.sound(4, 0.0)
+        let top: f32 = 0.0
+        let early: f32 = 0.0
+        let same = true
+        for i in 0..x.len() {
+            top = std.num.max(top, x[i].abs())
+            if i < 2400 { early = std.num.max(early, x[i].abs()) }
+            if (x[i] - y[i]).abs() > 0.0005 { same = false }
+        }
+        assert top > 0.02 && top < 0.1
+        // Something is there within 50 ms of the press.
+        assert early > top * 0.04
+        assert x[x.len() - 1].abs() < 0.0005
+        assert !same
+        assert t == .GuitarDown || x.len() <= 24000
+    }
+}
+
+test "the ear never takes a touch for a strum, even straight from the speaker" {
+    for t in TOUCHES_ALL {
+        if t == .GuitarDown { continue }
+        let e = Ear.new()
+        e.engine = .Strings
+        let quiet: Vec<f32> = Vec.filled(24000, 0.0)
+        for i in 0..quiet.len() { quiet[i] = 0.0004 * std.f32.sin(i.to_f32() * 0.05) }
+        let _ = e.feed(quiet)
+        let before = e.strums
+        // A quarter of what the speaker is given comes back.
+        let back = t.sound(9, 0.0)
+        for i in 0..back.len() { back[i] *= 0.25 }
+        let _ = e.feed(back)
+        let _ = e.feed(quiet)
+        assert e.strums == before
+        assert e.live.current is .None
+    }
+}
+
+test "every bar of the club's tunes is full, and every section is there" {
+    let tunes = club_tunes()
+    assert tunes.len() == 3
+    for t in tunes {
+        assert t.song.bars.len() == 32
+        for name in ["A", "A2", "B", "End"] {
+            let (from, to) = t.bars(name)
+            assert to - from == 8
+            assert t.pick(name).len() == t.song.meter.slots
+        }
+        let full: Vec<f32> = Vec.filled(32, 0.0)
+        for n in t.song.tones { full[n.bar] += n.beats }
+        for b in full { assert (b - t.song.meter.beats).abs() < 0.01 }
+        // The tune stays where a melodica and a voice can go.
+        for n in t.song.tones { assert n.note < 0 || (n.note >= 62 && n.note <= 81) }
+    }
+}
+
+test "the tune never rubs a half step against the chord on a strong beat" {
+    for t in club_tunes() {
+        for n in t.song.tones {
+            let inside = n.beat - t.song.meter.start(n.bar)
+            if n.note < 0 || n.beats < 1.0 || (inside - std.f32.floor(inside)) > 0.1 { continue }
+            let .Some(h) = t.song.hit_at(n.beat) else { continue }
+            let c = shape(h.chord, false)
+            for s in 0..6u64 {
+                if c.note(s) is .Some(m) {
+                    // A half step above a note of the chord is the one that hurts. Below it is a major seventh.
+                    if n.note > m { assert (n.note - m) % 12 != 1 }
+                }
+            }
+        }
+    }
+}
+
+test "a phrase breathes, a piece slows down at its end, and time never runs backwards" {
+    let t = club_tunes()[0].clone()
+    let (from, to) = t.bars("End")
+    let go = Go { tune: 0, from, to, seats: [], ends: true }
+    let times = beat_times(t.song, go, mut Dice { s: 5 })
+    assert times.len() == 65
+    for i in 1..times.len() { assert times[i] > times[i - 1] }
+    let early = times[16] - times[8]
+    let late = times[64] - times[56]
+    assert late > early * 1.35 && late < early * 2.2
+    let plain = Go { tune: 0, from: 0, to: 8, seats: [] }
+    let calm = beat_times(t.song, plain, mut Dice { s: 5 })
+    let secs = calm[64]
+    let exact = 32.0 * 60.0 / t.song.bpm
+    assert (secs - exact).abs() < exact * 0.05
+}
+
+test "whoever loses it stops, the tune comes first, and the whole piece is never one long loop" {
+    let tunes = club_tunes()
+    for hour in [0.0f32, 0.34, 0.67, 1.0] {
+        let one = rehearsal(tunes, 0, hour, 11)
+        let two = rehearsal(tunes, 0, hour, 12)
+        assert one[one.len() - 1].rest >= 9.0 && one[one.len() - 1].rest < 24.0
+        assert one[one.len() - 1].rest != two[two.len() - 1].rest
+        assert one[0].from == 0 && one[0].lost is .None
+        for g in one {
+            assert g.seats.len() <= 5
+            if g.lost is .Some(b) {
+                let last: f32 = 0.0
+                for n in perform(tunes[0], g, 3) { last = std.num.max(last, n.at) }
+                assert last <= go_secs(tunes[0], g, 3) + 0.05 && b < 16.0
+            }
+        }
+    }
+}
+
+test "the club is quiet, never clips, and is silent between rehearsals" {
+    for hour in [0.0f32, 0.34, 0.67, 1.0] {
+        let c = Club.new(3)
+        let sound = c.mix(48000 * 30, hour)
+        let top: f32 = 0.0
+        let sum: f32 = 0.0
+        for x in sound { top = std.num.max(top, x.abs()); sum += x * x }
+        let level = std.f32.sqrt(sum / sound.len().to_f32())
+        assert top < 0.26
+        assert level > 0.004 && level < 0.04
+    }
+}
+
+test "the club stops for a strum, but not for itself, a press or a knock" {
+    let c = Club.new(3)
+    let dt: f32 = 0.016
+    // Its own sound comes back, louder and softer.
+    for i in 0..600u64 { assert !c.outplayed(0.003 + 0.002 * std.f32.sin(i.to_f32() * 0.05), dt) }
+    // A knock: loud for 60 ms.
+    for _ in 0..4u64 { assert !c.outplayed(0.05, dt) }
+    for _ in 0..60u64 { assert !c.outplayed(0.003, dt) }
+    // The quietest strums the player recorded are around 0.03 and ring on.
+    let heard = false
+    for i in 0..20u64 { if c.outplayed(0.034 * std.f32.exp(-i.to_f32() * 0.03), dt) { heard = true } }
+    assert heard
+}
+
+test "the club plays only where nothing listens for good or bad" {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [] }, .Listening)
+    assert a.may_play()
+    for s in [Screen.Tuner, .Learn, .Change, .Reading, .Check] { a.screen = s; assert !a.may_play() }
+    a.screen = .Home
+    for t in [HomeTab.Songs, .Chords, .Takes, .Diary] { a.home_tab = t; assert a.may_play() }
+    a.band.strum(shape(AM, false), false)
+    assert !a.may_play()
+    a.band.silence()
+    let _ = a.band.mix(4800)
+    assert a.may_play()
+    a.progress.club_off = true
+    assert !a.may_play()
+}
+
+test "a thing sounds like itself, and what moves by itself stays silent" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("/nowhere", [], Progress { done: [], best: [] }, .Pretend)
+        assert a.touched(.Go(.Jam)) == .Some(.Chalk)
+        a.update(.Go(.Jam), 0.0)
+        assert a.touched(.JamToggle) == .Some(.Switch)
+        assert a.touched(.JamBpm(a.jam.bpm)) is .None
+        assert a.touched(.JamBpm(a.jam.bpm + 10.0)) == .Some(.Knob)
+        assert a.touched(.HearIt) is .None && a.touched(.PlayPause) is .None && a.touched(.ToggleRecord) is .None
+        a.update(.SetTab(.Takes), 0.0)
+        assert a.touched(.TapeKey(.Play)) == .Some(.Key)
+        // The board is wiped by the next chord of a drill, not by a hand.
+        a.hands.last = .None
+        a.hands.idle = 5.0
+        a.moved(.Eraser)
+        assert a.hands.last is .None
+        a.hands.idle = 0.1
+        a.moved(.Eraser)
+        assert a.hands.last == .Some(.Eraser)
+    }
+}
+
+test "turning the music off is remembered" {
+    let p = recovered_club()
+    assert p
+}
+
+priv fn recovered_club() -> bool { let p = Progress { club_off: true }; let t = std.json.encode<Progress>(p); (std.json.decode<Progress>(t) catch { _ => return false }).club_off }
+
+/// What the ear makes of a strum at `push` while the club plays and `leak` of it comes back: whether the club stopped
+/// for it, stopped before it, and how the strum was judged.
+struct Interrupted { stopped: bool = false, early: bool = false, clean: bool = false }
+
+priv fn interrupted(place: Screen, chord: u64, leak: f32, push: f32) -> Interrupted needs { std.sys.Fs, Network } {
+    let out = Interrupted {}
+    let a = App.new("/nowhere", [], Progress { done: [], best: [] }, .Listening)
+    a.ear.engine = .Strings
+    a.easy = false
+    a.ear.easy = false
+    a.screen = place
+    a.club.playing = true
+    a.club.tunes = club_tunes()
+    a.club.players.near = a.near()
+    a.club.players.settle()
+    let hit = strum(shape(chord, false), 2.6, 23)
+    let top: f32 = 0.0
+    for x in hit { top = std.num.max(top, x.abs()) }
+    let begins: u64 = 768 * 625
+    let gone: f32 = 1.0
+    for k in 0..800u64 {
+        let at = k * 768
+        let music = a.club.mix(768, 0.34)
+        let mic: Vec<f32> = []
+        for i in 0..768u64 {
+            // It comes in over 1.4 seconds, and is gone 0.3 seconds after it was told to stop.
+            let come = std.num.min(1.0, (at + i).to_f32() / (1.4 * RATE_F))
+            if out.stopped { gone = std.num.max(0.0, gone - 1.0 / (0.3 * RATE_F)) }
+            let own = if at + i >= begins && at + i - begins < hit.len() { hit[at + i - begins] * push / top } else { 0.0 }
+            mic.push(music[i] * leak * come * come * gone * gone + own)
+        }
+        let readings = a.past_club(mic.view_of(), 0.016) ?? a.hear(mic.view_of(), 0.016)
+        if a.club.away > 1.5 && a.club.playing { a.club.playing = false; a.club.clearing = CLEARS; out.stopped = true; out.early = at + 768 < begins; if out.early { return out } }
+        if a.judge.follow(a.ear, readings, .Some(chord)) is .Some(j) { out.clean = j.verdict == .Clean }
+    }
+    out
+}
+
+test "the strum that stops the club is judged like any other, and the club never stops for itself" {
+    provide { std.sys.Host, Sound, Network } {
+        for leak in [0.02f32, 0.2, 1.0] {
+            for c in [chord_index("Em") ?? 0, AM, chord_index("G") ?? 0] {
+                let i = interrupted(.Song, c, leak, 0.2)
+                assert !i.early
+                assert i.stopped
+                assert i.clean
+            }
+        }
+        assert !interrupted(.Home, AM, 2.5, 0.0).stopped
+    }
+}
+
+test "the club stays while something can be started, and leaves when it has" {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [] }, .Listening)
+    a.screen = .Rhythm
+    assert a.may_play()
+    a.rhythm.running = true
+    assert !a.may_play()
+    a.screen = .Jam
+    assert a.may_play()
+    a.jam.running = true
+    assert !a.may_play()
+    a.screen = .Song
+    a.play.session.running = true
+    a.play.session.mode = .Wait
+    a.play.session.marks = [.Open, .Open]
+    assert a.may_play()
+    // Single notes are too quiet to stop the club for sure, and the first good chord means it has begun.
+    a.play.melody = true
+    assert !a.may_play()
+    a.play.melody = false
+    a.play.session.marks[0] = .Good
+    assert !a.may_play()
+    a.play.session.done = true
+    assert a.may_play()
+    a.play.session.done = false
+    a.play.session.marks[0] = .Open
+    a.play.session.mode = .Play
+    assert !a.may_play()
+    a.play.session.running = false
+    assert a.may_play()
+    // Whoever strummed here is about to play, so it stays quiet until they go somewhere else.
+    a.club.step_back(.Song)
+    assert !a.may_play()
+    a.screen = .Home
+    assert a.may_play()
+    a.screen = .Review
+    assert a.may_play()
+    a.review.play_to = 100
+    assert !a.may_play()
+}
+
+test "another place moves who is heard, and never starts the music again" {
+    // The same rehearsal twice: once at the board, once walking to the songs and the diary.
+    let still = Club.new(3)
+    let walks = Club.new(3)
+    let a = App.new("/nowhere", [], Progress { done: [], best: [] }, .Listening)
+    let apart: f32 = 0.0
+    for tab in [HomeTab.Studio, .Songs, .Diary] {
+        a.home_tab = tab
+        walks.players.near = a.near()
+        let x = still.mix(48000 * 4, 0.34)
+        let y = walks.mix(48000 * 4, 0.34)
+        assert still.clock == walks.clock && still.go == walks.go && still.note == walks.note
+        let step: f32 = 0.0
+        for i in 1..y.len() { step = std.num.max(step, (y[i] - y[i - 1]).abs()); apart = std.num.max(apart, (y[i] - x[i]).abs()) }
+        assert step < 0.05
+    }
+    assert apart > 0.01
+}
+
+test "after a visit somewhere they take the same part from its start, and after a long one they have moved on" {
+    let c = Club.new(3)
+    let _ = c.mix(48000 * 30, 0.34)
+    let (go, seed) = (c.go, c.seed)
+    c.quiet = 20.0
+    c.pick_up(0.34)
+    assert c.seed == seed && c.clock == 0 && (c.go == go || c.go == go + 1)
+    c.quiet = 200.0
+    c.pick_up(0.34)
+    assert c.seed != seed && c.go == 0
+}
+
+test "in is lighter than out, and a row of clicks gets softer" {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [] }, .Listening)
+    a.screen = .Jam
+    assert a.leaning(.JamBpm(a.jam.bpm + 10.0)) == 1.0 && a.leaning(.JamBpm(a.jam.bpm - 10.0)) == -1.0
+    assert a.leaning(.JamToggle) == 1.0 && a.leaning(.Go(.Home)) == -1.0
+    for t in TOUCHES_ALL {
+        let (up, down) = (t.sound(5, 1.0), t.sound(5, -1.0))
+        assert up.len() < down.len()
+        let (loud, soft): (f32, f32) = (0.0, 0.0)
+        for x in up { loud = std.num.max(loud, x.abs()) }
+        for x in down { soft = std.num.max(soft, x.abs()) }
+        assert soft < loud && loud < 0.1
+    }
+    a.touch(.Knob)
+    a.touch(.Knob)
+    a.touch(.Knob)
+    assert a.hands.again == 2
+    a.hands.since = 1.0
+    a.touch(.Knob)
+    assert a.hands.again == 0
+}

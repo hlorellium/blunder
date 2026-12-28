@@ -1,0 +1,373 @@
+/// Live sound for the speaker: a guitar in a small room, a bass and light percussion, mixed a little ahead of time.
+namespace blunder
+
+/// Samples kept queued: 70 ms, enough to ride out a slow frame.
+const AHEAD: u64 = 3360
+
+/// Second-order biquad bandpass/peaking resonator for wooden guitar body resonances.
+@derive(Copy)
+pub struct Biquad {
+    b0: f32, b1: f32, b2: f32, a1: f32, a2: f32
+    x1: f32 = 0.0, x2: f32 = 0.0, y1: f32 = 0.0, y2: f32 = 0.0
+}
+
+pub fn Biquad.bandpass(freq: f32, q: f32) -> Biquad {
+    let w0 = std.f32.TAU * freq / RATE_F
+    let alpha = std.f32.sin(w0) / (2.0 * q)
+    let cosw = std.f32.cos(w0)
+    let a0 = 1.0 + alpha
+    Biquad {
+        b0: alpha / a0
+        b1: 0.0
+        b2: -alpha / a0
+        a1: (-2.0 * cosw) / a0
+        a2: (1.0 - alpha) / a0
+    }
+}
+
+/// The same filter at another pitch, with the sound that is in it.
+pub fn Biquad.moved(f: Biquad, freq: f32, q: f32) -> Biquad {
+    let g = Biquad.bandpass(freq, q)
+    g.x1 = f.x1; g.x2 = f.x2; g.y1 = f.y1; g.y2 = f.y2
+    g
+}
+
+pub fn Biquad.step(mut f: Biquad, x: f32) -> f32 {
+    let y = f.b0 * x + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2
+    f.x2 = f.x1
+    f.x1 = x
+    f.y2 = f.y1
+    f.y1 = y
+    y
+}
+
+pub fn Biquad.reset(mut f: Biquad) { f.x1 = 0.0; f.x2 = 0.0; f.y1 = 0.0; f.y2 = 0.0 }
+
+const ROOM_N: u64 = 4096
+const PERC_N: u64 = 8192
+
+/// How long a pick rests on a ringing string before it plucks it: 5 ms, so nothing is cut off with a click.
+const TOUCH: u64 = 240
+/// How much of its swing a string keeps each sample under the pick, and under a finger laid on it.
+const UNDER_PICK: f32 = 0.974
+const UNDER_HAND: f32 = 0.9968
+/// The app's own guitar is stopped by hand after this long, so the ear can listen again.
+const RINGS: u64 = 72000
+const LETS_GO: f32 = 16800.0
+const STRING_GAIN: f32 = 0.235
+
+pub struct Band {
+    strings: Vec<Plucked>
+    /// Samples until each string's pluck starts, and the note it will play; `notes` is -1 once started.
+    waits: Vec<u64>
+    notes: Vec<f32>
+    vels: Vec<f32>
+    /// Where each is plucked, as a part of its length from the bridge.
+    places: Vec<f32>
+    /// The note each string sounds, or -1.
+    sounding: Vec<f32>
+    /// How loud each still is under a hand, and how fast that shrinks. 1 when nothing touches it.
+    left: Vec<f32>
+    hand: Vec<f32>
+    /// Where the box answers: its air near 100 Hz, the top near 200, then the back and the smaller parts of the top.
+    body: Vec<Biquad>
+    /// Subtle early-reflection room delay line.
+    room: Vec<f32>
+    room_at: u64 = 0
+    room_lp: f32 = 0.0
+    /// Short sounds still to come, added together, so a thump rings on under the shaker.
+    perc: Vec<f32>
+    perc_at: u64 = 0
+    perc_left: u64 = 0
+    bass: Vec<f32>
+    bass_at: u64
+    fx: Vec<f32>
+    fx_at: u64
+    seed: u64 = 1
+    /// Samples left until the last sound has faded, so the ear can ignore the app's own playing.
+    busy: u64 = 0
+    comparing: bool = false
+}
+
+pub fn Band.new() -> Band {
+    Band {
+        strings: [Plucked.new(), Plucked.new(), Plucked.new(), Plucked.new(), Plucked.new(), Plucked.new()]
+        waits: Vec.filled(6, 0)
+        notes: Vec.filled(6, -1.0)
+        vels: Vec.filled(6, 0.8)
+        places: Vec.filled(6, 0.18)
+        sounding: Vec.filled(6, -1.0)
+        left: Vec.filled(6, 1.0)
+        hand: Vec.filled(6, 1.0)
+        body: [Biquad.bandpass(98.0, 3.6), Biquad.bandpass(200.0, 3.0), Biquad.bandpass(295.0, 2.5), Biquad.bandpass(460.0, 1.8), Biquad.bandpass(960.0, 1.8)]
+        room: Vec.filled(ROOM_N, 0.0)
+        perc: Vec.filled(PERC_N, 0.0)
+        bass: []
+        bass_at: 0
+        fx: []
+        fx_at: 0
+    }
+}
+
+/// Adds a short sound to what is still to come.
+priv fn Band.add_perc(mut b: Band, hit: Vec<f32>) {
+    let n = std.num.min(hit.len(), PERC_N)
+    for i in 0..n { b.perc[(b.perc_at + i) % PERC_N] += hit[i] }
+    if n > b.perc_left { b.perc_left = n }
+}
+
+/// Plucks string `s` at MIDI note `note` after `wait` samples.
+pub fn Band.pluck(mut b: Band, s: u64, note: f32, wait: u64) { b.play(s, note, wait, 0.82, 0.18) }
+
+priv fn Band.play(mut b: Band, s: u64, note: f32, wait: u64, vel: f32, place: f32) {
+    b.waits[s] = wait + TOUCH
+    b.notes[s] = note
+    b.vels[s] = vel
+    b.places[s] = place
+    b.busy = RINGS
+}
+
+/// Lays a finger on string `s`.
+pub fn Band.damp(mut b: Band, s: u64) {
+    b.notes[s] = -1.0
+    b.hand[s] = std.num.min(b.hand[s], UNDER_HAND)
+}
+
+pub fn Band.strum(mut b: Band, c: Chord, up: bool) { b.strum_capo(c, up, 0) }
+
+/// The hand speeds up as it crosses the strings. Going up it is lighter, nearer the bridge, and reaches four of them.
+pub fn Band.strum_capo(mut b: Band, c: Chord, up: bool, capo: i64) {
+    let n: u64 = 0
+    let at: f32 = 0.0
+    for i in 0..6u64 {
+        let s = if up { 5 - i } else { i }
+        let want: f32 = if c.note(s) is .Some(note) { (note + capo).to_f32() } else { -1.0 }
+        if want < 0.0 || (up && n >= 4) {
+            // Not struck. It rings on only if the chord has it.
+            if want < 0.0 || b.sounding[s] != want { b.damp(s) }
+            continue
+        }
+        // No two strums are quite the same.
+        b.seed = (b.seed * 1664525 + 1013904223) % 4294967296
+        let luck = ((b.seed >> 16) & 0xffff).to_f32() / 65536.0 - 0.5
+        let k = n.to_f32()
+        let vel = (if up { 0.66 - k * 0.02 } else { 0.84 - k * 0.006 }) * (1.0 + 0.12 * luck)
+        b.play(s, want, at.to_u64(), vel, if up { 0.15 } else { 0.18 } + luck * 0.03)
+        at += if up { 420.0 - k * 24.0 + luck * 90.0 } else { 640.0 - k * 36.0 + luck * 110.0 }
+        n += 1
+    }
+}
+
+/// Plucks the lowest played string of `c` (for `b` boom-chuck bass strokes).
+pub fn Band.bass_pluck(mut b: Band, c: Chord, capo: i64) {
+    for s in 0..6u64 {
+        if c.note(s) is .Some(note) {
+            b.pluck(s, (note + capo).to_f32(), 0)
+            return
+        }
+    }
+}
+
+/// A muted chuck (for `X` strokes in strumming patterns): the hand falls on the strings and strikes them dead.
+pub fn Band.chuck(mut b: Band) {
+    for s in 0..6u64 { b.damp(s) }
+    b.seed += 523
+    b.add_perc(palm_chuck(b.seed))
+}
+
+/// A metronome tick. It sits above the ear's range, so it never sounds like a chord.
+pub fn Band.tick(mut b: Band, accent: bool) { b.add_perc(click(accent)) }
+
+/// An acoustic percussion groove hit for eighth-note `slot`.
+pub fn Band.groove(mut b: Band, slot: u64) { b.add_perc(groove_hit(slot)) }
+
+/// The same drums in a song's own meter: a thump where the bar starts, a slap on the other taps (or on the
+/// second half of a 6/8 bar), and the shaker in between.
+pub fn Band.groove_in(mut b: Band, m: Meter, slot: u64) {
+    let hits: [u64; 6] = if m.pulse == 3 { [0, 1, 3, 2, 5, 7] } else { [0, 1, 2, 3, 6, 7] }
+    b.groove(if m.slots == 8 { slot } else { hits[slot % 6] })
+}
+
+/// A warm bass note for chord `chord_ix`: root on beat 1, or musical fifth on beat 3.
+pub fn Band.play_bass(mut b: Band, chord_ix: u64, secs: f32, fifth: bool) {
+    let root = chord_root(chord_ix)
+    let midi = if fifth {
+        let f = root + 7
+        if f > 42 { f - 12 } else { f }
+    } else {
+        root
+    }
+    b.start_bass(bass_note(midi, secs, !fifth))
+}
+
+/// A walking approach bass note leading smoothly into the next chord.
+pub fn Band.play_bass_midi(mut b: Band, midi: i64, secs: f32) {
+    let m = midi
+    while m > 42 { m -= 12 }
+    while m < 28 { m += 12 }
+    b.start_bass(bass_note(m, secs, false))
+}
+
+/// The note before it is let go first.
+priv fn Band.start_bass(mut b: Band, move note: Vec<f32>) {
+    let rest: Vec<f32> = []
+    for i in 0..std.num.min(TOUCH, b.bass.len() - b.bass_at) { rest.push(b.bass[b.bass_at + i]) }
+    b.let_go(move rest)
+    b.bass = note
+    b.bass_at = 0
+}
+
+/// Lets a sound that has to stop fade instead of breaking off.
+priv fn Band.let_go(mut b: Band, move rest: Vec<f32>) {
+    let n = rest.len()
+    for i in 0..n { rest[i] = rest[i] * (n - i).to_f32() / n.to_f32() }
+    b.add_perc(rest)
+}
+
+/// A soft confirmation chime that does not deafen the microphone.
+pub fn Band.chime(mut b: Band, bright: bool) {
+    b.fx = chime(bright)
+    b.fx_at = 0
+}
+
+/// Stops everything but a chime, within 5 ms.
+pub fn Band.silence(mut b: Band) {
+    if b.comparing { b.comparing = false; b.fx = []; b.fx_at = 0 }
+    let rest: Vec<f32> = []
+    if b.busy > 0 || b.perc_left > 0 || b.bass_at < b.bass.len() {
+        // Those play on, so they stay out of what fades.
+        let at = b.fx_at
+        b.fx_at = b.fx.len()
+        for i in 0..6u64 { b.notes[i] = -1.0 }
+        rest = b.mix(TOUCH)
+        b.fx_at = at
+    }
+    b.quiet_strings()
+    for i in 0..b.body.len() { b.body[i].reset() }
+    for i in 0..ROOM_N { b.room[i] = 0.0 }
+    b.room_lp = 0.0
+    for i in 0..PERC_N { b.perc[i] = 0.0 }
+    b.perc_left = 0
+    b.bass_at = b.bass.len()
+    b.busy = 0
+    b.let_go(move rest)
+}
+
+priv fn Band.quiet_strings(mut b: Band) {
+    for s in 0..6u64 {
+        b.strings[s].reset()
+        b.notes[s] = -1.0
+        b.sounding[s] = -1.0
+        b.left[s] = 1.0
+        b.hand[s] = 1.0
+    }
+}
+
+/// The next `n` samples.
+pub fn Band.mix(mut b: Band, n: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n, 0.0)
+    for s in 0..6u64 {
+        for i in 0..n {
+            if b.notes[s] >= 0.0 {
+                if b.waits[s] == 0 {
+                    b.seed += 7919
+                    b.strings[s].pluck(midi_hz(b.notes[s]), b.vels[s], b.places[s], 1.0, b.seed)
+                    b.sounding[s] = b.notes[s]
+                    b.notes[s] = -1.0
+                    b.left[s] = 1.0
+                    b.hand[s] = 1.0
+                } else {
+                    if b.waits[s] == TOUCH { b.hand[s] = UNDER_PICK }
+                    b.waits[s] -= 1
+                }
+            }
+            if b.sounding[s] < 0.0 { continue }
+            if b.hand[s] < 1.0 {
+                b.left[s] *= b.hand[s]
+                if b.left[s] < 0.001 { b.strings[s].reset(); b.sounding[s] = -1.0 }
+            }
+            out[i] += b.strings[s].step() * STRING_GAIN * b.left[s]
+        }
+    }
+    for i in 0..n {
+        let still = if b.busy > i { (b.busy - i).to_f32() } else { 0.0 }
+        let g = out[i] * std.num.min(1.0, still / LETS_GO)
+        let guitar = g + b.body[0].step(g) * 0.20 + b.body[1].step(g) * 0.22 + b.body[2].step(g) * 0.14 + b.body[3].step(g) * 0.16 + b.body[4].step(g) * 0.10
+        let at = b.room_at
+        let t1 = b.room[(at + ROOM_N - 677) % ROOM_N]
+        let t2 = b.room[(at + ROOM_N - 1109) % ROOM_N]
+        let t3 = b.room[(at + ROOM_N - 1783) % ROOM_N]
+        let t4 = b.room[(at + ROOM_N - 2549) % ROOM_N]
+        let wet = t1 * 0.4 + t2 * 0.3 + t3 * 0.2 + t4 * 0.1
+        b.room_lp = b.room_lp * 0.55 + wet * 0.45
+        b.room[at] = guitar + b.room_lp * 0.22
+        b.room_at = (at + 1) % ROOM_N
+
+        let v = guitar + b.room_lp * 0.18 + b.perc[b.perc_at]
+        b.perc[b.perc_at] = 0.0
+        b.perc_at = (b.perc_at + 1) % PERC_N
+        if b.perc_left > 0 { b.perc_left -= 1 }
+        if b.bass_at < b.bass.len() {
+            v += b.bass[b.bass_at]
+            b.bass_at += 1
+        }
+        if b.fx_at < b.fx.len() {
+            v += b.fx[b.fx_at]
+            b.fx_at += 1
+        }
+        // Loud moments are pressed together instead of clipping.
+        if v.abs() > 0.65 { v = v / (1.0 + (v.abs() - 0.65) * 0.85) }
+        out[i] = v
+    }
+    b.busy = if b.busy > n { b.busy - n } else { 0 }
+    if b.busy == 0 { b.quiet_strings(); b.comparing = false }
+    out
+}
+
+pub fn Band.is_silent(b: Band) -> bool {
+    b.busy == 0 && b.perc_left == 0 && b.bass_at >= b.bass.len() && b.fx_at >= b.fx.len()
+}
+
+/// Two sounds after each other, as loud as each other.
+pub fn Band.one_then_other(mut b: Band, one: Vec<f32>, other: Vec<f32>) {
+    b.silence()
+    let audio: Vec<f32> = []
+    for clip in [one.clone(), other.clone()] {
+        let peak: f32 = 0.02
+        for x in clip { peak = std.num.max(peak, x.abs()) }
+        for i in 0..clip.len() { audio.push(clip[i] * std.num.min(1.0, std.num.min(i, clip.len() - i).to_f32() / 960.0) * 0.5 / peak) }
+        for _ in 0..24000u64 { audio.push(0.0) }
+    }
+    b.busy = audio.len() + 7200
+    b.fx = move audio
+    b.fx_at = 0
+    b.comparing = true
+}
+
+/// A short A/B audition. Keep the mic out of the lesson through the output tail.
+pub fn Band.compare(mut b: Band, clip: Vec<f32>, chord: Chord, focus: Option<u64>) {
+    if clip.is_empty() { return }
+    b.silence()
+    let audio: Vec<f32> = []
+    let peak: f32 = 0.02
+    for x in clip { peak = std.num.max(peak, x.abs()) }
+    for i in 0..clip.len() {
+        let fade = std.num.min(1.0, std.num.min(i, clip.len() - i).to_f32() / 360.0)
+        audio.push(clip[i] * fade * 0.5 / peak)
+    }
+    for _ in 0..12000u64 { audio.push(0.0) }
+    let demo = Band.new()
+    demo.strum(chord, false)
+    for x in demo.mix(48000) { audio.push(x) }
+    if focus is .Some(s) && chord.note(s) is .Some(m) {
+        demo.silence()
+        for x in demo.mix(9600) { audio.push(x) }
+        demo.pluck(s, m.to_f32(), 0)
+        for x in demo.mix(48000) { audio.push(x) }
+    }
+    for i in 0..960u64 { audio[audio.len() - 1 - i] *= i.to_f32() / 960.0 }
+    b.busy = audio.len() + 7200
+    b.fx = move audio
+    b.fx_at = 0
+    b.comparing = true
+}

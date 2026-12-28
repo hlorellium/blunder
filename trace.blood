@@ -1,0 +1,99 @@
+/// Portable replay data. The saved observations are the inputs to comparison.
+/// Regrading ignores every old finding, decision and tip.
+namespace blunder
+
+@derive(std.Json)
+pub struct StrumTrace {
+    version: u64
+    file: str
+    at_ms: u64
+    strum: u64
+    engine: str
+    capo: i64
+    candidate: Option<str>
+    open: bool
+    enough: bool
+    complete: bool
+    levels: Vec<f32>
+    target: str
+    easy: bool
+    recognized: bool
+    strings: Vec<StringObservation>
+    expected: Vec<i64>
+    spare: Vec<bool>
+    findings: Vec<str>
+    supported: bool
+    reason: Reason
+    verdict: str
+    credit: bool
+    matched: bool
+    focus: Option<u64>
+    advice: str
+}
+
+priv fn Evidence.label(f: Evidence) -> str {
+    match f {
+        .Present => "present"
+        .Unknown => "unknown"
+        .Faint => "faint"
+        .Open => "open"
+        .Off(n) => "fret $n"
+        .Extra => "extra"
+    }
+}
+
+pub fn Heard.trace(h: Heard, file: str, at_ms: u64) -> StrumTrace {
+    let l = h.listening
+    let j = h.judgement()
+    let c = shape(h.chord, h.easy)
+    let t = StrumTrace {
+        version: 1, file: file.clone(), at_ms, strum: h.strum, engine: l.engine.name(), capo: l.capo,
+        candidate: if l.candidate is .Some(ix) { .Some(chord_key(ix)) } else { .None },
+        open: l.open, enough: l.enough, complete: l.complete, levels: [],
+        target: chord_key(h.chord), easy: h.easy, recognized: h.recognized, strings: [],
+        expected: [], spare: [], findings: [], supported: j.assessment.supported(), reason: j.reason, verdict: j.verdict.word(),
+        credit: j.earns_credit(), matched: j.matches(), focus: j.advice().focus, advice: j.say()
+    }
+    for level in l.levels { t.levels.push(level) }
+    for s in 0..6u64 {
+        t.strings.push(h.strings[s])
+        t.expected.push(c.frets[s])
+        t.spare.push(c.spare[s])
+        t.findings.push(j.assessment.strings[s].label())
+    }
+    t
+}
+
+pub fn StrumTrace.restore(t: StrumTrace) -> Option<Heard> {
+    if t.version != 1 || t.strings.len() != 6 || t.levels.len() != NOTES { return .None }
+    let .Some(chord) = chord_of(t.target) else { return .None }
+    let c = shape(chord, t.easy)
+    if t.expected.len() != 6 || t.spare.len() != 6 { return .None }
+    let engine = match t.engine { "neural" => Engine.Neural, "strings" => Engine.Strings, "chroma" => Engine.Chroma, _ => return .None }
+    let l = Listening { engine, capo: t.capo, open: t.open, enough: t.enough, complete: t.complete }
+    if t.candidate is .Some(key) {
+        l.candidate = chord_of(key)
+        if l.candidate is .None { return .None }
+    }
+    for i in 0..NOTES { l.levels[i] = t.levels[i] }
+    let h = Heard { strum: t.strum, chord, easy: t.easy, listening: l, recognized: t.recognized }
+    for s in 0..6u64 {
+        // String hypotheses were measured against this particular voicing.
+        if t.expected[s] != c.frets[s] || t.spare[s] != c.spare[s] { return .None }
+        h.strings[s] = t.strings[s]
+    }
+    .Some(h)
+}
+
+pub fn regrade(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(path) catch { _ => { std.sys.Stdio.eprintln("Could not read $path"); return 1u8 } }
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        if line.is_empty() { continue }
+        let .Some(t) = read_as<StrumTrace>(line) else { std.sys.Stdio.eprintln("Invalid strum on line $n"); return 1u8 }
+        let .Some(h) = t.restore() else { std.sys.Stdio.eprintln("Incompatible strum on line $n"); return 1u8 }
+        std.sys.Stdio.write_out("${std.json.encode(h.trace(t.file, t.at_ms))}\n")?
+    }
+    0u8
+}

@@ -1,0 +1,114 @@
+/// Prompt-blind measurements on mono 48 kHz audio. The live attack detector
+/// centres a 240 ms clip around a coarse trigger at 80 ms. Refine the attack
+/// in 1 ms steps, then keep the order of the short spectral frames.
+namespace blunder
+
+pub const STROKE_LEAD: u64 = 3840
+pub const STROKE_SIZE: u64 = 11520
+
+@derive(std.Json)
+pub struct AttackFrame {
+    ms: u64
+    rms: f32
+    low: f32
+    mid: f32
+    high: f32
+    centroid_hz: f32
+    flux: f32
+}
+
+@derive(std.Json)
+pub struct AttackProfile {
+    version: u64 = 1
+    rate: u64 = 48000
+    onset_sample: u64
+    peak: f32
+    clipped: u64
+    background: f32
+    distinct: bool
+    frames: Vec<AttackFrame> = []
+}
+
+/// A noisy but unpitched brush still has a sharp rise in successive differences.
+priv fn edge_power(x: [f32], at: u64) -> f32 {
+    let power: f32 = 0.0
+    for i in at..at + 48 {
+        let d = x[i] - x[i - 1]
+        power += d * d
+    }
+    power / 48.0
+}
+
+pub fn measure_stroke(x: [f32]) -> Option<AttackProfile> {
+    if x.len != STROKE_SIZE { return .None }
+    let base: f32 = 0.0
+    for ms in 5..45u64 { base += edge_power(x, ms * 48) / 40.0 }
+    let top: f32 = 0.0
+    for ms in 55..106u64 { top = std.num.max(top, edge_power(x, ms * 48)) }
+    let threshold = std.num.max(1.0e-10, std.num.max(base * 5.0, top * 0.05))
+    let start = STROKE_LEAD
+    for ms in 55..106u64 {
+        if edge_power(x, ms * 48) >= threshold { start = ms * 48; break }
+    }
+    let p = AttackProfile { onset_sample: start, peak: 0.0, clipped: 0,
+        background: std.f32.sqrt(base), distinct: top >= threshold }
+    for i in start..start + 4800 {
+        p.peak = std.num.max(p.peak, x[i].abs())
+        if x[i].abs() >= 0.999 { p.clipped += 1 }
+    }
+    let re: Vec<f32> = Vec.filled(512, 0.0)
+    let im: Vec<f32> = Vec.filled(512, 0.0)
+    let prev: Vec<f32> = Vec.filled(129, 0.0)
+    // 8 ms Hann windows every 2 ms. The first is centred on the
+    // estimated onset and has no preceding frame, so its flux is zero.
+    for frame in 0..51u64 {
+        let at = start + frame * 96 - 192
+        let power: f32 = 0.0
+        for i in 0..512u64 {
+            im[i] = 0.0
+            re[i] = 0.0
+            if i < 384 {
+                let v = x[at + i]
+                power += v * v
+                re[i] = v * (0.5 - 0.5 * std.f32.cos(std.f32.TAU * i.to_f32() / 383.0))
+            }
+        }
+        audio.fft_radix2_inplace(mut re, mut im, 512)
+        let a = AttackFrame { ms: frame * 2, rms: std.f32.sqrt(power / 384.0),
+            low: 0.0, mid: 0.0, high: 0.0, centroid_hz: 0.0, flux: 0.0 }
+        let total: f32 = 0.0
+        for b in 1..129u64 {
+            let hz = b.to_f32() * RATE_F / 512.0
+            let energy = re[b] * re[b] + im[b] * im[b]
+            let mag = std.f32.sqrt(energy)
+            if frame > 0 { a.flux += std.num.max(0.0, mag - prev[b]) }
+            prev[b] = mag
+            total += energy
+            a.centroid_hz += energy * hz
+            if hz < 800.0 { a.low += energy }
+            else if hz < 3000.0 { a.mid += energy }
+            else { a.high += energy }
+        }
+        if total > 1.0e-12 {
+            a.centroid_hz /= total
+            a.low /= total
+            a.mid /= total
+            a.high /= total
+        }
+        p.frames.push(move a)
+    }
+    .Some(move p)
+}
+
+pub fn AttackProfile.summary(p: AttackProfile) -> str {
+    if p.clipped > 0 { return "Clipped · try a softer stroke" }
+    if !p.distinct { return "Attack unclear" }
+    let first: f32 = 0.0
+    let last: f32 = 0.0
+    for i in 0..10u64 {
+        first += p.frames[i].centroid_hz / 10.0
+        last += p.frames[40 + i].centroid_hz / 10.0
+    }
+    if last < 1.0 { return "${first.to_u64()} Hz → quiet" }
+    "${first.to_u64()} → ${last.to_u64()} Hz"
+}

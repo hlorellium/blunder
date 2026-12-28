@@ -1,0 +1,209 @@
+/// Songs that record themselves: when the tape rolls, what stays, and then and now.
+namespace blunder
+
+const SHORT: str = "title: Short\nbpm: 100\n[Verse]\nEm | Am | Em | Am | Em | Am\n"
+
+priv fn taping(text: str, in_time: bool) -> App fails { BadSong } {
+    let a = App.new("/h", [Entry { slug: "short", path: "", song: parse_song(text)?, text: "" }], Progress { done: [], best: [] }, .Pretend)
+    a.recorder.pretend = true
+    a.open_song(0, in_time)
+    a
+}
+
+priv fn go(mut a: App, secs: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Sound, Network } {
+    for _ in 0..(secs * 60.0).to_u64() { a.update(.Tick, 1.0 / 60.0) }
+}
+
+priv fn take(file: str, got: u64, asked: u64) -> Take {
+    Take { file: file.clone(), title: "Short", when: "2026-12-27 20:11:31", auto: true, song: "short", timed: true, got, asked }
+}
+
+priv fn good_ones(n: u64) -> Vec<TakeStrum> {
+    let out: Vec<TakeStrum> = []
+    for i in 0..n { out.push(TakeStrum { at_ms: i * 1000, chord: "Em", good: true, note: "" }) }
+    out
+}
+
+test "a song records itself and is there when it ends" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let a = taping(SHORT, false)?
+        go(mut a, 14.0)
+        assert a.play.session.done && a.recorder.title == "" && a.play.tapes.len() == 1
+        let t = load_takes("/h")[0].clone()
+        assert t.auto && t.song == "short" && t.title == "Short" && t.good() == 6 && !t.timed
+        // The sound is as long as it says, and starts just before the first strum.
+        assert read_wav_pcm16("/h/takes/${t.file}.wav")?.len() / 48000 == t.secs
+        assert t.strums[0].at_ms <= 1300
+        // Done is done: nothing more is recorded until it is played again.
+        go(mut a, 5.0)
+        assert load_takes("/h").len() == 1 && a.recorder.title == ""
+        a.update(.Restart, 0.0)
+        go(mut a, 14.0)
+        assert load_takes("/h").len() == 2
+    }
+}
+
+test "in time, it says how much came out, and starting over is another recording" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let a = taping(SHORT, true)?
+        a.update(.PlayPause, 0.0)
+        go(mut a, 19.0)
+        assert !a.play.session.done
+        a.update(.Restart, 0.0)
+        go(mut a, 1.0)
+        assert load_takes("/h").len() == 1
+        go(mut a, 40.0)
+        let all = load_takes("/h")
+        assert all.len() == 2
+        // Here both were saved within a second, so either can be first.
+        let full = if all[0].got > all[1].got { all[0].clone() } else { all[1].clone() }
+        assert full.timed && full.asked == 6 && full.got == 6 && full.speed == 70 && full.score_words() == "6 of 6 in time, at 70%"
+    }
+}
+
+test "a tune is recorded with its notes" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let a = taping("title: Up\n* E4 F4 G4 E4 | C4 D4 E4 C4", false)?
+        go(mut a, 16.0)
+        let t = load_takes("/h")[0].clone()
+        assert t.tune && t.title == "Up, the tune" && t.strums.len() == 8 && t.strums[2].chord == "G" && t.score_words() == "8 notes"
+    }
+}
+
+test "nothing is recorded while listening, when it's turned off, or outside a song" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let a = taping(SHORT, false)?
+        std.sys.Fs.make_dir_all("/h")?
+        a.update(.SongTapes, 0.0)
+        go(mut a, 14.0)
+        assert a.play.session.done && load_takes("/h").is_empty() && load_progress("/h").tapes_off
+        a.update(.SongTapes, 0.0)
+        a.update(.SetMode(.Listen), 0.0)
+        a.update(.PlayPause, 0.0)
+        go(mut a, 14.0)
+        assert load_takes("/h").is_empty()
+        a.open(.Learn(0))
+        go(mut a, 6.0)
+        assert load_takes("/h").is_empty() && a.recorder.pcm.is_empty()
+    }
+}
+
+test "leaving halfway keeps what was played, and a strum or two isn't kept" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let a = taping(SHORT, false)?
+        go(mut a, 1.8)
+        a.update(.SetTab(.Takes), 0.0)
+        assert a.review.takes.is_empty() && a.recorder.title == ""
+        a.open_song(0, false)
+        go(mut a, 4.4)
+        a.update(.SetTab(.Takes), 0.0)
+        assert a.review.takes.len() == 1
+    }
+}
+
+test "the tape waits for playing, and stops when it's over" {
+    provide { Network } {
+        let r = Recorder {}
+        let e = Ear.new()
+        e.easy = false
+        r.start("Short", e)
+        r.about.auto = true
+        let quiet: Vec<f32> = Vec.filled(48000, 0.0)
+        for _ in 0..30u64 { r.hear(quiet.view_of()) }
+        assert r.pcm.is_empty() && r.lead.len() == BYTES_A_SEC && !r.rolling() && !r.due()
+        let j = Judge { hearing: Hearing { strum: e.strums } }
+        let sound = strum(shape(0, false), 1.0, 21)
+        for i in 0..60u64 {
+            let part_of = sound.view_of()[i * 800..i * 800 + 800]
+            let n = e.feed(part_of)
+            r.hear(part_of)
+            let judged = j.follow(e, n, .Some(0))
+            r.tape_chords(e, j.hearing.want, judged)
+        }
+        assert r.rolling() && r.strums.len() == 1 && r.strums[0].good
+        // A long rest isn't kept beyond the ringing.
+        for _ in 0..60u64 { r.hear(quiet.view_of()) }
+        assert !r.rolling() && r.secs() >= 6 && r.secs() <= 9
+        // In a song that keeps time, it is.
+        r.patient = true
+        r.open = true
+        for _ in 0..60u64 { r.hear(quiet.view_of()) }
+        assert r.secs() >= 66
+    }
+}
+
+test "a noise that is no strum is taken back" {
+    let r = Recorder {}
+    r.start("Short", Ear.new())
+    r.about.auto = true
+    let noise: Vec<f32> = Vec.filled(4800, 0.1)
+    r.hear(noise.view_of())
+    r.roll()
+    r.begin("Em")
+    for _ in 0..20u64 { r.hear(noise.view_of()) }
+    assert !r.pcm.is_empty()
+    for _ in 0..12u64 { r.hear(noise.view_of()) }
+    assert r.pcm.is_empty() && r.strums.is_empty() && !r.open
+}
+
+test "the first, the best and the latest recordings stay" {
+    let all: Vec<Take> = []
+    for (i, got) in [(9u64, 5u64), (8, 6), (7, 5), (6, 6), (5, 11), (4, 6), (3, 4), (2, 5), (1, 3)] { all.push(take("t$i", got, 12)) }
+    assert spare_takes(all) == ["t6", "t4", "t3", "t2"]
+    all[6].kept = true
+    assert spare_takes(all) == ["t6", "t4", "t2"]
+    // What the player recorded, and other songs, are left alone.
+    all[3].auto = false
+    all[5].song = "other"
+    assert spare_takes(all) == ["t2"]
+}
+
+test "then and now are the same thing, and better means clearly better" {
+    let all = [take("c", 10, 12), take("b", 7, 12), take("a", 5, 12)]
+    let v: Vec<Take> = []
+    for t in all { v.push(t.clone()) }
+    let first = first_like(v, v[0])
+    assert first is .Some(f) && f.file == "a"
+    assert first_like(v, v[2]) is .None
+    assert v[0].beats(v[2]) && !v[1].beats(v[0])
+    let near = take("d", 6, 12)
+    assert !near.beats(v[2])
+    let slow = take("e", 12, 12)
+    slow.speed = 50
+    assert !slow.beats(v[2])
+    v[2].timed = false
+    assert first_like(v, v[0]) is .Some(f) && f.file == "b"
+    assert day_words("2026-12-27 20:11:31") == "27 December" && day_words("recording") == "recording"
+}
+
+test "throwing away takes two presses, and only touches the recordings" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let r = Recorder { title: "Short", strums: good_ones(5), pcm: Vec.filled(6 * BYTES_A_SEC, 5u8) }
+        r.about = Take { auto: true, song: "short" }
+        assert r.save("/h", "2026-12-27 20:00:00")?
+        let a = App.new("/h", [], Progress { done: [], best: [] }, .Pretend)
+        a.update(.OpenTape("2026-12-27_20-00-00"), 0.0)
+        assert a.screen == .Review && a.review.playing()
+        a.update(.HoldTape, 0.0)
+        assert load_takes("/h")[0].kept
+        a.update(.DropTape, 0.0)
+        assert load_takes("/h").len() == 1
+        a.update(.DropTape, 0.0)
+        assert load_takes("/h").is_empty() && a.screen == .Home && !std.sys.Fs.exists("/h/takes/2026-12-27_20-00-00.wav")?
+        std.sys.write_text("/h/progress.json", "{}")?
+        remove_take("/h", "../progress")
+        assert std.sys.Fs.exists("/h/progress.json")?
+    }
+}
+
+test "a crash in the middle of a song keeps what was played" {
+    provide { std.sys.MemFs } {
+        let r = Recorder { title: "Short", strums: good_ones(6), pcm: Vec.filled(6 * BYTES_A_SEC, 5u8), sure: true }
+        r.about = Take { auto: true, song: "short", timed: true, got: 5, asked: 6 }
+        assert r.due()
+        r.keep("/h", "2026-12-27 20:00:00")?
+        assert finish_recordings("/h", "", 4000000000000000000) == 1
+        let t = load_takes("/h")[0].clone()
+        assert t.auto && t.song == "short" && t.got == 5 && t.asked == 6
+    }
+}

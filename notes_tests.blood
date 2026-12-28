@@ -1,0 +1,65 @@
+namespace blunder
+
+/// Hears one strum of `played` while asked for the shape `c` of chord `ix`.
+priv fn hear_shape(played: Chord, easy: bool, engine: Engine) -> Ear needs { Network } {
+    let e = Ear.new()
+    e.easy = easy
+    e.engine = engine
+    // In steps, as the app hears it, so the network is asked at the right moment.
+    let sound = strum(played, 0.4, 21)
+    let at: u64 = 0
+    while at + 800 <= sound.len() {
+        let _ = e.feed(sound.view_of()[at..at + 800])
+        e.ask_network()
+        at += 800
+    }
+    e
+}
+
+test "each engine accepts every chord held right" {
+    provide { Network } {
+        assert Network.ready() == 1i32
+        let wrong = ""
+        for engine in ENGINES {
+            for ix in 0..BASICS {
+                for easy in [true, false] {
+                    if !hear_shape(shape(ix, easy), easy, engine).is_chord(ix) { wrong.push("${engine.name()} ${chord_name(ix)} easy=$easy; ") }
+                }
+            }
+        }
+        assert wrong == ""
+    }
+}
+
+test "a lifted finger is refused and its string named" {
+    provide { Network } {
+        let wrong = ""
+        for engine in [Engine.Strings, Engine.Neural] {
+            for ix in 0..BASICS {
+                for easy in [true, false] {
+                    let c = shape(ix, easy)
+                    for s in 0..6u64 {
+                        if c.frets[s] <= 0 { continue }
+                        // Another string of the shape may sound the open note as well.
+                        let shared = false
+                        for t in 0..6u64 { if c.note(t) == .Some(TUNING[s]) { shared = true } }
+                        if shared { continue }
+                        let slack = shape(ix, easy)
+                        slack.frets[s] = 0
+                        let e = hear_shape(slack, easy, engine)
+                        if e.is_chord(ix) || e.notes.strings(c)[s] != .Open { wrong.push("${engine.name()} ${c.name} easy=$easy ${STRING_NAMES[s]}; ") }
+                    }
+                }
+            }
+        }
+        assert wrong == ""
+    }
+}
+
+test "a chord held right has nothing wrong on any string" {
+    provide { Network } {
+        for engine in [Engine.Strings, Engine.Neural] {
+            for ix in 0..BASICS { assert hear_shape(shape(ix, false), false, engine).notes.slips(shape(ix, false)) == 0 }
+        }
+    }
+}

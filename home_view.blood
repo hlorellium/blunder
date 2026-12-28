@@ -1,0 +1,233 @@
+/// The Studio start screen, day-over summary, and Recordings tab chrome.
+namespace blunder
+
+/// What a part of the day is about, the way it's said in a sentence.
+pub fn short_title(a: App, id: str) -> str {
+    if skill_of(id) is .Some(_) { return part_title(a, id) }
+    let (song, section) = piece_name(a, id)
+    if section == "" { song } else { "$song, $section" }
+}
+
+/// A part of the day in the words you'd put on a list.
+priv fn part_words(a: App, p: Part) -> str {
+    let what = short_title(a, p.id)
+    match p.kind { .Again => "$what, once more", .Work => "Work on $what", .Play => "Play $what" }
+}
+
+/// The parts of the day, ticked off as they are done.
+priv fn day_parts(a: App, mut v: ui.View<Msg>, ending: bool) {
+    let parts = a.progress.plan.parts
+    v.col("parts", ui.Box { gap: if ending { 8.0 } else { 0.0 } }) { mut v =>
+        for i in 0..parts.len() {
+            let p = parts[i]
+            v.row_ix(i, ui.Box { align: .Center, gap: 9.0, h: if ending { .Hug } else { .Fixed { pt: 28.0 } } }) { mut v =>
+                chalk_tick(mut v, p.well, p.done)
+                v.col("words", ui.Box { gap: 0.0 }) { mut v =>
+                    let label = part_words(a, p)
+                    if p.done && !ending {
+                        let tw = std.num.max(24.0, v.measure_text(label, ui.Font.sized(19.0, CHALK_FACE)))
+                        v.stack("crossed", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            chalk(mut v, "t", label, 19.0, c_chalk_dim())
+                            v.col("strike", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                v.decorative()
+                                v.canvas_static("x", ui.Size { w: tw + 4.0, h: 8.0 }) { mut c =>
+                                    let s = c_chalk_dim().with_alpha(0.78)
+                                    c.cubic_bezier(pt(0.0, 4.6), pt(tw * 0.35, 2.8), pt(tw * 0.72, 5.4), pt(tw + 2.0, 3.4), pen(1.7, s))
+                                }
+                            }
+                        }
+                    } else {
+                        chalk(mut v, "t", label, 19.0, c_chalk())
+                    }
+                    if ending { chalk(mut v, "how", part_result(a, p), 15.0, if p.well { c_chalk_yellow() } else { c_chalk_dim() }) }
+                }
+            }
+        }
+    }
+}
+
+/// How a part of the day went, and what that means for it.
+priv fn part_result(a: App, p: Part) -> str {
+    if !p.well { return if p.kind == .Work { "Not yet. It'll be here next time." } else { "Not today. It'll come round again." } }
+    if skill_of(p.id) is .None { return "You played it." }
+    let good = a.progress.good_days(p.id)
+    if good >= DAYS_TO_SOLID { "Solid." }
+    else if p.kind == .Work && good < DAYS_TO_MOVE_ON { "It went well. Once more next time." }
+    else { "It went well. ${DAYS_TO_SOLID - good} more good ${if DAYS_TO_SOLID - good == 1 { "day" } else { "days" }} and it's solid." }
+}
+
+/// The end of the day's practice. There is nothing left to do here on purpose.
+priv fn draw_day_over(a: App, mut v: ui.View<Msg>) {
+    v.stack("over", ui.Box { h: .Fill }) { mut v =>
+        paper_foot(mut v, a.lands(0), .Center) { mut v =>
+            paper_btn(mut v, "finish", "Put the guitar down", true, -0.8, .Go(.Home))
+            if a.song_learned() { paper_btn(mut v, "pick", "Pick the next song →", false, 0.6, .SetTab(.Songs)) }
+            paper_btn(mut v, "more", "Play more →", false, 0.6, .PlayMore)
+        }
+        on_board(mut v) { mut v =>
+            v.spacer("top", .Hug, .Fixed { pt: 14.0 })
+            say(mut v, "day", "Day ${a.progress.day_number(a.daily.today)}", 18.0, MARKER_FACE, c_chalk_dim())
+            chalk(mut v, "done", "Done for today", 46.0, c_chalk())
+            v.spacer("air", .Hug, .Fixed { pt: 8.0 })
+            day_parts(a, mut v, true)
+            let better = a.progress.better_today(a.easy, a.daily.today)
+            if !better.is_empty() { v.spacer("room", .Hug, .Fixed { pt: 6.0 }) }
+            for i in 0..better.len() {
+                v.text_box("better$i", better[i], .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(17.0, CHALK_FACE), color: .Some(c_chalk_yellow()) }))
+            }
+            if !better.is_empty() { v.spacer("under", .Hug, .Fixed { pt: 6.0 }) }
+            chalk_rule(mut v, "rule", BOARD_W, c_chalk().with_alpha(0.55))
+            if a.song_learned() {
+                if a.daily_song() is .Some(i) { chalk(mut v, "learned", "You can play all of ${a.songs[i].song.title}!", 19.0, c_chalk_yellow()) }
+            }
+            let next = ""
+            for p in a.next_day() { if next != "" { next.push(", ") }; next.push(short_title(a, p.id)) }
+            if next != "" { v.text_box("next", "Next time: $next", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(17.0, CHALK_FACE), color: .Some(c_chalk_blue()) })) }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Home))
+}
+
+/// The chords learned so far, each in its own ring.
+priv fn known_chords(a: App, mut v: ui.View<Msg>) {
+    let known: Vec<u64> = []
+    for id in a.progress.done {
+        if id.starts_with("learn:") && skill_of(id) is .Some(s) { if s is .Learn(c) { if !known.contains(c) { known.push(c) } } }
+    }
+    if known.is_empty() { return }
+    known.sort()
+    // The board has room for nine. The rest are counted.
+    let more = if known.len() > 9 { known.len() - 8 } else { 0u64 }
+    if more > 0 { known = known.slice(0, 8) }
+    let size = std.num.min(36.0, (BOARD_W - 66.0) / known.len().to_f32() - 5.0)
+    v.row("known", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, align: .Center, gap: 5.0 }) { mut v =>
+        v.col("k", ui.Box { w: .Fixed { pt: 60.0 } }) { mut v => chalk(mut v, "t", "I know", 18.0, c_chalk()) }
+        for i in known {
+            let ring = v.style(ui.Style { border_w: 1.8, border: .Some(c_chalk()), radius: size * 0.5 })
+            v.col_ix(i, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                let name = chord_name(i)
+                chalk(mut v, "c", name, size * 0.48 * std.num.min(1.0, 2.6 / name.len().to_f32()), c_chalk_yellow())
+            }
+        }
+        if more > 0 { chalk(mut v, "more", "+$more", 16.0, c_chalk_yellow()) }
+    }
+}
+
+/// The chords learned so far, each in its own chalk ring on the board `Page`.
+priv fn known_chords_page(a: App, p: Page, mut v: ui.View<Msg>, y: f32) {
+    let known: Vec<u64> = []
+    for id in a.progress.done {
+        if id.starts_with("learn:") && skill_of(id) is .Some(s) { if s is .Learn(c) { if !known.contains(c) { known.push(c) } } }
+    }
+    if known.is_empty() { return }
+    known.sort()
+    let more = if known.len() > 9 { known.len() - 8 } else { 0u64 }
+    if more > 0 { known = known.slice(0, 8) }
+    let size = std.num.min(34.0, (BOARD_W - 66.0) / known.len().to_f32() - 5.0)
+    let _ = p.write(mut v, "iknow", "I know", 0.0, y + 6.0, 62.0, 17.5, .Chalk, c_chalk())
+    let x = 66.0f32
+    let r = size * 0.48
+    let cy = y + 16.0
+    p.draw(mut v, "known-rings") { mut m =>
+        for idx in 0..known.len() {
+            m.ring(x + idx.to_f32() * (size + 5.0) + r, cy, r, 1.8, c_chalk())
+        }
+    }
+    for idx in 0..known.len() {
+        let name = chord_name(known[idx])
+        let ts = size * 0.48 * std.num.min(1.0, 2.6 / name.len().to_f32())
+        p.write_mid(mut v, "kc$idx", name, x + idx.to_f32() * (size + 5.0) + r, cy - ts * 0.34, size, ts, .Chalk, c_chalk_yellow())
+    }
+    if more > 0 {
+        let mx = x + known.len().to_f32() * (size + 5.0) + 4.0
+        let _ = p.write(mut v, "kmore", "+$more", mx, y + 8.0, 40.0, 15.5, .Chalk, c_chalk_yellow())
+    }
+}
+
+/// The start screen: the menu is chalked on the club's board, tilted at -1.72°
+/// with the wooden frame. The first sound the player makes gets an answer on the note below it.
+pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
+    if a.daily.day_over { draw_day_over(a, mut v); return }
+    v.stack("studio", ui.Box { h: .Fill }) { mut v =>
+        // Under the board, because its padding would swallow the clicks.
+        paper_foot(mut v, a.lands(0), .End) { mut v => listening_note(a, mut v) }
+        board_page(mut v) { mut v, p =>
+            let _ = p.write(mut v, "title", "Blunder", 2.0, 26.0, 286.0, 74.0, .Chalk, c_chalk())
+            p.guitar_doodle(mut v, 294.0, 6.0)
+            let _ = p.write(mut v, "motto", "Play, get it wrong, play it again.", 2.0, 114.0, BOARD_W, 17.5, .Chalk, c_chalk_dim())
+            let over = !a.progress.plan.parts.is_empty() && a.part_left() is .None
+            let begun = false
+            for part in a.progress.plan.parts { if part.done { begun = true } }
+            let tw = p.write(mut v, "today", "Today", 2.0, 149.0, 130.0, 27.0, .Chalk, c_chalk_yellow())
+            let _ = p.write(mut v, "day", "day ${a.progress.day_number(a.daily.today)}", tw + 12.0, 157.0, 90.0, 16.0, .Marker, c_chalk_dim())
+            let daily_lbl = if over { "all done →" } else if begun { "carry on →" } else { "start →" }
+            let daily_w = line_width(mut v, daily_lbl, 24.5, .Chalk)
+            p.press(mut v, "daily", daily_lbl, BOARD_W - daily_w - 4.0, 150.0, 24.5, .Chalk, c_chalk_yellow(), false, .StartDaily)
+            let y = 194.0f32
+            let parts = a.progress.plan.parts
+            for i in 0..parts.len() {
+                let part = parts[i]
+                p.tick_box(mut v, "tick$i", 4.0, y + 1.0, part.well, part.done)
+                let label = part_words(a, part)
+                let col = if part.done { c_chalk_dim() } else { c_chalk() }
+                let lw = p.write(mut v, "part$i", label, 33.0, y + 3.0, BOARD_W - 36.0, 18.5, .Chalk, col)
+                if part.done {
+                    p.draw(mut v, "strike$i") { mut m =>
+                        m.bow(32.0, y + 10.5, 32.0 + lw * 0.5, y + 8.5, 34.0 + lw, y + 9.5, 1.7, c_chalk_dim().with_alpha(0.78))
+                    }
+                }
+                y += 28.0
+            }
+            y += 10.0
+            p.rule(mut v, "opening", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))
+            y += 18.0
+            p.press(mut v, "tune", "Tune up", 2.0, y, 25.5, .Chalk, c_chalk(), false, .Open(.Tune))
+            p.press(mut v, "rhythm", "Rhythm", 176.0, y, 25.5, .Chalk, c_chalk(), false, .Open(.Rhythm(a.next_rhythm())))
+            y += 42.0
+            p.press(mut v, "chords", "Chords", 2.0, y, 25.5, .Chalk, c_chalk(), false, .SetTab(.Chords))
+            p.press(mut v, "songs", "Songs", 176.0, y, 25.5, .Chalk, c_chalk(), false, .SetTab(.Songs))
+            y += 42.0
+            p.press(mut v, "study", "Changes", 2.0, y, 25.5, .Chalk, c_chalk(), false, .StudyChange)
+            p.press(mut v, "jam", "Jam", 176.0, y, 25.5, .Chalk, c_chalk(), false, .Go(.Jam))
+            y += 38.0
+            p.rule(mut v, "shelf", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))
+            y += 16.0
+            p.press(mut v, "takes", "recordings", 2.0, y, 20.0, .Chalk, c_chalk_blue(), false, .SetTab(.Takes))
+            p.press(mut v, "diary", "diary", 126.0, y, 20.0, .Chalk, c_chalk_blue(), false, .SetTab(.Diary))
+            p.press(mut v, "club", if a.progress.club_off { "music off" } else { "music on" }, 212.0, y, 20.0, .Chalk, if a.progress.club_off { c_chalk_dim() } else { c_chalk_blue() }, false, .ToggleClub)
+            y += 36.0
+            known_chords_page(a, p, mut v, y)
+        }
+    }
+}
+
+priv fn menu_line(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    v.row("$key-line", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center }) { mut v => chalk_btn(mut v, key, label, 26.0, c_chalk(), move msg) }
+}
+
+/// What Blunder hears, or why it can't hear anything.
+priv fn listening_note(a: App, mut v: ui.View<Msg>) {
+    let detected = if a.live_hand() is .Some(ix) { chord_name(ix) }
+        else if a.ear.pitch is .Some(p) { note_with_octave(std.f32.floor(p + 0.5).to_i64()) }
+        else { "" }
+    let (line, ink) = match a.mic {
+        .Muted => ("Muted, so I can't hear you", c_ink_dim())
+        .Denied => ("I can't hear you. Allow Blunder in System Settings", c_ink_red())
+        .Missing => ("I can't find a microphone", c_ink_red())
+        .Asking => ("Waiting for the microphone", c_ink_dim())
+        _ => if detected != "" { ("That's $detected", c_ink_green()) } else { ("Listening. Strum a chord", c_ink()) }
+    }
+    note(mut v, "live", 0.0, -0.7) { mut n =>
+        n.draw(60.0, 30.0) { mut m =>
+            for j in 0..12u64 {
+                let h = 2.0 + a.ear.chroma[j] * std.num.min(13.0, a.ear.level * 150.0)
+                let x = 2.5 + j.to_f32() * 5.0
+                m.line(x, 15.0 - h, x, 15.0 + h, 2.8, ui.Color.from_rgb(0xb8503au32, 1.0))
+            }
+        }
+        n.beside()
+        n.line(line, 20.0, .Marker, ink)
+        mic_ways(a, mut n, true)
+        if !a.note.is_empty() { n.line(a.note, 16.0, .Pencil, c_ink_dim()) }
+    }
+}

@@ -1,0 +1,204 @@
+namespace blunder
+
+/// A player in front of the exercise: sounds go in at the app's pace, over whatever still rings.
+priv struct Pretender { ear: Ear, ring: Vec<f32> = [] }
+
+/// Plays `sound` after a short rest, and gives the exercise what it takes in. The end of `sound` rings on into the next.
+priv fn play_for(mut p: Pretender, mut k: Check, sound: Vec<f32>) needs { std.sys.Fs, Network } fails { std.sys.IoError } {
+    let rest: u64 = 52800
+    let at: u64 = 0
+    let took = false
+    while at < rest + 120000 && !took {
+        let chunk: Vec<f32> = Vec.filled(800, 0.0)
+        for i in 0..800u64 {
+            if at + i < p.ring.len() { chunk[i] += p.ring[at + i] }
+            if at >= rest && at - rest + i < sound.len() { chunk[i] += sound[at - rest + i] }
+        }
+        let _ = p.ear.feed(chunk.view_of())
+        if k.hear(p.ear, chunk.view_of(), 1.0 / 60.0) is .Some(clip) { k.keep("/h", clip)?; took = true }
+        at += 800
+    }
+    assert took
+    let left: Vec<f32> = []
+    if at > rest { for i in at - rest..sound.len() { left.push(sound[i]) } }
+    p.ring = move left
+}
+
+priv fn string_of(c: Chord, s: u64, seed: u64) -> Vec<f32> { render([((c.note(s) ?? TUNING[s]).to_f32(), 0.0)], 1.4, seed) }
+
+/// A finger on the string: only the pick is heard.
+priv fn dull(seed: u64) -> Vec<f32> {
+    let b = Band.new()
+    b.seed = seed
+    b.chuck()
+    b.mix(48000)
+}
+
+priv fn learner() -> Pretender { let e = Ear.new(); e.easy = false; Pretender { ear: move e } }
+
+/// Plays a whole chord, with the strings in `dead` muted.
+priv fn play_round(mut p: Pretender, mut k: Check, dead: Vec<u64>) needs { std.sys.Fs, Network } fails { std.sys.IoError } {
+    let c = k.shape()
+    let held = k.shape()
+    for s in dead { held.frets[s] = -1 }
+    play_for(mut p, mut k, strum(held, 1.8, 5))?
+    for s in 0..6u64 {
+        if c.frets[s] < 0 { continue }
+        assert k.rounds.string == s
+        // A muted one is asked for twice.
+        if dead.contains(s) { play_for(mut p, mut k, dull(s + 3))?; assert k.rounds.string == s; play_for(mut p, mut k, dull(s + 9))? }
+        else { play_for(mut p, mut k, string_of(c, s, s + 11))? }
+    }
+}
+
+test "strumming and then plucking each string finds the muted one, and keeps everything" {
+    provide { std.sys.MemFs, Network } {
+        let p = learner()
+        let k = Check.plucks(p.ear)
+        assert k.name() == "Em" && !k.rounds.plucking() && k.rounds.chords.len() == 10
+        play_round(mut p, mut k, [])?
+        assert k.rounds.at == 1 && k.count() == 1 && k.name() == "Am"
+        assert k.rounds.results[0].plucks == [.Right; 6]
+        play_round(mut p, mut k, [3])?
+        let am = k.rounds.results[1]
+        assert am.plucks == [.Nothing, .Right, .Right, .Muted, .Right, .Right]
+        for name in ["strum.wav", "s1.wav", "s3.wav", "s5.wav"] { assert std.sys.Fs.exists("/h/known-strums/1-Am_$name")? }
+        assert !std.sys.Fs.exists("/h/known-strums/1-Am_s0.wav")?
+        assert std.sys.Fs.read_text("/h/known-strums/1-Am.json")?.contains("\"string\":3,\"heard\":\"muted\"")
+        // The recorded strum can be played, and scored again from its files.
+        assert read_wav_pcm16(k.sound(1))?.len() == CLIP
+        // Doing the last one again takes its files away.
+        k.redo()?
+        assert k.count() == 1 && k.name() == "Am" && !std.sys.Fs.exists("/h/known-strums/1-Am.json")? && !std.sys.Fs.exists("/h/known-strums/1-Am_s3.wav")?
+        assert std.sys.Fs.exists("/h/known-strums/1-Em.json")?
+    }
+}
+
+test "a pluck over a strum that still rings is heard as its own string" {
+    provide { std.sys.MemFs, Network } {
+        for ix in [0u64, 1, 2, 3, 4] {
+            let p = learner()
+            let k = Check.plucks(p.ear)
+            k.rounds.at = ix
+            let c = k.shape()
+            play_for(mut p, mut k, strum(c, 4.0, 5))?
+            for s in 0..6u64 { if c.frets[s] >= 0 && k.rounds.string == s { play_for(mut p, mut k, string_of(c, s, s + 2))? } }
+            // Whatever it makes of a muddle, it must never call a string dead that rang.
+            for s in 0..6u64 { assert k.count() == 0 || k.rounds.results[0].plucks[s] == .Right || k.rounds.results[0].plucks[s] == .Nothing }
+        }
+    }
+}
+
+test "another string is asked for again, and left out in the end" {
+    provide { std.sys.MemFs, Network } {
+        let p = learner()
+        let k = Check.plucks(p.ear)
+        let c = k.shape()
+        play_for(mut p, mut k, strum(c, 0.5, 5))?
+        for i in 0..OTHERS {
+            assert k.rounds.string == 0
+            play_for(mut p, mut k, string_of(c, 4, i))?
+            if i == 0 { assert k.said.contains("another string") }
+        }
+        assert k.rounds.string == 1 && k.rounds.plucks[0] == .Nothing
+        // Starting over forgets the strum as well.
+        k.redo()?
+        assert !k.rounds.plucking() && k.name() == "Em" && k.count() == 0
+    }
+}
+
+test "a string left open, a wrong fret and a choked note are told apart" {
+    provide { std.sys.MemFs, Network } {
+        let p = learner()
+        let k = Check.plucks(p.ear)
+        let c = k.shape()
+        play_for(mut p, mut k, strum(c, 0.5, 5))?
+        play_for(mut p, mut k, string_of(c, 0, 1))?
+        for i in 0..2u64 { play_for(mut p, mut k, render([(TUNING[1].to_f32(), 0.0)], 0.9, i))? }
+        for i in 0..2u64 { play_for(mut p, mut k, render([((TUNING[2] + 1).to_f32(), 0.0)], 0.9, i))? }
+        for i in 0..2u64 {
+            let g = render([(TUNING[3].to_f32(), 0.0)], 0.9, i)
+            for j in 7000..g.len() { g[j] = g[j] * std.num.max(0.0, 1.0 - (j - 7000).to_f32() / 900.0) }
+            play_for(mut p, mut k, g)?
+        }
+        assert k.rounds.plucks[1] == .RangOpen && k.rounds.plucks[2] == .Fret(1) && k.rounds.plucks[3] == .Short
+        assert k.rounds.string == 4
+    }
+}
+
+test "a correction is fair when the string it names is dead by itself" {
+    let rings: [Pluck; 6] = [.Right; 6]
+    let dead: [Pluck; 6] = [.Right; 6]
+    dead[5] = .Muted
+    let clean = Judgement { verdict: .Clean }
+    assert fairness(clean, rings) == .Agreed && fairness(clean, dead) == .Missed
+    let faint = Judgement { verdict: .Clean }
+    faint.assessment.strings = [.Present; 6]
+    faint.assessment.strings[5] = .Faint
+    assert fairness(faint, dead) == .Fair && verdict_words(faint, dead) == "I couldn't hear the high E, and it was muted"
+    assert fairness(faint, rings) == .Unfair && verdict_words(faint, rings) == "I couldn't hear the high E, but it rings"
+    let extra = Judgement { verdict: .Partial }
+    extra.assessment.strings = [.Present; 6]
+    extra.assessment.strings[1] = .Extra
+    assert fairness(extra, rings) == .Unchecked
+    assert fairness(Judgement { verdict: .Unsure }, rings) == .Unfair && fairness(Judgement { verdict: .Unsure }, dead) == .Fair
+    let r = Rounds { on: true }
+    for (j, plucks) in [(faint, dead), (faint, rings), (clean, dead), (clean, rings)] { r.results.push(Round { at: 0, chord: 0, plucks, judged: [.Some(j); 3] }) }
+    assert r.tally(1) == (1u64, 1u64, 1u64)
+}
+
+test "every way a pluck can go survives being saved" {
+    for p in [Pluck.Right, .RangOpen, .Fret(3), .Muted, .Short, .Nothing] { assert heard_of(heard_word(p)) == p }
+}
+
+test "stopping early shows what there is, and a chord can be skipped" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("", [], Progress { done: [], best: [] }, .Pretend)
+        a.update(.StartPlucks, 0.0)
+        assert a.screen == .Check && a.check.rounds.on && a.station() == .Board
+        a.update(.SkipPrompt, 0.0)
+        assert a.check.name() == "Am"
+        a.check.rounds.string = 3
+        let f = neck_frame(a, [0.0, 0.0, 1180.0, 780.0], true)
+        assert f.tint[3] == TINT_TARGET && f.frets[3] == 2
+        // Another microphone starts this chord over.
+        a.reset_input()
+        assert !a.check.rounds.plucking() && a.check.name() == "Am"
+        a.update(.StopPlucks, 0.0)
+        assert a.check.done() && a.station() == .Tapes
+        a.update(.StartCheck, 0.0)
+        assert !a.check.rounds.on
+    }
+}
+
+test "String Check keeps the requested mistake separate from the isolated pluck" {
+    provide { std.sys.MemFs, Network } {
+        let p = learner()
+        let k = Check.strings(p.ear, "session")
+        assert k.rounds.chords.len() == 35 && k.name() == "D"
+        let checks: u64 = 0
+        for i in 0..35u64 { k.rounds.at = i; if k.rounds.verify() { checks += 1 } }
+        assert checks == 10 && k.name() == "D"
+        k.rounds.at = 5
+        let c = k.shape()
+        play_for(mut p, mut k, strum(c, 1.8, 5))?
+        assert k.rounds.string == 5 && k.count() == 0
+        play_for(mut p, mut k, string_of(c, 5, 16))?
+        let path = "/h/string-checks/session/trial-6"
+        let t = std.json.decode<StringTrial>(std.sys.Fs.read_text("$path.json")?)?
+        assert t.intent == .MuteTreble && t.plucks[0].heard == "rings"
+        assert t.predictions.len() > 0 && t.predictions[0].strings.len() == 6
+        assert t.predictions[0].strings[5].retained_363 is .Some(_)
+        assert std.sys.Fs.exists("${path}_s5.wav")? && k.rounds.at == 6
+        play_for(mut p, mut k, strum(c, 1.8, 7))?
+        assert k.rounds.at == 7 && k.count() == 2
+        k.redo()?
+        assert k.rounds.at == 6 && k.count() == 1
+        k.redo()?
+        assert !std.sys.Fs.exists("$path.json")? && !std.sys.Fs.exists("${path}_s5.wav")?
+        k.rounds.at = 25
+        assert k.name() == "Em"
+        k.skip()
+        assert k.name() == "D"
+    }
+}

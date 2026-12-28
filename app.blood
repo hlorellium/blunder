@@ -1,0 +1,1166 @@
+/// The app's state and what each action does.
+namespace blunder
+
+@derive(Copy, Eq)
+pub enum Screen { Home, Tuner, Learn, Change, Rhythm, Song, Reading, Jam, Review, Check }
+
+@derive(Copy, Eq)
+pub enum HomeTab { Studio, Songs, Chords, Takes, Diary }
+
+/// Where a lesson was picked, and so where the way back from it leads. A song is named by its file.
+pub enum Place { Studio, Chords, Song(str) }
+
+/// Accompaniment style in Keep Time, Listen, and Rhythm modes.
+@derive(Copy, Eq)
+pub enum Backing { Band, Drums, Click }
+
+pub enum Step {
+    Tune
+    Learn(u64)
+    Change(u64, u64)
+    Rhythm(u64)
+    /// Play the song with this file name; `true` means in time.
+    Song(str, bool)
+}
+
+pub enum Msg {
+    Tick
+    Go(Screen)
+    SetTab(HomeTab)
+    AllChords(bool)
+    /// Pick songs to add, or open the folder they are in.
+    AddSongs
+    GetLyrics
+    ShowSongs
+    Open(Step)
+    StartDaily
+    /// Makes this song the one the days are about.
+    DailySong(str)
+    PlayMore
+    StudyChange
+    WatchChange
+    WatchHarder(bool)
+    PracticeChange
+    ChooseChord(bool, u64)
+    HoldShape(bool)
+    PauseChange
+    SlowChange
+    ToggleHand
+    ToggleFocus
+    ToggleOptions
+    ToggleFollow
+    ResetView
+    NextStep
+    FixHardest
+    PlayPause
+    Restart
+    SetMode(Mode)
+    SetSpeed(f32)
+    SetEasy(bool)
+    SetMelody(bool)
+    ToggleSongSheet
+    Book(BookAction)
+    Read(ReadAction)
+    LoopSection(u64, u64)
+    ClickBar(u64)
+    ClearLoop
+    ToggleAutoSpeed
+    CycleBacking
+    SetBacking(Backing)
+    PluckString(u64)
+    PluckChordString(u64, u64)
+    JamChord(u64)
+    JamBpm(f32)
+    JamToggle
+    RetryMic
+    PickMic
+    ToggleMute
+    HearIt
+    CompareStrum
+    ShowFinger
+    ResumeChord
+    EditSong
+    ToggleRecord
+    /// Whether songs record themselves.
+    SongTapes
+    /// Whether the club next door may play.
+    ToggleClub
+    /// Plays the recording with this name.
+    OpenTape(str)
+    /// A strum from an earlier day and one from today, of the chord that got better.
+    PlayDifference
+    DiaryDay(i64)
+    /// Turns the calendar this many weeks back.
+    DiaryTurn(i64)
+    DropTape
+    HoldTape
+    OpenTake(u64)
+    /// Plays the recording from one time to another, in milliseconds.
+    PlayTake(u64, u64)
+    StopTake
+    TapeKey(TapeKey)
+    /// The recording at this speed, in percent, or on its song.
+    TapePace(u64)
+    TapeSong
+    ShowTakes
+    ShowList
+    StartCheck
+    /// Strum, hold still, pluck each string. The other ends it early, with what there is.
+    StartPlucks
+    StartStrings
+    StartStrokes
+    FinishStrokes
+    SkipVerification
+    StopPlucks
+    /// Plays one strum of the test.
+    PlayStrum(u64)
+    SkipPrompt
+    RedoPrompt
+}
+
+/// Visual feedback for a string plucked via the UI (vibrates for ~0.75 s).
+pub struct PluckState {
+    string: Option<u64> = .None
+    left: f32 = 0.0
+}
+
+pub fn PluckState.clear(mut p: PluckState) {
+    p.string = .None
+    p.left = 0.0
+}
+
+pub fn PluckState.tick(mut p: PluckState, dt: f32) {
+    if p.left > 0.0 {
+        p.left = std.num.max(0.0, p.left - dt)
+        if p.left <= 0.0 { p.string = .None }
+    }
+}
+
+pub struct App {
+    home: str
+    screen: Screen = .Home
+    home_tab: HomeTab = .Studio
+    place: Place = .Studio
+    /// Show every chord, not only the ones the player's songs need.
+    all_chords: bool = false
+    songs: Vec<Entry>
+    progress: Progress
+    ear: Ear
+    band: Band
+    mic: Mic = .Asking
+    mic_check: f32 = 1.0
+    /// Reusable microphone read buffer (avoids a 38 KB allocation every 16 ms tick).
+    heard_buf: Vec<f32>
+    engine: EngineState = EngineState {}
+    /// Something was remembered that isn't on disk yet, and seconds until it may be.
+    unsaved: bool = false
+    save_in: f32 = 0.0
+    easy: bool = true
+    backing: Backing = .Band
+    tuner: TunerState = TunerState {}
+    pluck: PluckState = PluckState {}
+    lesson: Lesson
+    drill: Drill
+    judge: Judge = Judge {}
+    flow: Flow = Flow {}
+    light: Light = Light {}
+    eye: Eye = Eye {}
+    /// Last seen board identity and 0..1 progress of its felt-eraser wipe and rewrite.
+    board_seen: u64 = 1
+    /// See `note_page`.
+    page: Shown = Shown {}
+    /// See `note_board`.
+    written: Written = .Studio
+    board_wipe: f32 = 1.0
+    hands: Hands = Hands {}
+    club: Club
+    neck: NeckLesson = NeckLesson {}
+    rhythm: RhythmDrill
+    rhythm_slot: i64 = -100
+    play: SongPlay = SongPlay {}
+    reading: Reading = Reading {}
+    daily: DailyState = DailyState {}
+    jam: JamState = JamState {}
+    note: str = ""
+    /// Shows every kind of paper instead of a screen (see `workshop.blood`). Only for making them.
+    workshop: bool = false
+    recorder: Recorder = Recorder {}
+    review: ReviewState = ReviewState {}
+    check: Check = Check {}
+    diary: Diary = Diary {}
+    /// Another Blunder is listening to old recordings (see `relisten.blood`), and seconds until the next look.
+    relistening: bool = false
+    relisten_in: f32 = 0.0
+    catalog: CatalogState = CatalogState {}
+    ghost: GhostState
+    /// Files are held over the window, and the panel to pick some was asked for (see `bring.blood`).
+    dropping: bool = false
+    choosing: bool = false
+    get_lyrics: bool = false
+    fetching_lyrics: bool = false
+}
+
+/// The path from nothing to whole songs: for each song the player has, what it asks for and then the song.
+/// The song they are learning comes first, then the easiest.
+pub fn App.path(a: App) -> Vec<Step> {
+    let out: Vec<Step> = [.Tune]
+    let seen: Vec<str> = []
+    let left: Vec<u64> = []
+    for i in 0..a.songs.len() { if a.songs[i].error == "" { left.push(i) } }
+    if a.daily_song() is .None {
+        for s in first_steps() { seen.push(s.skill()); out.push(s.clone()) }
+    }
+    while !left.is_empty() {
+        let best: u64 = 0
+        for j in 1..left.len() { if a.sooner(left[j], left[best]) { best = j } }
+        let i = left[best]
+        let rest: Vec<u64> = []
+        for j in left { if j != i { rest.push(j) } }
+        left = rest
+        for s in road(a.songs[i].song) {
+            if seen.contains(s.skill()) { continue }
+            seen.push(s.skill())
+            out.push(s.clone())
+        }
+        out.push(.Song(a.songs[i].slug.clone(), false))
+        if !a.songs[i].song.hits.is_empty() { out.push(.Song(a.songs[i].slug.clone(), true)) }
+    }
+    out
+}
+
+/// What to learn before there is any song to learn it for.
+pub fn first_steps() -> Vec<Step> {
+    [.Learn(0), .Learn(1), .Change(0, 1), .Rhythm(0), .Learn(2), .Change(1, 2), .Learn(3), .Change(1, 3), .Learn(4), .Change(3, 4)]
+}
+
+/// Whether song `i` belongs before song `j`: the one being learned, then the one that starts easier, then the
+/// one with fewer chords.
+pub fn App.sooner(a: App, i: u64, j: u64) -> bool {
+    if a.songs[i].slug == a.progress.song || a.songs[j].slug == a.progress.song { return a.songs[i].slug == a.progress.song }
+    let (x, y) = (a.songs[i].song.chords(), a.songs[j].song.chords())
+    // A song with only single notes comes after the ones with chords.
+    if x.is_empty() || y.is_empty() { return !x.is_empty() && y.is_empty() }
+    let (p, q) = (std.num.min(x[0], BASICS), std.num.min(y[0], BASICS))
+    if p != q { return p < q }
+    x.len() < y.len()
+}
+
+/// Whether a step of the path is done. A change counts whichever way round it was practised.
+pub fn App.did(a: App, s: Step) -> bool {
+    if s is .Change(x, y) { return a.progress.has(s.id()) || a.progress.has(Step.Change(y, x).id()) }
+    a.progress.has(s.id())
+}
+
+/// The chords on this screen that aren't among the basics, for the ear to listen for.
+priv fn App.asked(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    match a.screen {
+        .Learn => { if a.lesson.chord >= BASICS { out.push(a.lesson.chord) } }
+        .Change => { for c in [a.drill.a, a.drill.b] { if c >= BASICS { out.push(c) } } }
+        .Song => { for c in a.songs[a.play.song].song.chords() { if c >= BASICS { out.push(c) } } }
+        _ => {}
+    }
+    out
+}
+
+pub fn Step.id(s: Step) -> str {
+    match s {
+        .Tune => "tune"
+        .Learn(c) => "learn:${chord_key(c)}"
+        .Change(a, b) => "change:${chord_key(a)}-${chord_key(b)}"
+        .Rhythm(p) => "rhythm:$p"
+        .Song(slug, in_time) => if in_time { "time:$slug" } else { "song:$slug" }
+    }
+}
+
+pub fn App.new(home: str, move songs: Vec<Entry>, move progress: Progress, mic: Mic) -> App {
+    let ear = Ear.new()
+    let easy = !progress.full
+    let lesson = Lesson.new(0, easy, ear)
+    App {
+        home: home.clone(), songs: move songs, progress: move progress, mic, easy
+        heard_buf: Vec.filled(9600, 0.0)
+        ear: move ear, band: Band.new(), club: Club.new(1), lesson: move lesson, drill: Drill { a: 0, b: 1 }
+        rhythm: RhythmDrill {}, ghost: GhostState.new()
+    }
+}
+
+/// The first step on the path that isn't done. A lesson picked on a song's board leads on to what else that song
+/// asks for, and then to the song.
+pub fn App.next_step(a: App) -> Option<Step> {
+    if a.place is .Song(slug) && a.screen != .Song && a.song_ix(slug) is .Some(i) {
+        for s in road(a.songs[i].song) { if !a.did(s) { return .Some(s.clone()) } }
+        return .Some(.Song(slug.clone(), false))
+    }
+    for s in a.path() { if !a.did(s) { return .Some(s.clone()) } }
+    .None
+}
+
+pub fn App.song_ix(a: App, slug: str) -> Option<u64> {
+    for i in 0..a.songs.len() { if a.songs[i].slug == slug { return .Some(i) } }
+    .None
+}
+
+/// Clears transient state shared across screens when switching screens.
+pub fn App.leave_screen(mut a: App) {
+    a.note = ""
+    a.daily.day_over = false
+    a.pluck.clear()
+    a.lesson.teaching.clip = []
+    a.ear.recent_len = 0
+    a.judge.skip(a.ear)
+    a.neck = NeckLesson {}
+    a.band.silence()
+    a.ear.tuning = false
+    a.jam.stop()
+    a.review.stop()
+}
+
+pub fn App.open(mut a: App, step: Step) {
+    a.leave_screen()
+    a.play.clear_piece()
+    match step {
+        .Tune => {
+            a.tuner.reset()
+            a.ear.tuning = true
+            a.ear.tuner = Tuner {}
+            // Carry an already ringing open string across from the studio.
+            if a.ear.pitch is .Some(p) && a.ear.clarity >= 0.8 {
+                let (_, cents) = nearest_string(p)
+                if cents.abs() <= 100.0 { a.ear.tuner.pitch = .Some(p) }
+            }
+            a.screen = .Tuner
+        }
+        .Learn(c) => { a.lesson = Lesson.new(c, a.easy, a.ear); a.screen = .Learn }
+        .Change(x, y) => { a.start_drill(x, y); a.screen = .Change }
+        .Rhythm(p) => { a.rhythm = RhythmDrill.new(p, a.ear); a.rhythm_slot = -100; a.screen = .Rhythm }
+        .Song(slug, in_time) => {
+            if a.song_ix(slug) is .Some(i) {
+                // A tune is learned a bit at a time first. The book is for tunes the player knows.
+                let again = a.screen == .Song && a.play.song == i
+                if !again && !in_time && a.songs[i].song.notes_in(0, a.songs[i].song.bars.len()) > 0 && !a.knows_tune(i) { a.open_reading(i) }
+                else { a.open_song(i, in_time) }
+            }
+        }
+    }
+}
+
+/// The song itself, on the board or in the book.
+pub fn App.open_song(mut a: App, i: u64, in_time: bool) {
+    // Another go at the same song stays with what was picked, its chords or its tune.
+    let again = a.screen == .Song && a.play.song == i
+    a.play.song = i
+    a.play.staged = false
+    a.play.loop_anchor = .None
+    // A sheet picked up from the table opens where it lies. Anywhere else, a song starts on the board.
+    a.play.lifted = a.screen == .Home && a.home_tab == .Songs && !a.songs[i].song.bars.is_empty()
+    a.play.sheet = a.play.lifted
+    // A song with single notes teaches reading; the others start with chords.
+    if !again { a.play.melody = !a.songs[i].song.tones.is_empty() }
+    a.play.session.mode = if in_time { .Play } else { .Wait }
+    a.play.session.speed = if in_time { 0.7 } else { 1.0 }
+    a.reset_session()
+    a.screen = .Song
+}
+
+pub fn App.save(mut a: App) needs { std.sys.Fs } {
+    a.unsaved = false
+    a.save_in = SAVE_EVERY
+    save_progress(a.home, a.progress) catch { std.sys.IoError { .. } => { a.note = "I couldn't save your progress." } }
+}
+
+/// Seconds between saves while playing. A crash costs no more than this.
+const SAVE_EVERY: f32 = 5.0
+
+/// Remembers how each strum of a lesson, a change or a song came out.
+priv fn App.tick_memory(mut a: App, judged: Option<Judgement>, dt: f32) needs { std.sys.Fs } {
+    if judged is .Some(j) { a.progress.remember_strum(j, a.daily.today); a.unsaved = true }
+    a.time_song(judged, dt)
+    a.save_in -= dt
+    if a.unsaved && a.save_in <= 0.0 { a.save() }
+}
+
+/// Times the changes in a song that waits for the player, as a drill does: from one clean chord to the next.
+priv fn App.time_song(mut a: App, judged: Option<Judgement>, dt: f32) {
+    let s = a.play.session
+    if a.screen != .Song || a.play.melody || s.mode != .Wait || !s.running || s.is_theirs(s.at) { a.play.landed = .None; return }
+    a.play.landed_age += dt
+    let .Some(j) = judged else { return }
+    if j.interrupts_change() { a.play.stumbled = true }
+    if !j.earns_credit() { return }
+    if a.play.landed is .Some(from) { if from != j.chord { a.progress.remember_change(from, j.chord, j.easy, !a.play.stumbled, a.play.landed_age, a.daily.today) } }
+    a.play.landed = .Some(j.chord)
+    a.play.landed_age = 0.0
+    a.play.stumbled = false
+}
+
+pub fn App.finish(mut a: App, id: str) needs { std.sys.Fs } { if a.progress.finish(id) { a.save() } }
+
+priv fn App.begin_check(mut a: App, move c: Check) {
+    a.review.stop()
+    a.band.silence()
+    a.check = move c
+    a.neck.options = false
+    a.note = ""
+    a.screen = .Check
+}
+
+/// Something was played well just now: it is done, and today is one of its good days.
+priv fn App.passed(mut a: App, step: Step) needs { std.sys.Fs } {
+    let _ = a.progress.finish(step.id())
+    a.went_well(step.skill())
+    a.save()
+}
+
+pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Sound, Network } {
+    if msg is .Tick { a.hands.idle += dt; a.hands.since += dt } else {
+        a.hands.idle = 0.0
+        a.hands.lean = a.leaning(msg)
+        if a.touched(msg) is .Some(t) { a.touch(t) }
+    }
+    match move msg {
+        .Tick => a.tick(dt)
+        .Go(s) => {
+            if s == .Home { a.home_tab = .Studio }
+            a.place = .Studio
+            a.leave_screen()
+            if a.mic != .Pretend { Sound.hush() }
+            a.play.session.running = false
+            a.daily.active = false
+            a.screen = s
+        }
+        .SetTab(t) => {
+            if a.screen != .Home { a.update(.Go(.Home), dt) }
+            a.home_tab = t
+            if t == .Diary { a.diary.day = 0; a.diary.back = 0 }
+            a.note = ""
+            // Songs may have been put in the folder by hand.
+            if t == .Songs { a.refresh_songs() }
+            a.daily.day_over = false
+            if t == .Takes { a.finish_recordings(); a.review.takes = load_takes(a.home) }
+        }
+        .AllChords(all) => { a.all_chords = all }
+        .AddSongs => { a.choosing = true }
+        .GetLyrics => { if !a.fetching_lyrics { a.get_lyrics = true } }
+        .ShowSongs => {
+            let cmd = std.sys.command("/usr/bin/open")
+            std.sys.arg(mut cmd, std.path.join(a.home, "songs"))
+            let ok = try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+            if !ok { a.note = "I couldn't open the songs folder." }
+        }
+        .Open(step) => {
+            a.daily.active = false
+            if a.screen == .Home { a.place = if a.home_tab == .Chords { .Chords } else { .Studio } }
+            else if a.screen == .Song && !(step is .Song(_, _)) { a.place = .Song(a.songs[a.play.song].slug.clone()) }
+            a.open(step)
+        }
+        .StudyChange => {
+            a.daily.active = false
+            a.open(.Change(AM, C_MAJOR))
+            a.neck.watching = true
+        }
+        .WatchHarder(reverse) => {
+            let from = if reverse { a.drill.b } else { a.drill.a }
+            let to = if reverse { a.drill.a } else { a.drill.b }
+            a.start_drill(from, to)
+            a.neck.watching = true
+            a.neck.slow = true
+            a.neck.paused = false
+            a.neck.phase = 1.0
+        }
+        .WatchChange => {
+            a.neck.watching = true
+            a.neck.paused = false
+            a.neck.phase = 0.0
+            a.neck.success = 0.0
+            a.start_drill(a.drill.a, a.drill.b)
+        }
+        .PracticeChange => {
+            a.neck.watching = false
+            a.neck.success = 0.0
+            a.start_drill(a.drill.a, a.drill.b)
+            a.ghost.wait = 0.75
+        }
+        .ChooseChord(second, ix) => {
+            if a.neck.watching {
+                let (x, y) = a.drill.pair(second, ix)
+                if x != a.drill.a || y != a.drill.b { a.daily.active = false }
+                a.start_drill(x, y)
+                a.neck.phase = if second { 3.0 } else { 0.0 }
+            }
+        }
+        .HoldShape(second) => {
+            a.neck.paused = true
+            a.neck.phase = if second { 3.0 } else { 0.0 }
+        }
+        .PauseChange => { a.neck.paused = !a.neck.paused }
+        .SlowChange => { a.neck.slow = !a.neck.slow }
+        .ToggleFollow => { a.neck.follow = !a.neck.follow }
+        .ToggleFocus => {
+            if (a.screen == .Learn || a.screen == .Change) && !a.recorder.on { a.neck.focus = !a.neck.focus; a.neck.options = false }
+        }
+        .ToggleOptions => { a.neck.options = !a.neck.options }
+        .ToggleHand => { a.neck.hand = !a.neck.hand }
+        .ResetView => { a.neck.camera_reset += 1 }
+        .StartDaily => {
+            a.place = .Studio
+            a.go_on()
+        }
+        .DailySong(slug) => {
+            a.progress.song = slug
+            a.plan_day()
+            a.save()
+        }
+        .PlayMore => {
+            a.daily.active = false
+            if a.daily_song() is .Some(i) { a.open_piece("play:${a.songs[i].slug}:", false) }
+        }
+        .NextStep => {
+            if a.daily.active {
+                a.leave_part()
+                a.go_on()
+                a.save()
+            } else if a.next_step() is .Some(s) {
+                a.open(s)
+            } else {
+                a.band.silence()
+                a.play.session.running = false
+                a.home_tab = .Studio
+                a.screen = .Home
+            }
+        }
+        .FixHardest => {
+            if a.screen == .Song {
+                let total_bars = a.songs[a.play.song].song.bars.len()
+                if a.play.session.hardest_bars(total_bars) is .Some((sb, eb)) {
+                    a.band.silence()
+                    a.play.slot = -100
+                    a.play.loop_anchor = .None
+                    a.play.session.mode = .Play
+                    a.play.session.speed = 0.6
+                    a.play.session.auto_speed = true
+                    a.play.session.set_loop(sb, eb, a.ear)
+                }
+            }
+        }
+        .PlayPause => {
+            if a.screen == .Song {
+                // At your own pace the board is already listening: this only takes you to the guitar.
+                if a.song_page() && a.play.session.running && !a.play.staged { a.play.staged = true; return }
+                if a.play.session.done || (a.play.session.at == 0 && !a.play.session.running && a.play.session.count(.Good) == 0) { a.play.session.restart(a.ear); a.play.slot = -100 }
+                else { a.play.session.running = !a.play.session.running; a.play.session.seen_strums = a.ear.strums }
+                a.play.staged = a.play.session.running
+            }
+            if a.screen == .Rhythm {
+                a.rhythm.running = !a.rhythm.running
+                a.rhythm.seen_strums = a.ear.strums
+                // Coming back from the board, it counts in again.
+                if a.rhythm.running { a.rhythm.count_in(); a.rhythm_slot = -100 }
+            }
+        }
+        .Restart => {
+            if a.screen == .Song { a.play.session.restart(a.ear); a.play.slot = -100; a.band.silence() }
+            if a.screen == .Learn {
+                if a.band.comparing { a.band.silence() }
+                a.lesson = Lesson.new(a.lesson.chord, a.easy, a.ear)
+            }
+            if a.screen == .Reading { a.read_action(.Pick(a.reading.at)) }
+            if a.screen == .Change { a.start_drill(a.drill.a, a.drill.b) }
+            if a.screen == .Rhythm { a.rhythm.restart(a.ear); a.rhythm_slot = -100 }
+        }
+        .SetMode(m) => {
+            let on = a.song_on() || !a.song_page()
+            let ls = a.play.session.loop_start
+            let le = a.play.session.loop_end
+            a.play.session.mode = m
+            a.play.session.speed = if m == .Wait { 1.0 } else { a.play.session.speed }
+            a.reset_session()
+            if ls is .Some(sb) && le is .Some(eb) { a.play.session.set_loop(sb, eb, a.ear) }
+            if !on { a.hold_song() }
+        }
+        .SetSpeed(s) => {
+            if a.screen == .Rhythm { a.rhythm.speed = s } else { a.play.session.speed = s }
+        }
+        .SetEasy(e) => {
+            a.set_easy(e)
+            if a.progress.full == e { a.progress.full = !e; a.save() }
+        }
+        .SetMelody(m) => {
+            let book = a.in_book()
+            a.play.melody = m
+            a.play.sheet = book
+            a.reset_session()
+            if !book { a.hold_song() }
+        }
+        .ToggleSongSheet => {
+            let book = a.in_book()
+            a.play.sheet = !book
+            // A tune is only played from the book.
+            if book && a.play.melody { a.play.session.running = false; a.play.staged = false; a.play.slot = -100; a.band.silence() }
+            a.play.lifted = false
+            a.play.book = SongBook {}
+            a.play.aids.open = false
+        }
+        .Book(action) => a.book_action(action)
+        .Read(action) => a.read_action(action)
+        .LoopSection(start, end) => {
+            if a.play.session.once { return }
+            let on = a.song_on() || !a.song_page()
+            a.band.silence()
+            a.play.slot = -100
+            a.play.loop_anchor = .None
+            a.play.session.set_loop(start, end, a.ear)
+            if !on { a.hold_song() }
+        }
+        .ClickBar(bar) => {
+            if a.play.session.once { return }
+            let total_bars = a.songs[a.play.song].song.bars.len()
+            if total_bars == 0 { return }
+            a.band.silence()
+            a.play.slot = -100
+            if a.play.loop_anchor is .Some(anchor) && bar > anchor {
+                a.play.loop_anchor = .None
+                a.play.session.set_loop(anchor, std.num.min(bar + 1, total_bars), a.ear)
+            } else if a.play.session.loop_start == .Some(bar) {
+                a.play.loop_anchor = .None
+                a.play.session.clear_loop(a.ear)
+            } else {
+                a.play.loop_anchor = .Some(bar)
+                let end = std.num.min(bar + 2, total_bars)
+                a.play.session.set_loop(bar, end, a.ear)
+            }
+        }
+        .ClearLoop => {
+            let on = a.song_on() || !a.song_page()
+            a.band.silence()
+            a.play.slot = -100
+            a.play.loop_anchor = .None
+            a.play.session.clear_loop(a.ear)
+            if !on { a.hold_song() }
+        }
+        .ToggleAutoSpeed => { a.play.session.auto_speed = !a.play.session.auto_speed }
+        .CycleBacking => {
+            a.backing = match a.backing { .Band => .Drums, .Drums => .Click, .Click => .Band }
+        }
+        .SetBacking(b) => { a.backing = b }
+        .PluckString(s) => if s < 6 { a.reference(s, TUNING[s]) }
+        .PluckChordString(chord_ix, s) => {
+            if s < 6 {
+                if shape(chord_ix, a.easy).note(s) is .Some(n) { a.reference(s, n) }
+            }
+        }
+        .JamChord(c) => {
+            a.jam.chord = c
+            a.band.silence()
+            a.band.strum(shape(c, a.easy), false)
+            a.pluck.left = 0.65
+            a.pluck.string = .None
+        }
+        .JamBpm(bpm) => { a.jam.bpm = bpm }
+        .JamToggle => {
+            a.jam.running = !a.jam.running
+            a.jam.slot = -100
+            if !a.jam.running { a.band.silence() }
+        }
+        .RetryMic => {
+            if a.mic != .Pretend { a.mic = Mic.of(Sound.listen()) }
+        }
+        .PickMic => {
+            if a.mic != .Pretend && Sound.pick_input() != 0i32 {
+                a.reset_input()
+                a.mic = Mic.of(Sound.listen())
+            }
+        }
+        .ToggleMute => {
+            if a.mic != .Pretend {
+                Sound.set_muted(if a.mic == .Muted { 0i32 } else { 1i32 })
+                a.reset_input()
+                a.mic = Mic.of(Sound.listen())
+            }
+        }
+        .CompareStrum => if a.screen == .Learn && a.mic.active() {
+            let t = a.lesson.teaching
+            a.band.compare(t.clip, shape(a.lesson.chord, a.easy), t.last().focus)
+        }
+        .ShowFinger => if a.screen == .Learn && a.lesson.string < 6 {
+            a.neck.hand = true
+            a.lesson.show = 2.0
+        }
+        .ResumeChord => if a.screen == .Learn && a.lesson.teaching.repair is .Some(_) {
+            a.lesson.resume(a.ear.strums, false)
+            a.lesson.show = 0.0
+        }
+        .HearIt => a.hear_it()
+        .EditSong => {
+            let cmd = std.sys.command("/usr/bin/open")
+            std.sys.arg(mut cmd, "-t")
+            std.sys.arg(mut cmd, a.songs[a.play.song].path)
+            let ok = try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+            a.note = if ok { "Opened in your text editor. Save it and the page updates." } else { "I couldn't open ${a.songs[a.play.song].path}" }
+        }
+        .ToggleRecord => {
+            if a.recorder.on { a.keep_take(); a.recorder.on = false }
+            else if a.mic.active() { if a.recorder.title != "" { a.keep_take() }; a.recorder.on = true; a.note = "" }
+        }
+        .ToggleClub => { a.progress.club_off = !a.progress.club_off; a.club.away = 0.3; a.save() }
+        .SongTapes => { a.progress.tapes_off = !a.progress.tapes_off; a.save() }
+        .OpenTape(file) => a.open_tape(file)
+        .PlayDifference => a.play_difference()
+        .DiaryDay(d) => {
+            a.diary.day = std.num.min(d, a.daily.today)
+            // The calendar turns along.
+            let end = a.daily.today - weekday(a.daily.today).to_i64() + 6
+            a.diary.back = std.num.clamp(a.diary.back, std.num.max(0, (end - a.diary.day) / 7 - WEEKS.to_i64() + 1), (end - a.diary.day) / 7)
+        }
+        .DiaryTurn(n) => { a.diary.back = std.num.max(0, a.diary.back + n) }
+        .DropTape => a.drop_tape()
+        .HoldTape => a.hold_tape()
+        .OpenTake(i) => if i < a.review.takes.len() {
+            a.review.take = i
+            a.review.sure = false
+            a.review.sound = read_wav_pcm16(std.path.join(takes_dir(a.home), "${a.review.takes[i].file}.wav")) catch { _ => [] }
+            a.review.play_from = 0
+            a.review.play_to = 0
+            a.review.pace = Pace { fit: fit_song(a.songs, a.review.takes[i], a.review.sound.view_of()) }
+            a.note = if a.review.sound.is_empty() { "I couldn't read the sound of this recording." } else { "" }
+            a.screen = .Review
+        }
+        .PlayTake(from_ms, to_ms) => {
+            if a.mic != .Pretend { Sound.hush() }
+            a.band.silence()
+            a.review.pace.cut()
+            a.review.pace.alone = true
+            a.review.play_from = std.num.min(from_ms * 48, a.review.sound.len())
+            a.review.play_to = std.num.min(to_ms * 48, a.review.sound.len())
+        }
+        .StopTake => { if a.mic != .Pretend { Sound.hush() }; a.band.silence(); a.review.stop() }
+        .TapeKey(k) => a.tape_key(k)
+        .TapePace(percent) => a.set_pace(percent, false)
+        .TapeSong => a.set_pace(100, true)
+        .ShowTakes => {
+            let cmd = std.sys.command("/usr/bin/open")
+            std.sys.arg(mut cmd, takes_dir(a.home))
+            let ok = try { let _ = std.sys.Process.run(cmd)?; true } catch { _ => false }
+            if !ok { a.note = "I couldn't open ${takes_dir(a.home)}" }
+        }
+        .ShowList => {
+            if a.mic != .Pretend { Sound.hush() }
+            a.review.stop()
+            a.note = ""
+            a.finish_recordings()
+            a.review.takes = load_takes(a.home)
+            a.home_tab = .Takes
+            a.screen = .Home
+        }
+        .StartCheck => { if a.mic != .Pretend { Sound.hush() }; a.begin_check(Check.new(a.ear)) }
+        .SkipVerification => {
+            if a.check.rounds.guided && a.check.rounds.plucking() {
+                a.check.clear()
+                a.check.rounds.finish(a.home) catch { _ => { a.note = "I couldn't save that strum." } }
+            }
+        }
+        .StartStrokes => {
+            if a.mic != .Pretend { Sound.hush() }
+            let seed = std.sys.Clock.wall().ns.to_u64()
+            let demo = a.mic == .Pretend
+            let session = "${if demo { "demo-" } else { "" }}$seed"
+            a.begin_check(Check.stroke_check(a.ear, session, seed, demo))
+        }
+        .FinishStrokes => if a.check.strokes.on() { a.check.clear(); a.check.at = a.check.strokes.plan.len() }
+        .StartStrings => {
+            if a.mic != .Pretend { Sound.hush() }
+            let session = "${if a.mic == .Pretend { "demo-" } else { "" }}${std.sys.Clock.wall().ns}"
+            a.begin_check(Check.strings(a.ear, session))
+        }
+        .StartPlucks => { if a.mic != .Pretend { Sound.hush() }; a.begin_check(Check.plucks(a.ear)) }
+        .StopPlucks => { a.check.clear(); a.check.rounds.restart(); a.check.rounds.at = a.check.rounds.chords.len() }
+        .PlayStrum(i) => if i < a.check.count() {
+            if a.mic != .Pretend { Sound.hush() }
+            a.review.pace = Pace {}
+            a.review.sound = read_wav_pcm16(a.check.sound(i)) catch { _ => [] }
+            a.review.play_from = 0
+            a.review.play_to = a.review.sound.len()
+            a.check.heard = .Some(i)
+            a.note = if a.review.sound.is_empty() { "I couldn't read that strum." } else { "" }
+        }
+        .SkipPrompt => a.check.skip()
+        .RedoPrompt => { a.check.redo() catch { std.sys.IoError { .. } => { a.note = "I couldn't remove the last strum." } } }
+    }
+    // Coming back is a cut, and it answers the press itself.
+    a.eye.walk(a.station(), 0.0)
+    a.note_board()
+    a.note_page(dt)
+    a.sync_board_wipe(dt)
+    a.sound_touches()
+}
+
+/// Starts a felt-eraser wipe and chalk rewrite when the board switches between
+/// two different pages, and advances the transition clocks on each tick.
+pub fn App.sync_board_wipe(mut a: App, dt: f32) {
+    let id = a.board_id()
+    if id != a.board_seen {
+        if id != 0 && a.board_seen != 0 {
+            a.board_wipe = 0.0
+            a.moved(.Eraser)
+        }
+        a.board_seen = id
+    }
+    if a.board_wipe < 1.0 && dt > 0.0 {
+        a.board_wipe = std.num.min(1.0, a.board_wipe + dt / 0.38)
+    }
+    if a.play.book.turn_t < 1.0 && dt > 0.0 {
+        a.play.book.turn_t = std.num.min(1.0, a.play.book.turn_t + dt / 0.36)
+    }
+}
+
+/// The chord the player is asked for now, if there is one to judge.
+priv fn App.wanted(a: App) -> Option<u64> {
+    match a.screen {
+        .Learn => if a.lesson.string == 6 && !a.lesson.done && !a.band.comparing { .Some(a.lesson.chord) } else { .None }
+        .Change => if a.neck.watching { .None } else { .Some(a.drill.now()) }
+        .Song => a.play.session.after()
+        _ => .None
+    }
+}
+
+/// What a recording of this screen is called; empty where nothing is recorded.
+pub fn App.take_title(a: App) -> str {
+    match a.screen {
+        .Learn => "Learn ${chord_name(a.lesson.chord)}"
+        .Change => "${chord_name(a.drill.a)} to ${chord_name(a.drill.b)}"
+        .Rhythm => PATTERNS[a.rhythm.pattern].name.clone()
+        .Song => if a.play.melody { "" } else { a.songs[a.play.song].song.title.clone() }
+        _ => ""
+    }
+}
+
+pub fn stamp_now() -> str needs { std.sys.Clock } {
+    try { std.time.format_civil(std.time.local(std.sys.Clock.wall())?, "%Y-%m-%d %H:%M:%S") } catch { _ => "recording" }
+}
+
+/// Turns recordings that were cut short into ordinary ones, and says so.
+pub fn App.finish_recordings(mut a: App) needs { std.sys.Fs, std.sys.Clock } {
+    if a.recorder.about.auto && a.recorder.title != "" { a.keep_take() }
+    let n = finish_recordings(a.home, a.recorder.file, std.sys.Clock.wall().ns)
+    if n > 0 && a.note == "" { a.note = if n == 1 { "Your last recording was cut short. I saved what there was." } else { "$n recordings were cut short. I saved what there was." } }
+}
+
+/// Saves the recording so far. The next strum starts another.
+pub fn App.keep_take(mut a: App) needs { std.sys.Fs, std.sys.Clock } {
+    let stamp = stamp_now()
+    let auto = a.recorder.about.auto
+    let kept = a.recorder.save(a.home, stamp) catch { std.sys.IoError { .. } => { a.note = "I couldn't save the recording."; a.recorder.title = ""; return } }
+    a.recorder.title = ""
+    if auto { if kept { a.after_tape() } }
+    else if kept { a.note = "Recording saved. Find it under Recordings." }
+}
+
+/// Splits the recording whenever the step changes, then follows the latest strum.
+priv fn App.tick_recorder(mut a: App, judged: Option<Judgement>, dt: f32) needs { std.sys.Fs, std.sys.Clock } {
+    if !a.recorder.on { a.tick_tape(judged, dt); return }
+    let title = a.take_title()
+    if a.recorder.title != "" && (title != a.recorder.title || a.recorder.full()) { a.keep_take() }
+    if title == "" { return }
+    if a.recorder.title == "" { a.recorder.start(title, a.ear) }
+    if a.screen == .Rhythm { if a.rhythm.running && a.rhythm.beat >= -0.25 { a.recorder.beat(a.ear, a.rhythm.last) } }
+    else {
+        a.recorder.follow(a.ear, a.judge.hearing.want)
+        if judged is .Some(j) { a.recorder.take(j) }
+    }
+    // The whole recording is still in memory, so there is nothing to say yet when this doesn't work.
+    if a.recorder.due() { a.recorder.keep(a.home, stamp_now()) catch { _ => {} } }
+}
+
+/// Reference notes use the same speaker and mic suppression for buttons and 3D strings.
+pub fn App.reference(mut a: App, s: u64, midi: i64) {
+    a.band.silence()
+    a.band.pluck(s, midi.to_f32(), 0)
+    a.pluck.string = .Some(s)
+    a.pluck.left = 0.75
+}
+
+/// Plays what the player should play now.
+priv fn App.hear_it(mut a: App) {
+    if a.band.comparing { a.band.silence() }
+    a.pluck.left = 0.75
+    a.pluck.string = .None
+    if a.screen == .Learn {
+        let c = shape(a.lesson.chord, a.easy)
+        let s = a.lesson.string
+        if s < 6 { if c.note(s) is .Some(n) { a.reference(s, n) } } else { a.band.strum(c, false) }
+    }
+    if a.screen == .Change {
+        a.band.strum(shape(a.neck.chord(a.drill), a.easy), false)
+    }
+    if a.screen == .Song && a.play.session.at < a.play.session.targets.len() { play_target(mut a.band, a.play.session.targets[a.play.session.at], a.easy, false) }
+}
+
+/// The string and fret for a melody note: the thinnest string that reaches it.
+pub fn place(note: i64) -> (u64, i64) {
+    for i in 0..6u64 { if TUNING[5 - i] <= note { return (5 - i, note - TUNING[5 - i]) } }
+    (0, 0)
+}
+
+pub fn play_target(mut b: Band, t: Target, easy: bool, up: bool) {
+    if t.note is .Some(n) {
+        let (s, _) = place(n)
+        b.pluck(s, n.to_f32(), 0)
+    } else { b.strum(shape(t.chord, easy), up) }
+}
+
+priv fn App.tick(mut a: App, dt: f32) needs { std.sys.Fs, std.sys.Clock, Sound, Network } {
+    a.tick_engine(dt)
+    a.tick_day(dt)
+    a.ear.easy = a.easy
+    a.ear.capo = if a.screen == .Song && a.play.song < a.songs.len() { a.songs[a.play.song].song.capo } else { 0 }
+    a.ear.also = a.asked()
+    let readings = a.listen(dt)
+    let want = a.wanted()
+    let judged = a.judge.follow(a.ear, readings, want)
+    let refined = a.judge.refine(a.ear)
+    a.tuner.phase += dt * 42.0
+    a.pluck.tick(dt)
+    match a.screen {
+        .Home => {}
+        .Tuner => a.tick_tuner(readings, dt)
+        .Learn => {
+            let prev_s = a.lesson.string
+            let prev_strums = a.lesson.strums
+            let was_done = a.lesson.done
+            a.lesson.show = std.num.max(0.0, a.lesson.show - dt)
+            if !a.band.comparing { a.lesson.tick(a.ear, readings) }
+            if judged is .Some(j) { a.lesson.take(j, a.ear.last_clip()) }
+            if refined && !a.band.comparing && a.lesson.string == 6 && !a.lesson.done && a.lesson.heard.strum == a.judge.last.strum {
+                a.lesson.refine(a.judge.last, a.ear.last_clip())
+            }
+            if prev_s < 6 && a.lesson.string > prev_s {
+                if shape(a.lesson.chord, a.easy).note(prev_s) is .Some(m) { a.ear.learn_tone(prev_s, m) }
+            }
+            if prev_s != a.lesson.string { a.lesson.show = 0.0 }
+            if a.lesson.string > prev_s || a.lesson.strums > prev_strums { a.band.chime(a.lesson.done && !was_done); a.flow.hit_age = 0.0 }
+            if a.lesson.done && !was_done { a.passed(.Learn(a.lesson.chord)) }
+        }
+        .Change => {
+            let prev_changes = a.drill.changes
+            let was_passed = a.drill.passed()
+            if !a.neck.watching { a.drill.tick(dt) }
+            let set_done = if judged is .Some(j) { a.drill.take(j) } else { false }
+            a.neck.advance(dt, a.drill.changes > prev_changes)
+            if !a.neck.watching { a.tick_flow(judged, set_done) }
+            if a.drill.changes > prev_changes { a.band.chime(a.drill.passed() && !was_passed) }
+            if set_done {
+                let id = Step.Change(a.drill.a, a.drill.b).id()
+                a.drill.new_best = a.progress.record_changes(id, a.drill.pace)
+                a.passed(.Change(a.drill.a, a.drill.b))
+            }
+        }
+        .Rhythm => a.tick_rhythm(dt)
+        .Song => {
+            if judged is .Some(j) { a.play.session.take(j) }
+            a.tick_song(readings, dt)
+        }
+        .Reading => a.tick_reading(readings, dt)
+        .Jam => a.tick_jam(dt)
+        .Review => {}
+        .Check => {}
+    }
+    a.tick_light(dt)
+    a.tick_recorder(judged, dt)
+    a.tick_memory(judged, dt)
+    a.tick_played(dt)
+    a.tick_relisten(dt)
+    a.speak()
+    a.tick_club(dt)
+}
+
+/// Clear samples, calibration and partial test clips across input boundaries.
+/// Lessons use a monotonic strum count, so keep that counter and the chosen engine.
+pub fn App.reset_input(mut a: App) needs { std.sys.Fs, std.sys.Clock } {
+    if a.recorder.title != "" { a.keep_take() }
+    a.recorder.on = false
+    let fresh = Ear.new()
+    fresh.engine = a.ear.engine
+    fresh.network_fails = a.ear.network_fails
+    fresh.strums = a.ear.strums
+    fresh.easy = a.easy
+    a.ear = move fresh
+    a.judge.skip(a.ear)
+    if a.lesson.teaching.repair is .Some(_) { a.lesson.resume(a.ear.strums, false) }
+    a.lesson.teaching = Teacher {}
+    a.lesson.seen_strums = a.ear.strums
+    a.lesson.last = .Nothing
+    a.lesson.tries = 0
+    if a.band.comparing { a.band.silence() }
+    a.tuner.clear_trace()
+    a.check.clip = []
+    a.check.taking = false
+    a.check.rounds.restart()
+    a.check.strokes.previous = .None
+    a.check.loud = 0.0
+    a.check.seen_strums = a.ear.strums
+    a.mic_check = 1.0
+}
+
+/// Feeds the ear from the microphone, or from the pretend player.
+priv fn App.listen(mut a: App, dt: f32) -> u64 needs { std.sys.Fs, std.sys.Clock, Sound, Network } {
+    a.ear.keep_clip = a.screen == .Learn && a.lesson.string == 6 && !a.lesson.done
+    a.ear.tuning = a.screen == .Tuner
+    if a.mic == .Pretend {
+        a.ghost.wait -= dt
+        if a.ghost.wait <= 0.0 { a.ghost.wait = 0.75; a.ghost_play() }
+        if a.screen == .Check && a.check.rounds.guided && a.check.taking && !a.check.rounds.plucking() &&
+            intent_at(a.check.rounds.at) == .DampTreble && a.check.clip.len() >= 24000 { a.ghost.band.damp(5) }
+        let made = a.ghost.band.mix((dt * RATE_F).to_u64())
+        return a.hear(made.view_of(), dt)
+    }
+    a.mic_check -= dt
+    if a.mic == .Asking || (a.mic == .Listening && a.mic_check <= 0.0) {
+        a.mic_check = 1.0
+        let next = Mic.of(Sound.listen())
+        if a.mic == .Listening && next != .Listening { a.reset_input() }
+        a.mic = next
+    }
+    if a.mic != .Listening { return 0 }
+    let n = Sound.heard(mut a.heard_buf)
+    // Recordings and the guitar test get these too.
+    for i in 0..n { a.heard_buf[i] = sane(a.heard_buf[i]) }
+    if n > 0 && (a.screen == .Rhythm || a.screen == .Song || a.screen == .Reading) { a.ear.device_delay = Sound.timing_delay() }
+    if a.past_club(a.heard_buf.view_of()[0..n], dt) is .Some(readings) { return readings }
+    // The microphone hears the speaker too, so don't score the app's own playing.
+    // A song's recording has the chords that Blunder plays in it too, so it doesn't skip.
+    if a.band.busy > 0 && a.screen == .Song && a.recorder.about.auto && a.recorder.title != "" {
+        a.recorder.hear(a.heard_buf.view_of()[0..n])
+        if a.recorder.open { a.recorder.about.mixed = true; if a.recorder.sure { a.recorder.quiet = 0.0 } }
+    }
+    if a.band.busy > 0 || a.station() == .Tapes { a.ear.forget(); a.judge.skip(a.ear); return 0 }
+    a.hear(a.heard_buf.view_of()[0..n], dt)
+}
+
+/// The club next door comes through the microphone as well, so the ear waits while it plays. `.None` when there is no
+/// club to mind. It stops when the player starts, and the strum that did it is not lost.
+pub fn App.past_club(mut a: App, samples: [f32], dt: f32) -> Option<u64> needs { std.sys.Fs, Network } {
+    if !a.club.audible() { return .None }
+    // It is on its way out, and the player is what counts.
+    if a.club.let_in { return .None }
+    a.club.hold(samples)
+    let sum: f32 = 0.0
+    for x in samples { sum += x * x }
+    let level = std.f32.sqrt(sum / std.num.max(samples.len, 1).to_f32())
+    let starts = samples.len > 0 && a.club.playing && a.club.outplayed(level, samples.len.to_f32() / RATE_F)
+    a.ear.forget()
+    a.judge.skip(a.ear)
+    if !starts { return .Some(0) }
+    a.club.step_back(a.screen)
+    // It began a moment ago, so the ear gets it from there, over the last of the club.
+    let since = a.club.held.clone()
+    .Some(a.hear(since.view_of(), dt))
+}
+
+/// Passes the player's sound to the ear, and to whatever is being recorded.
+pub fn App.hear(mut a: App, samples: [f32], dt: f32) -> u64 needs { std.sys.Fs, Network } {
+    let readings = a.ear.feed(samples)
+    a.ear.ask_network_live()
+    if a.recorder.title != "" { a.recorder.hear(samples) }
+    if a.screen == .Check {
+        if a.check.hear(a.ear, samples, dt) is .Some(clip) {
+            a.check.keep(a.home, clip) catch { std.sys.IoError { .. } => { a.note = "I couldn't save that strum." } }
+        }
+    }
+    readings
+}
+
+priv fn App.tick_rhythm(mut a: App, dt: f32) needs { std.sys.Fs } {
+    let was_done = a.rhythm.done
+    let hit = a.rhythm.tick(a.ear, dt)
+    if hit || (a.rhythm.done && !was_done) { a.band.chime(a.rhythm.done && !was_done) }
+    if a.rhythm.running {
+        let slot = std.f32.floor(a.rhythm.beat * 2.0).to_i64()
+        if slot != a.rhythm_slot {
+            a.rhythm_slot = slot
+            if slot < 0 {
+                if slot % 2 == 0 { a.band.tick(slot % 8 == 0) }
+            } else {
+                let s = (slot % 8).to_u64()
+                match a.backing {
+                    .Band => {
+                        a.band.groove(s)
+                        if s == 0 || s == 4 {
+                            let pat = PATTERNS[a.rhythm.pattern]
+                            let beat_secs = 60.0 / (pat.bpm * a.rhythm.speed)
+                            a.band.play_bass(0, beat_secs * 1.85, s == 4)
+                        }
+                    }
+                    .Drums => a.band.groove(s)
+                    .Click => if slot % 2 == 0 { a.band.tick(s == 0) }
+                }
+            }
+        }
+    }
+    if a.rhythm.done && !was_done {
+        a.passed(.Rhythm(a.rhythm.pattern))
+    }
+}
+
+/// The keys of the recorder. With no recording open, Play takes the newest.
+priv fn App.tape_key(mut a: App, k: TapeKey) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Sound, Network } {
+    if a.screen == .Check {
+        // Play starts with the first strum on the page.
+        if a.check.heard is .None {
+            if k != .Play || a.check.count() == 0 { return }
+            let missed = a.check.missed(a.ear.engine.index())
+            a.update(.PlayStrum(if a.check.rounds.on || a.check.strokes.on() { 0 } else if missed.is_empty() { a.check.results.len() - 1 } else { missed[0] }), 0.0)
+            return
+        }
+    } else if a.screen != .Review {
+        if k != .Play || a.review.takes.is_empty() { return }
+        a.update(.OpenTake(0), 0.0)
+    }
+    let all = a.review.sound.len()
+    match k {
+        .Stop => a.update(.StopTake, 0.0)
+        .Rewind => { let on = a.review.playing(); a.update(.StopTake, 0.0); a.review.play_from = 0; a.review.play_to = if on { all } else { 0 } }
+        .Play => if !a.review.playing() { a.review.pace.alone = false; a.review.play_to = all; if a.review.play_from >= all { a.review.play_from = 0 } }
+    }
+}
+
+/// Keeps the speaker supplied with the opened recording.
+priv fn App.play_sound(mut a: App) needs { Sound } {
+    // The end of what was made at another speed, and of what the band played with it.
+    if !a.review.playing() && a.review.pace.ready.is_empty() {
+        if a.band.is_silent() { return }
+        if a.mic == .Pretend { let _ = a.band.mix(768); return }
+        let queued = Sound.unsaid()
+        if queued < AHEAD { let _ = Sound.say(a.band.mix(AHEAD - queued)) }
+        return
+    }
+    if !a.review.pace.plain() || !a.review.pace.ready.is_empty() {
+        let queued = if a.mic == .Pretend { AHEAD - 768 } else { Sound.unsaid() }
+        if queued >= AHEAD { return }
+        a.make_ready(AHEAD - queued)
+        let n = std.num.min(a.review.pace.ready.len(), AHEAD - queued)
+        let said = if a.mic == .Pretend { n } else { Sound.say(a.review.pace.ready.view_of()[0..n]) }
+        a.review.pace.ready = a.review.pace.ready.slice(said, a.review.pace.ready.len())
+        return
+    }
+    let n = std.num.min(a.review.play_to - a.review.play_from, AHEAD)
+    if a.mic == .Pretend { a.review.play_from += std.num.min(n, 768); return }
+    let queued = Sound.unsaid()
+    if queued >= AHEAD { return }
+    a.review.play_from += Sound.say(a.review.sound.view_of()[a.review.play_from..a.review.play_from + std.num.min(n, AHEAD - queued)])
+}
+
+priv fn App.speak(mut a: App) needs { Sound } {
+    if a.station() == .Tapes { a.play_sound(); return }
+    if a.mic == .Pretend { let _ = a.band.mix(768); return }
+    if a.band.is_silent() { return }
+    let queued = Sound.unsaid()
+    if queued < AHEAD { let _ = Sound.say(a.band.mix(AHEAD - queued)) }
+}
+
+/// Every chord in the book, and then the ones the player's songs bring.
+pub fn App.chord_list(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..CHORDS.len { out.push(i) }
+    for e in a.songs { for c in e.song.chords() { if !out.contains(c) { out.push(c) } } }
+    out
+}

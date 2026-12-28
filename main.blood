@@ -1,0 +1,215 @@
+/// Blunder, a guitar teacher that listens.
+///
+///     blunder                      open the app
+///     blunder --pretend            a pretend player plays along, with no microphone
+///     blunder --open learn:Em      start on a step (see `Step.id`), or a song: song:3-ode-to-joy
+///     blunder --pretend --range    try D with two extra bass strings (--open change:Am-D for a drill)
+///     blunder --pretend --repair   try a full C with the G missing twice
+///     blunder --pretend --hear     let Blunder play a bit of a tune first (--bit 4 for another bit, --fumble for wrong notes)
+///     blunder --open 3d            explore the full Am to C change
+///     blunder --warm 20            with --pretend, play 20 seconds before the window opens
+///     blunder --open workshop      every kind of paper there is, on the club table (see `workshop.blood`)
+///     blunder --hour 1             stay at one time of day: 0 late morning, 0.34 after school, 0.67 sunset, 1 night
+///     blunder --size 860x600       open the window at this size
+///     blunder --shot a.png         save a picture of the window after three seconds, and quit (see `tools/look.sh`)
+///     blunder --engine strings     recognise chords with another engine (see `notes.blood`)
+///     blunder --bench *.wav        score every engine on labelled recordings (see `bench.blood`)
+///     blunder --bench-coach *.wav  check string corrections against labelled mistakes
+///     blunder --open strokes       record prompted downstrokes and upstrokes
+///     blunder --stroke-profiles *.wav   measure Stroke Check clips independently
+///     blunder --open strings       guided String Check in Recordings
+///     blunder --bench-strings *.json  compare stored and current String Check estimates
+///     blunder --bench-known *.json score corrections against strums whose strings were plucked one by one
+///     blunder --sounds folder      save what things sound like, and the club next door at four hours, as WAV files
+///     blunder --judgements files    one line for each strum you saved, for ./validate.sh --compare
+///     blunder --regrade file.jsonl   grade exported evidence without sound or a model
+///     blunder --replay take.json --explain   emit JSON evidence and decisions for each settled strum
+///     blunder --replay take.json   judge the strums of a saved recording again (--easy for the easy shapes)
+///     blunder --analyze file.wav   validate string/chord/song recognition offline on a WAV file
+///     blunder --check-song a.song  validate a .song chart (and sidecar .lrc) for external pipelines
+namespace blunder
+
+extern service Look { fn save(host: u64, path: [u8]) -> i32 = "blunder_look_save" }
+
+/// "860x600" as numbers, or the usual size.
+fn window_size(text: str) -> (f32, f32) {
+    let parts = text.split("x")
+    if parts.len() != 2 { return (1180.0, 780.0) }
+    ((std.num.parse_u64(parts[0]) ?? 1180).to_f32(), (std.num.parse_u64(parts[1]) ?? 780).to_f32())
+}
+
+priv fn flag(args: Vec<str>, name: str) -> str {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() } }
+    ""
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, ui.WindowHost, Sound, Network, NeckView, Bring, Look } {
+        let args = std.os.args()
+        if args.contains("--stroke-profiles") { return stroke_profiles(args)? }
+        if args.contains("--bench-strings") { return bench_strings(args)? }
+        if args.contains("--regrade") { return regrade(flag(args, "--regrade"))? }
+        let home = home_dir()
+        let songs = load_songs(home)?
+        if args.contains("--bench") || args.contains("--bench-coach") {
+            let wavs: Vec<str> = []
+            for p in args { if p.ends_with(".wav") { wavs.push(p.clone()) } }
+            if args.contains("--bench-coach") { return bench_coach(wavs)? }
+            return run_bench(wavs)?
+        }
+        if args.contains("--replay") || args.contains("--bench-known") {
+            let takes: Vec<str> = []
+            for p in args { if p.ends_with(".json") { takes.push(p.clone()) } }
+            if args.contains("--bench-known") { return bench_known(takes)? }
+            return replay_takes(takes, args.contains("--easy"), if flag(args, "--engine") == "strings" { .Strings } else { .Neural }, args.contains("--explain"))?
+        }
+        if args.contains("--relisten") { return relisten(home)? }
+        if args.contains("--judgements") {
+            let files: Vec<str> = []
+            for p in args { if p.ends_with(".json") || p.ends_with(".wav") { files.push(p.clone()) } }
+            return list_judgements(files, if flag(args, "--engine") == "strings" { .Strings } else { .Neural })?
+        }
+        let sounds = flag(args, "--sounds")
+        if !sounds.is_empty() { save_sounds(sounds)?; return 0u8 }
+        let check = flag(args, "--check-song")
+        if !check.is_empty() { return check_song_file(check)? }
+        let wav = flag(args, "--analyze")
+        if !wav.is_empty() {
+            let opts = AnalyzeOpts {
+                wav: move wav
+                song: flag(args, "--song")
+                mode: flag(args, "--mode")
+                expect_string: flag(args, "--expect-string")
+                expect_chord: flag(args, "--expect-chord")
+                min_score: std.num.parse_u64(flag(args, "--min-score")) ?? 0
+            }
+            return run_analyze(opts, songs)?
+        }
+        let (progress, said) = recover_progress(home)
+        let app = App.new(home, move songs, move progress, if args.contains("--pretend") { Mic.Pretend } else { Mic.Asking })
+        app.note = said
+        app.finish_recordings()
+        app.start_relisten()
+        app.club = Club.new(seed_of(stamp_now()))
+        // Load the neural model on a background queue so the window opens immediately.
+        app.see_day(day_now())
+        let chosen = flag(args, "--engine")
+        if chosen.is_empty() {
+            Network.warm()
+            app.engine.wanted = true
+        } else {
+            for e in ENGINES { if e.name() == chosen { app.ear.engine = e } }
+        }
+        let first = flag(args, "--open")
+        if step_of(first) is .Some(s) { app.open(s) }
+        if first == "songs" { app.update(.SetTab(.Songs), 0.0) }
+        if first == "diary" { app.update(.SetTab(.Diary), 0.0) }
+        if first.starts_with("diary:") { app.update(.SetTab(.Diary), 0.0); app.update(.DiaryDay(app.daily.today - (std.num.parse_u64(part(first, 6, first.len())) ?? 0).to_i64()), 0.0) }
+        if first == "chords" { app.update(.SetTab(.Chords), 0.0) }
+        if first == "workshop" { app.workshop = true }
+        if first == "jam" || first.starts_with("jam:") { app.update(.Go(.Jam), 0.0) }
+        for i in 0..BASICS { if first == "jam:${chord_name(i)}" { app.jam.chord = i } }
+        if first == "recordings" { app.update(.ShowList, 0.0) }
+        if first == "recording" { app.update(.ShowList, 0.0); app.update(.OpenTake(0), 0.0) }
+        if first == "test" { app.update(.StartCheck, 0.0) }
+        if first == "strokes" { app.update(.StartStrokes, 0.0) }
+        if first == "strings" { app.update(.StartStrings, 0.0) }
+        if first == "plucks" { app.update(.StartPlucks, 0.0) }
+        if first == "3d" { app.update(.StudyChange, 0.0) }
+        if args.contains("--full") { app.set_easy(false) }
+        if app.mic == .Pretend && args.contains("--range") {
+            app.set_easy(false)
+            if first.is_empty() { app.open(.Learn(chord_index("D") ?? 2)) }
+            app.ghost.overshoot = true
+        }
+        if app.mic == .Pretend && args.contains("--repair") {
+            app.set_easy(false)
+            app.open(.Learn(C_MAJOR))
+            app.ghost.repair = true
+        }
+        if args.contains("--tapes") { app.recorder.pretend = true }
+        if args.contains("--fumble") { app.ghost.fumbles = true }
+        if args.contains("--letters") { app.reading.letters = true }
+        if args.contains("--bit") { app.update(.Read(.Pick(std.num.parse_u64(flag(args, "--bit")) ?? 0)), 0.0) }
+        if args.contains("--hear") { app.update(.Read(.Hear), 0.0) }
+        if args.contains("--again") { app.update(.Read(.Again), 0.0) }
+        if args.contains("--play") { app.update(.Restart, 0.0) }
+        if args.contains("--book") { app.play.sheet = true; app.arrive() }
+        if args.contains("--aids") { app.play.aids.open = true }
+        if args.contains("--options") { app.neck.options = true }
+        if flag(args, "--mic") == "muted" { app.mic = .Muted }
+        if flag(args, "--mic") == "denied" { app.mic = .Denied }
+        let hour = std.num.parse_f64(flag(args, "--hour")) ?? -1.0
+        if hour >= 0.0 { app.light.fixed = .Some(hour.to_f32()) }
+        app.eye.held = (std.num.parse_f64(flag(args, "--near")) ?? 1.0).to_f32()
+        let (win_w, win_h) = window_size(flag(args, "--size"))
+        let shot = flag(args, "--shot")
+        // Goes somewhere and back, and saves every sixtieth of a second of it. See tools/film.sh.
+        let film = flag(args, "--film")
+        let frame: u64 = 0
+        let saved: u64 = 0
+        let drawn: Option<NeckFrame> = .None
+        let warm = std.num.parse_u64(flag(args, "--warm")) ?? 0
+        if app.mic == .Pretend { for _ in 0..warm * 60 { app.update(.Tick, 1.0 / 60.0) } }
+        let clock = std.time.Timer.start()
+        let last: u64 = 0
+        let r = ui.app.Runner.open<u64, Msg>()
+        defer r.close()
+        r.font(CHALK_FACE, "Noteworthy-Bold")
+        r.font(MARKER_FACE, "MarkerFelt-Wide")
+        r.font(LYRIC_FACE, "Georgia")
+        defer NeckView.close()
+        while r.next(
+            mut app,
+            { _, mut sh =>
+                sh.window(1, "Blunder", win_w, win_h)
+                sh.every("tick", std.time.millis(16), Msg.Tick)
+            },
+            { _, a, mut v => draw(a, mut v) },
+            { mut a, move msg, mut _cmds =>
+                let dt: f32 = 0.0
+                if msg is .Tick {
+                    let now = clock.elapsed_ns()
+                    // A long stall (sleep, a dragged window) must not skip half the song.
+                    dt = std.num.min((now - last).to_f32() / 1.0e9, 0.1)
+                    last = now
+                    if !film.is_empty() {
+                        dt = 1.0 / 60.0
+                        // A picture takes a while to be loaded and saved, so the film has its own clock.
+                        if clock.elapsed_ns() < 1500000000 { dt = 0.0 } else {
+                            if frame == 4 { let to = flag(args, "--to"); if to == "songs" { a.update(.SetTab(.Songs), 0.0) } else if to == "recordings" { a.update(.SetTab(.Takes), 0.0) } else if to == "tune" { a.update(.Open(.Tune), 0.0) } else { a.update(.Go(.Jam), 0.0) } }
+                            if frame == 54 { a.update(.Go(.Home), 0.0) }
+                            frame += 1
+                        }
+                    }
+                }
+                a.update(move msg, dt)
+            },
+        ) {
+            sync_neck(mut r, mut app, mut drawn)
+            sync_songs(mut r, mut app)
+            if frame > saved {
+                saved = frame
+                // Until what was drawn is on the screen.
+                let from = clock.elapsed_ns()
+                while clock.elapsed_ns() < from + 45000000 {}
+                if !save_look(mut r, "$film/${1000 + frame}.png") || frame >= 84 { return 0u8 }
+            }
+            if !shot.is_empty() && clock.elapsed_ns() > 3000000000 { return if save_look(mut r, shot) { 0u8 } else { 1u8 } }
+        }
+        if app.recorder.title != "" { app.keep_take() }
+        if app.unsaved { app.save() }
+        0u8
+    }
+}
+
+priv fn save_look(mut r: ui.app.Runner<u64, Msg>, path: str) -> bool needs { Look } {
+    let .Some(ix) = r.find_slot(1) else { return false }
+    let lease = r.take_slot(ix)
+    let .Some(win) = move lease else { return false }
+    let bytes: Vec<u8> = []
+    for i in 0..path.len() { bytes.push(path.byte(i)) }
+    let ok = Look.save(win.sh.host_handle(), bytes.slice(0, bytes.len())) == 1i32
+    r.restore_slot(ix, move win)
+    ok
+}

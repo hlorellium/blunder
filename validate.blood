@@ -1,0 +1,225 @@
+/// Offline media validation: reads 48 kHz mono 16-bit PCM WAV files and runs them through
+/// Blunder's real Ear and Session engines to validate string, chord, and song recognition.
+namespace blunder
+
+priv fn u16_le(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8)
+}
+
+priv fn u32_le(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8) | (b[at + 2].to_u64() << 16) | (b[at + 3].to_u64() << 24)
+}
+
+/// Reads a 16-bit PCM WAV file into mono f32 samples in [-1.0, 1.0].
+pub fn read_wav_pcm16(path: str) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    let out: Vec<f32> = []
+    if bytes.len() < 44 { return out }
+    let channels: u64 = 1
+    let pos: u64 = 12
+    while pos + 8 <= bytes.len() {
+        let c0 = bytes[pos]
+        let c1 = bytes[pos + 1]
+        let c2 = bytes[pos + 2]
+        let c3 = bytes[pos + 3]
+        let size = u32_le(bytes.view_of(), pos + 4)
+        let data_at = pos + 8
+        // "fmt " chunk
+        if c0 == 102u8 && c1 == 109u8 && c2 == 116u8 && c3 == 32u8 && data_at + 4 <= bytes.len() {
+            channels = std.num.max(1, u16_le(bytes.view_of(), data_at + 2))
+        }
+        // "data" chunk
+        if c0 == 100u8 && c1 == 97u8 && c2 == 116u8 && c3 == 97u8 {
+            let end = std.num.min(bytes.len(), data_at + size)
+            let frame_bytes = channels * 2
+            let i = data_at
+            while i + frame_bytes <= end {
+                let sum: f32 = 0.0
+                for ch in 0..channels {
+                    let lo = bytes[i + ch * 2].to_u64()
+                    let hi = bytes[i + ch * 2 + 1].to_u64()
+                    let raw = (lo | (hi << 8)).to_i64()
+                    let signed = if raw >= 32768 { raw - 65536 } else { raw }
+                    sum += signed.to_f32() / 32768.0
+                }
+                out.push(sum / channels.to_f32())
+                i += frame_bytes
+            }
+            return out
+        }
+        // Chunks are word-aligned (padded to even length).
+        pos = data_at + size + (size % 2)
+    }
+    out
+}
+
+priv fn fmt_t(secs: f32) -> str {
+    let tenths = std.f32.floor(secs * 10.0 + 0.5).to_u64()
+    "${tenths / 10}.${tenths % 10}s"
+}
+
+priv fn fmt_1dp(v: f32) -> str {
+    let neg = v < 0.0
+    let tenths = std.f32.floor(v.abs() * 10.0 + 0.5).to_u64()
+    "${if neg { "-" } else { "" }}${tenths / 10}.${tenths % 10}"
+}
+
+pub struct AnalyzeOpts {
+    wav: str
+    song: str
+    mode: str
+    expect_string: str
+    expect_chord: str
+    min_score: u64
+}
+
+priv fn out_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$s\n")?
+}
+
+/// Runs `Ear` (and optionally `Session`) over `opts.wav`, printing a timeline + summary.
+/// Returns 0 on pass, 1 if an `--expect-string`, `--expect-chord`, or `--min-score` check fails.
+pub fn run_analyze(
+    opts: AnalyzeOpts,
+    songs: Vec<Entry>,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let samples = read_wav_pcm16(opts.wav)?
+    if samples.is_empty() {
+        out_line("ERROR: no PCM16 audio data found in ${opts.wav}")?
+        return 1u8
+    }
+    let dur = samples.len().to_f32() / RATE_F
+    out_line("=== Blunder Media Validation ===")?
+    out_line("File: ${opts.wav} (${fmt_t(dur)}, ${samples.len()} samples @ 48 kHz)")?
+
+    let ear = Ear.new()
+    ear.tuning = !opts.expect_string.is_empty()
+    let has_song = !opts.song.is_empty()
+    let session = Session {}
+    if has_song {
+        let found = false
+        for e in songs {
+            if e.slug == opts.song {
+                let m = if opts.mode == "play" { Mode.Play } else { Mode.Wait }
+                session = Session.of(e.song, false, m, 1.0)
+                session.restart(ear)
+                // In offline song validation, start at beat 0 without a 4-beat count-in.
+                session.beat = 0.0
+                found = true
+                out_line("Song: ${e.song.title} (${e.slug}, mode=${opts.mode}, ${session.targets.len()} chord hits)")?
+                break
+            }
+        }
+        if !found {
+            out_line("ERROR: unknown song slug '${opts.song}'")?
+            return 1u8
+        }
+    }
+
+    let string_hits: [u64; 6] = [0; 6]
+    let string_in_tune: [u64; 6] = [0; 6]
+    let chord_hits: [u64; 9] = [0; 9]
+    let active_frames: u64 = 0
+    let pitch_frames: u64 = 0
+    let chord_frames: u64 = 0
+    let peak_rms: f32 = 0.0
+    let last_print: f32 = -1.0
+    let prev_strums: u64 = 0
+
+    let hop: u64 = 1024
+    let dt: f32 = hop.to_f32() / RATE_F
+    let at: u64 = 0
+    while at + hop <= samples.len() {
+        let n = ear.feed(samples.view_of()[at..at + hop])
+        let t = at.to_f32() / RATE_F
+        if ear.level > peak_rms { peak_rms = ear.level }
+        if has_song { session.tick(ear, n, dt) }
+
+        // Measure the exact pitch driving the needle. Exclude held frames.
+        let pitch = if ear.tuning {
+            if ear.tuner.missed == 0 { ear.tuner.pitch } else { Option<f32>.None }
+        } else { ear.pitch }
+        let active = ear.level >= ear.quiet() || (ear.tuning && pitch is .Some(_))
+        if active {
+            active_frames += 1
+            if pitch is .Some(p) {
+                pitch_frames += 1
+                let (s, cents) = nearest_string(p)
+                string_hits[s] += 1
+                if cents.abs() <= 10.0 { string_in_tune[s] += 1 }
+            }
+            // Count confident chord frames (score >= 0.75) so speech in tutorial videos doesn't skew accuracy.
+            if ear.chord() is .Some((cix, sc)) && sc >= 0.75 {
+                chord_frames += 1
+                chord_hits[cix] += 1
+            }
+        }
+
+        let new_strum = ear.strums > prev_strums
+        prev_strums = ear.strums
+        if new_strum || (t - last_print >= 0.5 && active) {
+            last_print = t
+            let p_str = match pitch {
+                .Some(p) => {
+                    let (s, cents) = nearest_string(p)
+                    let r = std.f32.floor(p + 0.5).to_i64()
+                    "${fmt_1dp(midi_hz(p))}Hz ${note_with_octave(r)} (${STRING_NAMES[s]} ${fmt_1dp(cents)}c)"
+                }
+                .None => "-"
+            }
+            let c_str = match ear.chord() {
+                .Some((cix, sc)) => "${chord_name(cix)} (${(sc * 100.0).to_u64()}%)"
+                .None => "-"
+            }
+            let tag = if new_strum { " [STRUM #${ear.strums}]" } else { "" }
+            out_line("  ${fmt_t(t)} | rms=${fmt_1dp(ear.level * 100.0)} | pitch=$p_str | chord=$c_str$tag")?
+        }
+        at += hop
+    }
+
+    out_line("--- Summary ---")?
+    out_line("Active frames: $active_frames | Pitch frames: $pitch_frames | Strums: ${ear.strums} | Peak RMS: ${fmt_1dp(peak_rms * 100.0)}%")?
+
+    // Top string
+    let top_s: u64 = 0
+    for s in 0..6u64 { if string_hits[s] > string_hits[top_s] { top_s = s } }
+    if pitch_frames > 0 {
+        let pct = string_hits[top_s] * 100 / pitch_frames
+        let tune_pct = if string_hits[top_s] > 0 { string_in_tune[top_s] * 100 / string_hits[top_s] } else { 0 }
+        out_line("Top string: ${STRING_NAMES[top_s]} (${note_with_octave(TUNING[top_s])}) — ${pct}% of pitch frames (${tune_pct}% within ±10c)")?
+    }
+
+    // Top chord
+    let top_c: u64 = 0
+    for c in 0..BASICS { if chord_hits[c] > chord_hits[top_c] { top_c = c } }
+    if chord_frames > 0 && chord_hits[top_c] > 0 {
+        let pct = chord_hits[top_c] * 100 / chord_frames
+        out_line("Top chord:  ${chord_name(top_c)} — ${pct}% of confident chord frames ($chord_frames frames)")?
+    }
+
+    let ok = true
+    if !opts.expect_string.is_empty() {
+        let got_note = if pitch_frames > 0 { note_with_octave(TUNING[top_s]) } else { "none" }
+        let pass = pitch_frames > 0 && got_note == opts.expect_string && (string_hits[top_s] * 100 / pitch_frames) >= 50
+        out_line("Check --expect-string ${opts.expect_string}: ${if pass { "PASS" } else { "FAIL (got $got_note)" }}")?
+        if !pass { ok = false }
+    }
+    if !opts.expect_chord.is_empty() {
+        let got_chord = if chord_frames > 0 && chord_hits[top_c] > 0 { chord_name(top_c) } else { "none" }
+        let pass = chord_frames > 0 && got_chord == opts.expect_chord && (chord_hits[top_c] * 100 / chord_frames) >= 40
+        out_line("Check --expect-chord ${opts.expect_chord}: ${if pass { "PASS" } else { "FAIL (got $got_chord)" }}")?
+        if !pass { ok = false }
+    }
+    if has_song {
+        let score = session.percent()
+        let good = session.count(.Good)
+        let missed = session.count(.Missed)
+        out_line("Song result: ${score}% ($good good, $missed missed, ${session.targets.len()} total)")?
+        if opts.min_score > 0 {
+            let pass = score >= opts.min_score
+            out_line("Check --min-score ${opts.min_score}%: ${if pass { "PASS" } else { "FAIL (got ${score}%)" }}")?
+            if !pass { ok = false }
+        }
+    }
+    if ok { 0u8 } else { 1u8 }
+}

@@ -1,0 +1,246 @@
+/// Each engine estimates guitar pitches in `Notes.level`. Recognition uses
+/// the pitch classes and the requested shape. The adapter in observations.blood
+/// translates the measurements into the common inputs for assessment.
+/// Compare engines with `./validate.sh --engines`.
+namespace blunder
+
+@derive(Copy, Eq)
+pub enum Engine {
+    /// Only the twelve pitch classes, matched to the nearest chord. Kept as the baseline.
+    Chroma
+    /// `Chroma`, and then every string checked against the shape.
+    Strings
+    /// `Strings`, with the notes from a neural network. Falls back to `Strings` without its model.
+    Neural
+}
+
+pub const ENGINES: [Engine; 3] = [.Chroma, .Strings, .Neural]
+
+pub fn Engine.index(e: Engine) -> u64 {
+    for i in 0..ENGINES.len { if ENGINES[i] == e { return i } }
+    0
+}
+
+pub fn Engine.name(e: Engine) -> str { match e { .Chroma => "chroma", .Strings => "strings", .Neural => "neural" } }
+
+/// Low E to the seventh fret of the high E string (matches `LAST_FRET = 7`).
+pub const LOWEST: i64 = 40
+pub const NOTES: u64 = 32
+const BINS: u64 = 220
+/// Below this bin (70 Hz) there is only rumble.
+const FIRST_BIN: u64 = 12
+
+/// How strongly each note sounds, from fitting the spectrum as a sum of notes with their overtones.
+/// After Mauch and Dixon, "Approximate Note Transcription for the Improved Identification of
+/// Difficult Chords", ISMIR 2010.
+pub struct Notes {
+    level: [f32; 32] = [0.0; 32]
+    /// What each note looks like in the spectrum, and how much every two of them overlap.
+    looks: Vec<f32>
+    overlap: Vec<f32>
+    /// The average spectrum of the strum so far, and how many readings are in it.
+    mean: Vec<f32>
+    count: u64 = 0
+    /// The last strum the network was asked about, and whether an async answer is still in flight.
+    asked: u64 = 0
+    pending: bool = false
+    /// Reusable output buffer for network responses.
+    net_out: Vec<f32>
+}
+
+pub fn Notes.new() -> Notes {
+    let bin_hz = RATE_F / FFT_N.to_f32()
+    let looks: Vec<f32> = Vec.filled(NOTES * BINS, 0.0)
+    for n in 0..NOTES {
+        let f0 = midi_hz((LOWEST + n.to_i64()).to_f32())
+        let amp: f32 = 1.0
+        for h in 1..9u64 {
+            let at = f0 * h.to_f32() / bin_hz
+            let from = std.num.max(FIRST_BIN.to_i64(), at.to_i64() - 2).to_u64()
+            for b in from..std.num.min(BINS, from + 6) {
+                let x = (b.to_f32() - at).abs()
+                if x < 2.0 {
+                    let c = std.f32.cos(x * std.f32.TAU / 8.0)
+                    looks[n * BINS + b] = looks[n * BINS + b] + amp * c * c
+                }
+            }
+            amp *= 0.75
+        }
+    }
+    let overlap: Vec<f32> = Vec.filled(NOTES * NOTES, 0.0)
+    for i in 0..NOTES {
+        for j in 0..NOTES {
+            let sum: f32 = 0.0
+            for b in FIRST_BIN..BINS { sum += looks[i * BINS + b] * looks[j * BINS + b] }
+            overlap[i * NOTES + j] = sum
+        }
+    }
+    Notes { looks: move looks, overlap: move overlap, mean: Vec.filled(BINS, 0.0), net_out: Vec.filled(NOTES, 0.0) }
+}
+
+pub fn Notes.clear(mut n: Notes) {
+    n.level = [0.0; 32]
+    n.count = 0
+    n.pending = false
+    for x in mut n.mean { x = 0.0 }
+}
+
+/// The readings of a strum that it is judged by. Earlier ones still hold the pick and whatever rang
+/// before; by later ones a half-pressed string has died, and the strum would seem clean.
+const JUDGE_FROM: u64 = 8
+pub const JUDGE_TO: u64 = 16
+
+/// Takes the spectrum `age` readings into a strum.
+pub fn Notes.fit(mut n: Notes, spec: [f32], age: u64) {
+    if age == 0 { n.clear() }
+    if age < JUDGE_FROM || age > JUDGE_TO { return }
+    n.count += 1
+    for b in FIRST_BIN..BINS { n.mean[b] = n.mean[b] + (spec[b] - n.mean[b]) / n.count.to_f32() }
+    let seen: [f32; 32] = [0.0; 32]
+    for i in 0..NOTES {
+        let sum: f32 = 0.0
+        for b in FIRST_BIN..BINS { sum += n.looks[i * BINS + b] * n.mean[b] }
+        seen[i] = sum
+        // A note at zero could never come back, because each step only scales it.
+        n.level[i] = std.num.max(n.level[i], 0.02)
+    }
+    for _ in 0..30u64 {
+        for i in 0..NOTES {
+            let have: f32 = 1.0e-6
+            for j in 0..NOTES { have += n.overlap[i * NOTES + j] * n.level[j] }
+            n.level[i] = n.level[i] * seen[i] / have
+        }
+    }
+}
+
+pub fn Notes.at(n: Notes, midi: i64) -> f32 {
+    let i = midi - LOWEST
+    if i < 0 || i >= NOTES.to_i64() { 0.0 } else { n.level[i.to_u64()] }
+}
+
+pub fn Notes.reaches(_n: Notes, midi: i64) -> bool { midi - LOWEST < NOTES.to_i64() }
+
+/// What one string of a strummed shape is doing.
+@derive(Copy, Eq)
+pub enum Ring {
+    /// Not part of the shape.
+    Unused
+    Right
+    /// It rings open although a finger should press it.
+    Open
+    /// It sounds at this fret instead.
+    Fret(i64)
+}
+
+/// A string is wrong when it has at least this share of its sound at another fret. The frets next to
+/// the right one blur into it, so they need more.
+const SLIP: f32 = 0.4
+const NEAR_SLIP: f32 = 0.5
+/// Traces weaker than this share of the loudest note are leftovers of the fit, not a string.
+const TRACE: f32 = 0.12
+
+/// Holds what sounds against `c`, string by string. A silent string is let off: a player who
+/// strums fewer strings still has the chord.
+pub fn Notes.strings(n: Notes, c: Chord) -> [Ring; 6] { n.strings_capo(c, 0) }
+
+pub fn Notes.strings_capo(n: Notes, c: Chord, capo: i64) -> [Ring; 6] {
+    let out: [Ring; 6] = [Ring.Unused; 6]
+    let top: f32 = 0.0
+    for x in n.level { top = std.num.max(top, x) }
+    for s in 0..6u64 {
+        let fret = c.frets[s]
+        if fret < 0 { continue }
+        out[s] = .Right
+        // Notes above the highest one listened for are taken on trust.
+        if fret == 0 || !n.reaches(TUNING[s] + capo + fret) { continue }
+        let want = n.at(TUNING[s] + capo + fret)
+        let worst: f32 = SLIP
+        for other in [0i64, fret - 1, fret + 1] {
+            let midi = TUNING[s] + capo + other
+            // Another string of the shape may sound this very note.
+            let shared = false
+            for t in 0..6u64 { if c.note(t) == .Some(midi - capo) { shared = true } }
+            if shared { continue }
+            let got = n.at(midi)
+            let share = got / (got + want + 1.0e-6)
+            if got > top * TRACE && share > worst && (other == 0 || share > NEAR_SLIP) {
+                worst = share
+                out[s] = if other == 0 { .Open } else { .Fret(other) }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `c` itself can be heard: clear notes, with at most one string of it silent. The network
+/// needs this, because for speech or a dying chord it hears next to nothing, and so nothing wrong.
+pub fn Notes.holds(n: Notes, c: Chord) -> bool { n.holds_capo(c, 0) }
+
+pub fn Notes.holds_capo(n: Notes, c: Chord, capo: i64) -> bool {
+    let top: f32 = 0.0
+    for x in n.level { top = std.num.max(top, x) }
+    if top < 0.1 { return false }
+    let silent: u64 = 0
+    for s in 0..6u64 { if c.note(s) is .Some(m) && n.reaches(m + capo) && n.at(m + capo) < top * 0.15 { silent += 1 } }
+    silent <= 1
+}
+
+/// How many strings of `c` sound at the wrong fret.
+pub fn Notes.slips(n: Notes, c: Chord) -> u64 { n.slips_capo(c, 0) }
+
+pub fn Notes.slips_capo(n: Notes, c: Chord, capo: i64) -> u64 {
+    let count: u64 = 0
+    for r in n.strings_capo(c, capo) { if r != .Unused && r != .Right { count += 1 } }
+    count
+}
+
+/// Readings into a strum when the network is asked, a fifth of a second in. Later is no more accurate,
+/// and would miss eighth notes at the speed of the songs.
+const ASK_AT: u64 = 10
+/// Readings into a strum by which it has to have answered. It takes a few; this is more than a second.
+const ANSWER_BY: u64 = 60
+/// What the network gives a note that is silent.
+const SILENT: f32 = 0.11
+
+/// Has the network name the notes of a strum synchronously (used by offline benchmarks and tests).
+pub fn Ear.ask_network(mut e: Ear) needs { Network } {
+    if e.engine != .Neural || e.since_strum != ASK_AT || e.notes.asked == e.strums { return }
+    e.notes.asked = e.strums
+    let n = e.copy_recent((ASK_AT + 5) * HOP)
+    if Network.notes(e.net_buf.view_of()[0..n], LOWEST, mut e.notes.net_out) == 0i32 { e.engine = .Strings; return }
+    for i in 0..NOTES { e.notes.level[i] = std.num.max(0.0, e.notes.net_out[i] - SILENT) }
+    e.notes.count = 1
+}
+
+/// Non-blocking neural inference for the live 60 Hz UI loop: submits on the target hop and polls
+/// without stalling frame rendering.
+pub fn Ear.ask_network_live(mut e: Ear) needs { Network } {
+    if e.engine != .Neural { return }
+    if e.since_strum >= ASK_AT && e.since_strum <= JUDGE_TO && e.notes.asked != e.strums {
+        e.notes.asked = e.strums
+        let n = e.copy_recent((ASK_AT + 5) * HOP)
+        if n > 0 && Network.submit(e.strums, e.net_buf.view_of()[0..n], LOWEST, NOTES) != 0i32 {
+            e.notes.pending = true
+        } else { e.lose_network(); return }
+    }
+    if !e.notes.pending { return }
+    e.take_answer(Network.poll(e.notes.asked, mut e.notes.net_out))
+}
+
+/// What the network said: 1 when `net_out` has the notes, 0 while it is busy, and less when it failed.
+pub fn Ear.take_answer(mut e: Ear, res: i32) {
+    if !e.notes.pending { return }
+    if res == 1i32 {
+        for i in 0..NOTES { e.notes.level[i] = std.num.max(0.0, e.notes.net_out[i] - SILENT) }
+        e.notes.count = 1
+        e.notes.pending = false
+        e.network_fails = 0
+    } else if res < 0i32 || e.since_strum > ANSWER_BY { e.lose_network() }
+}
+
+/// Goes on without the network, starting with the strum that it didn't answer for.
+priv fn Ear.lose_network(mut e: Ear) {
+    e.notes.pending = false
+    e.engine = .Strings
+    e.network_fails += 1
+}

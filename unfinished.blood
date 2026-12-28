@@ -1,0 +1,77 @@
+/// The recording being made, written down as it goes. If Blunder stops without warning, all but the last seconds are
+/// still there, and become an ordinary recording the next time.
+///
+/// It is two files in `unfinished` in the app's folder: the bare sound, which only ever grows, and what is known
+/// about the strums. Saving the recording takes them away.
+namespace blunder
+
+/// How much sound may be lost: two seconds.
+const KEEP_EVERY: u64 = BYTES_A_SEC * 2
+/// A recording that was written to this recently, in seconds, may still be going in another window.
+const STILL_GOING: i64 = 10
+
+pub fn unfinished_dir(home: str) -> str { std.path.join(home, "unfinished") }
+
+/// Whether there is enough new to write down.
+pub fn Recorder.due(r: Recorder) -> bool { r.pcm.len() >= r.kept + KEEP_EVERY && (!r.about.auto || (r.sure && r.worth())) }
+
+/// Writes down what is new.
+pub fn Recorder.keep(mut r: Recorder, home: str, stamp: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if r.file == "" {
+        std.sys.Fs.make_dir_all(unfinished_dir(home))?
+        r.file = file_name(stamp)
+        r.since = stamp.clone()
+    }
+    let base = std.path.join(unfinished_dir(home), r.file)
+    // First what is known. Strums without their sound are left out later, but sound without strums is of no use.
+    let take = r.sheet(r.file, r.since)
+    std.sys.write_text("$base.json", std.json.encode(take))?
+    let fd = std.sys.Fs.open("$base.pcm", .ReadWriteCreate)?
+    let at = r.kept
+    while at < r.pcm.len() {
+        // What didn't fit is tried again next time.
+        let n = std.sys.Fs.write_at(fd, at, r.pcm.view_of()[at..r.pcm.len()]) catch { _ => 0u64 }
+        if n == 0 { break }
+        at += n
+    }
+    std.sys.Fs.close(move fd)?
+    r.kept = at
+}
+
+/// Forgets the files of this recording, once it is saved or there was nothing in it.
+pub fn Recorder.drop_kept(mut r: Recorder, home: str) needs { std.sys.Fs } {
+    if r.file != "" { remove_unfinished(home, r.file) }
+    r.file = ""
+    r.kept = 0
+}
+
+priv fn remove_unfinished(home: str, file: str) needs { std.sys.Fs } {
+    let base = std.path.join(unfinished_dir(home), file)
+    std.sys.Fs.remove("$base.json") catch { _ => {} }
+    std.sys.Fs.remove("$base.pcm") catch { _ => {} }
+}
+
+/// Makes recordings of what was left behind, and returns how many. `mine` is the one being made now. `now` is in
+/// nanoseconds.
+pub fn finish_recordings(home: str, mine: str, now: i64) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    let entries = std.sys.Fs.list(unfinished_dir(home)) catch { _ => Vec.new<std.sys.DirEntry>() }
+    for e in entries {
+        if !e.name.ends_with(".json") { continue }
+        let file = e.name.replace(".json", "")
+        if file == mine { continue }
+        let base = std.path.join(unfinished_dir(home), file)
+        let changed = try { std.sys.Fs.stat("$base.json")?.modified.ns } catch { _ => now }
+        if now - changed < STILL_GOING * 1000000000 { continue }
+        // Anything that can't be read or saved stays where it is.
+        let text = std.sys.Fs.read_text("$base.json") catch { _ => continue }
+        let take = std.json.decode<Take>(text) catch { _ => continue }
+        let pcm = std.sys.Fs.read("$base.pcm") catch { _ => [] }
+        if pcm.len() % 2 == 1 { pcm.truncate(pcm.len() - 1) }
+        let r = Recorder { title: take.title.clone(), file: file.clone(), pcm: move pcm, easy: take.easy, capo: take.capo, about: take.clone() }
+        for s in take.strums { if s.at_ms * BYTES_A_SEC / 1000 < r.pcm.len() { r.strums.push(s.clone()) } }
+        let saved = r.save(home, take.when) catch { _ => continue }
+        if saved { n += 1 }
+    }
+    n
+}

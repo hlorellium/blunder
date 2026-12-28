@@ -1,0 +1,320 @@
+/// Level-matching and pluggable local song providers (`~/Library/Application Support/Blunder/providers/`).
+///
+/// Providers are standalone local executables speaking a small JSON protocol (`search` and `install`).
+/// Blunder itself stays offline and format-driven; providers can wrap local libraries, ChordPro/MusicXML
+/// converters, LRCLIB, or future licensed catalogs without coupling them into the app binary.
+namespace blunder
+
+/// How well a song fits the chords the player already knows.
+@derive(Copy, Eq)
+pub enum Fit {
+    /// Every chord in the song is already known (0 new chords).
+    Ready
+    /// Exactly one new chord to learn.
+    OneAway
+    /// Two or more new chords to learn.
+    Stretch
+    /// Melody-only song with no chords.
+    Melody
+}
+
+pub fn Fit.rank(f: Fit) -> u64 {
+    match f { .Ready => 0, .OneAway => 1, .Stretch => 2, .Melody => 3 }
+}
+
+pub fn Fit.label(f: Fit) -> str {
+    match f { .Ready => "Ready now", .OneAway => "1 chord away", .Stretch => "Stretch", .Melody => "Single notes" }
+}
+
+pub struct SongMatch {
+    known: u64
+    total: u64
+    missing: Vec<str>
+    fit: Fit
+}
+
+/// JSON sent to `<provider> search <json>`.
+@derive(std.Json)
+pub struct SearchRequest {
+    query: str
+    known_chords: Vec<str>
+    /// Maximum new chords allowed, or -1 for any.
+    max_new: i64 = -1
+}
+
+/// One song returned by a provider's `search` command.
+@derive(std.Json)
+pub struct CatalogItem {
+    id: str
+    title: str
+    artist: str = ""
+    chords: Vec<str> = []
+    capo: i64 = 0
+    has_lyrics: bool = false
+    provider: str = ""
+}
+
+/// JSON returned on stdout by `<provider> search <json>`.
+@derive(std.Json)
+pub struct SearchResponse {
+    items: Vec<CatalogItem> = []
+    error: str = ""
+}
+
+/// JSON sent to `<provider> install <json>`.
+@derive(std.Json)
+pub struct InstallRequest {
+    id: str
+    out_dir: str
+}
+
+/// JSON returned on stdout by `<provider> install <json>`.
+@derive(std.Json)
+pub struct InstallResponse {
+    ok: bool = false
+    files: Vec<str> = []
+    error: str = ""
+}
+
+/// A catalog item paired with how well it fits the player's current chords.
+pub struct CatalogHit {
+    item: CatalogItem
+    fit: SongMatch
+}
+
+/// Runtime state for searching and filtering local + provider songs.
+pub struct CatalogState {
+    query: str = ""
+    fit_filter: Option<Fit> = .None
+    results: Vec<CatalogHit> = []
+    error: str = ""
+}
+
+/// Timeout for external provider invocations (10 seconds).
+const PROVIDER_TIMEOUT_NS: u64 = 10000000000
+
+/// Directory where optional local song provider executables live.
+pub fn providers_dir(home: str) -> str { std.path.join(home, "providers") }
+
+/// Sorted list of known chord names for level-matching and provider queries.
+pub fn App.known_chord_names(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in a.progress.done {
+        if id.starts_with("learn:") && skill_of(id) is .Some(s) {
+            if s is .Learn(c) {
+                let name = chord_name(c)
+                if !out.contains(name) { out.push(name) }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Scores how well a list of chord names fits the player's known chords.
+pub fn fit_for_chords(known_names: Vec<str>, chords: Vec<str>) -> SongMatch {
+    let unique: Vec<str> = []
+    for c in chords { if !c.is_empty() && !unique.contains(c) { unique.push(c.clone()) } }
+    if unique.is_empty() { return SongMatch { known: 0, total: 0, missing: [], fit: .Melody } }
+    let known: u64 = 0
+    let missing: Vec<str> = []
+    for c in unique {
+        if known_names.contains(c) { known += 1 } else { missing.push(c.clone()) }
+    }
+    let fit = if missing.is_empty() { Fit.Ready } else if missing.len() == 1 { Fit.OneAway } else { Fit.Stretch }
+    SongMatch { known, total: unique.len(), missing: move missing, fit }
+}
+
+/// Scores how well a loaded `Song` fits the player's known chords.
+pub fn App.song_fit(a: App, song: Song) -> SongMatch {
+    let names: Vec<str> = []
+    for c in song.chords() { names.push(chord_name(c)) }
+    fit_for_chords(a.known_chord_names(), names)
+}
+
+/// Scores how well a catalog item's chord list fits the player's known chords.
+pub fn App.chord_names_fit(a: App, chords: Vec<str>) -> SongMatch {
+    fit_for_chords(a.known_chord_names(), chords)
+}
+
+priv fn entry_matches_query(e: Entry, q: str) -> bool {
+    if q.is_empty() { return true }
+    if e.song.title.lower().contains(q) || e.song.artist.lower().contains(q) || e.slug.lower().contains(q) { return true }
+    for c in e.song.chords() { if chord_name(c).lower() == q { return true } }
+    false
+}
+
+/// Filters and ranks the local library by query (title, artist, or exact chord name) and optional `Fit`.
+/// Keeps the active daily song first when it matches, then sorts Ready → OneAway → Stretch → Melody.
+pub fn App.filter_songs(a: App, query: str, fit: Option<Fit>) -> Vec<u64> {
+    let q = query.trim().lower()
+    let known = a.known_chord_names()
+    let daily = a.daily_song()
+    let matches: Vec<(u64, SongMatch)> = []
+    for i in 0..a.songs.len() {
+        let e = a.songs[i]
+        if !entry_matches_query(e, q) { continue }
+        let names: Vec<str> = []
+        for c in e.song.chords() { names.push(chord_name(c)) }
+        let m = fit_for_chords(known, names)
+        if fit is .Some(want) && m.fit != want { continue }
+        matches.push((i, move m))
+    }
+    // Insertion sort: daily song first, then Fit rank, then fewest missing chords, then title.
+    for i in 1..matches.len() {
+        let key = matches[i].clone()
+        let j = i
+        while j > 0 && song_before(key, matches[j - 1], daily, a.songs) {
+            matches[j] = matches[j - 1].clone()
+            j -= 1
+        }
+        matches[j] = move key
+    }
+    let out: Vec<u64> = []
+    for (i, _) in matches { out.push(i) }
+    out
+}
+
+priv fn song_before(x: (u64, SongMatch), y: (u64, SongMatch), daily: Option<u64>, songs: Vec<Entry>) -> bool {
+    if daily == .Some(x.0) || daily == .Some(y.0) { return daily == .Some(x.0) }
+    if x.1.fit.rank() != y.1.fit.rank() { return x.1.fit.rank() < y.1.fit.rank() }
+    if x.1.missing.len() != y.1.missing.len() { return x.1.missing.len() < y.1.missing.len() }
+    songs[x.0].song.title.lower() < songs[y.0].song.title.lower()
+}
+
+/// Ranks and deduplicates catalog items across providers against the player's known chords.
+pub fn App.rank_catalog(a: App, items: Vec<CatalogItem>, fit: Option<Fit>) -> Vec<CatalogHit> {
+    let known = a.known_chord_names()
+    let hits: Vec<CatalogHit> = []
+    let seen: Vec<str> = []
+    for item in items {
+        let dedup = "${item.title.trim().lower()}|${item.artist.trim().lower()}"
+        if seen.contains(dedup) { continue }
+        let m = fit_for_chords(known, item.chords)
+        if fit is .Some(want) && m.fit != want { continue }
+        seen.push(dedup)
+        hits.push(CatalogHit { item: item.clone(), fit: move m })
+    }
+    for i in 1..hits.len() {
+        let key = hits[i].clone()
+        let j = i
+        while j > 0 && hit_before(key, hits[j - 1]) {
+            hits[j] = hits[j - 1].clone()
+            j -= 1
+        }
+        hits[j] = move key
+    }
+    hits
+}
+
+priv fn hit_before(x: CatalogHit, y: CatalogHit) -> bool {
+    if x.fit.fit.rank() != y.fit.fit.rank() { return x.fit.fit.rank() < y.fit.fit.rank() }
+    if x.fit.missing.len() != y.fit.missing.len() { return x.fit.missing.len() < y.fit.missing.len() }
+    if x.item.has_lyrics != y.item.has_lyrics { return x.item.has_lyrics }
+    x.item.title.lower() < y.item.title.lower()
+}
+
+/// Lists provider files inside `<home>/providers/`.
+pub fn list_providers(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let dir = providers_dir(home)
+    let entries = std.sys.Fs.list(dir) catch { _ => return [] }
+    let out: Vec<str> = []
+    for e in entries {
+        if e.hidden || e.name.starts_with(".") || e.kind == .Dir { continue }
+        out.push(std.path.join(dir, e.name))
+    }
+    out.sort()
+    out
+}
+
+/// Invokes `<provider> search <json>` with a hard timeout and parses its JSON response.
+pub fn run_provider_search(provider_path: str, req: SearchRequest) -> SearchResponse needs { std.sys.Process } {
+    let cmd = std.sys.command(provider_path)
+    cmd.timeout_ns = PROVIDER_TIMEOUT_NS
+    std.sys.arg(mut cmd, "search")
+    std.sys.arg(mut cmd, std.json.encode(req))
+    let out = std.sys.Process.run(cmd) catch { _ => return SearchResponse { error: "Provider failed to run: $provider_path" } }
+    if out.timed_out { return SearchResponse { error: "Provider timed out: $provider_path" } }
+    let resp = std.json.decode<SearchResponse>(out.stdout) catch { _ => return SearchResponse { error: "Provider returned invalid JSON: $provider_path" } }
+    for item in mut resp.items {
+        if item.provider.is_empty() { item.provider = provider_path.clone() }
+    }
+    resp
+}
+
+/// Queries all installed local providers, merges & ranks results by player level into `a.catalog`.
+pub fn App.search_catalog(mut a: App, query: str, fit: Option<Fit>, max_new: i64) needs { std.sys.Fs, std.sys.Process } {
+    a.catalog.query = query.clone()
+    a.catalog.fit_filter = fit
+    a.catalog.error = ""
+    let providers = list_providers(a.home)
+    if providers.is_empty() {
+        a.catalog.results = []
+        return
+    }
+    let req = SearchRequest { query: query.clone(), known_chords: a.known_chord_names(), max_new }
+    let all: Vec<CatalogItem> = []
+    for p in providers {
+        let resp = run_provider_search(p, req.clone())
+        if !resp.error.is_empty() && a.catalog.error.is_empty() { a.catalog.error = resp.error.clone() }
+        for item in resp.items { all.push(item.clone()) }
+    }
+    a.catalog.results = a.rank_catalog(all, fit)
+}
+
+/// Installs one song from `provider_path` into `<home>/songs/`, validating every `.song` file
+/// with Blunder's own parser so a broken provider cannot corrupt the library.
+pub fn App.install_catalog_item(mut a: App, provider_path: str, id: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let dir = std.path.join(a.home, "songs")
+    let _ = std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+    let req = InstallRequest { id: id.clone(), out_dir: dir.clone() }
+    let cmd = std.sys.command(provider_path)
+    cmd.timeout_ns = PROVIDER_TIMEOUT_NS
+    std.sys.arg(mut cmd, "install")
+    std.sys.arg(mut cmd, std.json.encode(req))
+    let out = std.sys.Process.run(cmd) catch { _ => return "Could not run provider." }
+    if out.timed_out { return "Provider timed out." }
+    let resp = std.json.decode<InstallResponse>(out.stdout) catch { _ => return "Provider returned invalid JSON." }
+    if !resp.ok { return if resp.error.is_empty() { "Provider could not install song." } else { resp.error } }
+    let added: u64 = 0
+    for path in resp.files {
+        if !path.ends_with(".song") { continue }
+        let text = std.sys.Fs.read_text(path) catch { _ => "" }
+        let why = ""
+        let _ = parse_song(text) catch { BadSong { line, why: w } => { why = "Line $line: $w"; Song {} } }
+        if !why.is_empty() {
+            let _ = std.sys.Fs.remove(path) catch { _ => {} }
+            return "Rejected invalid song from provider ($why)."
+        }
+        added += 1
+    }
+    if added == 0 { return "Provider did not produce a .song file." }
+    a.refresh_songs()
+    "Installed $added song${if added == 1 { "" } else { "s" }}."
+}
+
+/// Validates a `.song` file (and optional sidecar `.lrc`) for external pipelines and agents.
+/// Prints a structured summary on stdout and returns 0 on valid, 1 on error.
+pub fn check_song_file(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(path) catch { _ => {
+        std.sys.Stdio.write_out("ERROR: could not read $path\n")?
+        return 1u8
+    } }
+    let song = parse_song(text) catch { BadSong { line, why } => {
+        std.sys.Stdio.write_out("ERROR: $path line $line: $why\n")?
+        return 1u8
+    } }
+    if path.ends_with(".song") {
+        let lrc = std.sys.Fs.read_text(lyric_path(path)) ?? ""
+        if !lrc.is_empty() { apply_lyrics(mut song, lrc) }
+    }
+    let words_total: u64 = 0
+    for p in song.lyrics { words_total += p.words.len() }
+    let chord_list = ""
+    for c in song.chords() {
+        if !chord_list.is_empty() { chord_list.push(", ") }
+        chord_list.push(chord_name(c))
+    }
+    std.sys.Stdio.write_out("OK: ${song.title} (${song.bars.len()} bars, ${song.hits.len()} hits, capo ${song.capo}, chords: [$chord_list], sync: ${song.sync.len()}, phrases: ${song.lyrics.len()}, words: $words_total)\n")?
+    0u8
+}

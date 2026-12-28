@@ -1,0 +1,69 @@
+# Places in the club room
+
+The app is one room. A place is somewhere the eye goes to: the board, the club table, the amp, the tape recorder. Each
+screen belongs to one place, and each place is described once.
+
+## What a place is made of
+
+| What | Where |
+| --- | --- |
+| Where the eye is, and what it looks at | one line in `room/stations.h` |
+| What is there to see | `room/room.c`, drawn into `native/<name>.png` by `sh room/build.sh <name>` |
+| Which screens are there | `App.station` in `station.blood` |
+| What the player reads and presses there | a view file of its own, such as `amp_view.blood` |
+
+Everything else follows from these: the picture's file, packing it into the app, the walk there and back, the light on the
+paper, putting the guitar away, and when the words come into sight.
+
+## Adding one
+
+1. Add a line to `stations` in `room/stations.h`, and its `AT_` name before `STATION_COUNT`. If the eye faces something flat
+   that stands free, such as a table top, give half its width and height. The floor and the walls are known already.
+2. Model it in `room/room.c`. It is part of the room, so the board's picture shows it too. Render both:
+   `sh room/build.sh board && sh room/build.sh <name>`.
+3. Add it to `Station` in `station.blood`, in the same order, with its number, and say in `App.station` which screens are
+   there. If the guitar is out of the way there, say so in `no_guitar`. If paper lies there, say in `paper_light` how much
+   of the room's light falls on it. Copy its `at` into `Station.about`.
+4. Write its view, and add it to the `match` in `draw_screen` (`view.blood`). The compiler asks for this one.
+5. In `station_tests.blood`, press everything that can be pressed.
+
+If one of these steps isn't enough, change how places work instead of adding an exception for the new one.
+
+## Rules
+
+- **Every walk starts or ends at the board.** So all there is to know is which corner and how near (`Eye`). A walk that is cut
+  short turns round where it is.
+- **There is one clock for the walk**, `Eye.walk`. The camera, the light and the words read it.
+- **What is written on the board is on the board.** It moves with the board's picture (`App.step_seen`), is there until the
+  cut, and is there again from the first frame back. Nobody sees it arrive or leave.
+- **Paper lands, it never fades in.** Every sheet comes from outside the window, one just after another (`App.lands`,
+  `Sheet.lands`). What belongs to an object, such as the amp's knobs, is simply there after the cut.
+- **The eye settles on what there is to read.** With writing on it the board is sharp and the room behind is softer. Without,
+  the board is as soft as the room.
+- **The room never swings, and nothing dissolves.** On the way out the eye takes one small step straight ahead (`STEP` in
+  `stations.h`), without turning, tilting or bobbing. In the middle of that movement the picture cuts to the other place,
+  where the same movement comes to rest (`SETTLES`). Coming back is a cut at once, then the rest. `STEP`, `SETTLES` and the
+  times stand in both `station.blood` and `stations.h`: keep them equal. The first version turned the view by 90 degrees in
+  0.6 seconds, and a whole screen that turns makes people sick. This holds for everybody. Reduced motion is only the cut,
+  with the paper already lying there.
+- **Nothing starts by itself.** The view only moves when the player goes somewhere.
+- **Only two pictures are in memory**, the board's and one corner's. Each takes 50 MB. A corner's is loaded as the walk
+  starts, so more places don't take more memory.
+- **The picture has what stays still, the app draws what moves.** Knobs are in the picture, and the mark on a knob is drawn by
+  the app. Place it with `on_spot` and `press_spot`, measured on the picture when it is 1400 wide.
+- **The guitar keeps every press in its area** (the `NECK_SLOT` surface). Lay that area where no words are. `press` in
+  `station_tests.blood` fails if a control lies in it. Also press everything once in the running app: the tests don't run
+  the native code.
+- **No control without a job.** If it looks as if it can be pressed, it can.
+- **The way back is always written down**, and Esc does the same.
+
+## Looking at one
+
+    sh tools/look.sh build/look jam recordings
+
+takes each by day, at sunset, at night and in a small window. `--near 0.5` stops the eye halfway, to look at the walk:
+
+    build/Blunder.app/Contents/MacOS/blunder --pretend --open jam --near 0.5
+
+To judge how a walk moves, film it: `sh tools/film.sh <folder> songs|jam|recordings|tune` saves every sixtieth of a second,
+there and back. Look at the frames on both sides of the cut: there must never be words from one place over the other.

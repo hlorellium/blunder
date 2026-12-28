@@ -1,0 +1,186 @@
+/// The practice diary: which days were played and for how long, what was worked on, and what Blunder heard. A day
+/// without playing is an empty square and nothing more. It lies open on the club table.
+namespace blunder
+
+/// How long was played on a day, in seconds.
+@derive(std.Json)
+pub struct PlayDay { day: i64, secs: u64 }
+
+/// Playing goes on for this many seconds after the last thing heard.
+const STILL_PLAYING: f32 = 8.0
+const WEEKS: u64 = 5
+
+pub struct Diary {
+    /// The day that is open, 0 for today, and how many weeks back the calendar is turned.
+    day: i64 = 0
+    back: i64 = 0
+    /// Since something was played, and played time that isn't written down yet.
+    quiet: f32 = 60.0
+    seen_strums: u64 = 0
+    more: f32 = 0.0
+}
+
+pub fn Progress.played(p: Progress, day: i64) -> u64 {
+    for d in p.play_days { if d.day == day { return d.secs } }
+    0
+}
+
+pub fn Progress.keep_play_day(mut p: Progress, day: i64, secs: u64) {
+    for i in 0..p.play_days.len() { if p.play_days[i].day == day { p.play_days[i].secs = std.num.max(p.play_days[i].secs, secs); return } }
+    p.play_days.push(PlayDay { day, secs })
+}
+
+/// Counts the time something is really being played.
+pub fn App.tick_played(mut a: App, dt: f32) {
+    if a.ear.strums != a.diary.seen_strums { a.diary.seen_strums = a.ear.strums; a.diary.quiet = 0.0 }
+    let practising = match a.screen { .Learn => true, .Change => true, .Rhythm => true, .Song => true, .Reading => true, .Jam => true, _ => false }
+    if !practising || !a.mic.active() { a.diary.quiet = 60.0; return }
+    a.diary.quiet += dt
+    if a.diary.quiet > STILL_PLAYING { return }
+    a.diary.more += dt
+    if a.diary.more < 1.0 { return }
+    a.diary.more -= 1.0
+    a.progress.keep_play_day(a.daily.today, a.progress.played(a.daily.today) + 1)
+    a.unsaved = true
+}
+
+/// Whether anything is known of a day.
+pub fn Progress.was_there(p: Progress, day: i64) -> bool {
+    if p.played(day) > 0 { return true }
+    for w in p.log { if w.day == day && day != BEFORE_DAYS { return true } }
+    for d in p.chord_days { if d.day == day { return true } }
+    false
+}
+
+pub fn time_words(secs: u64) -> str {
+    let m = (secs + 30) / 60
+    if secs == 0 { "" } else if m == 0 { "less than a minute" } else if m == 1 { "1 minute" } else if m < 60 { "$m minutes" } else { "${m / 60} h ${m % 60} min" }
+}
+
+const WEEKDAYS: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+/// 0 for Monday. The first day of 1970 was a Thursday.
+pub fn weekday(day: i64) -> u64 { ((day + 3) % 7).to_u64() }
+
+pub fn long_date(day: i64) -> str { let (_, m, d) = date_of(day); "${WEEKDAYS[weekday(day)]} $d ${MONTHS[(m - 1).to_u64()]}" }
+
+/// What Blunder heard of a chord on a day.
+pub fn ChordDay.said(d: ChordDay) -> str {
+    let all = d.strums + d.other
+    if all == 0 { return "too unclear to tell" }
+    let out = "right in ${d.strums} of $all"
+    if d.strums > 0 { out = "$out, clean in ${d.clean}" }
+    let fix = d.first_fix()
+    if fix != "" && d.clean * 10 < d.strums * 7 { "$out. Next: $fix" } else { out }
+}
+
+pub fn draw_diary(a: App, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let g = std.num.min(grown(w, h), std.num.min((w - 40.0) / 860.0, (h - 40.0) / 610.0))
+    let day = if a.diary.day == 0 { a.daily.today } else { a.diary.day }
+    v.col("diary", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
+            sheet(mut v, "days", 0, Sheet { w: 420.0, h: 600.0, g, seed: 61, stock: .Leaf(.Left), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => days_page(a, mut v, p, day) }
+            sheet(mut v, "day", 0, Sheet { w: 420.0, h: 600.0, g, seed: 62, stock: .Leaf(.Right), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => day_page(a, mut v, p, day) }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Home))
+    v.key(.Left, ui.Mods {}, .DiaryDay(day - 1))
+    v.key(.Right, ui.Mods {}, .DiaryDay(std.num.min(day + 1, a.daily.today)))
+}
+
+priv fn days_page(a: App, mut v: ui.View<Msg>, p: Page, open: i64) {
+    let left: f32 = 34.0
+    let room: f32 = 350.0
+    let today = a.daily.today
+    p.press(mut v, "back", "← blunder", left, 20.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
+    let _ = p.write(mut v, "t", "Diary", left, 48.0, 200.0, 40.0, .Marker, c_ink())
+    // The last row is this week, or as many weeks ago as was turned.
+    let first = today - weekday(today).to_i64() - 7 * (WEEKS.to_i64() - 1 + a.diary.back)
+    let (days, secs) = (0u64, 0u64)
+    for i in 0..WEEKS * 7 { let d = first + i.to_i64(); if a.progress.was_there(d) { days += 1; secs += a.progress.played(d) } }
+    let sum = if days == 0 { "Nothing here yet" } else { "$days ${if days == 1 { "day" } else { "days" }}${if secs > 0 { ", ${time_words(secs)}" } else { "" }}" }
+    let _ = p.write(mut v, "sum", sum, left, 96.0, 230.0, 17.0, .Pencil, c_ink_dim())
+    p.press(mut v, "older", "‹ earlier", left + 210.0, 94.0, 16.0, .Marker, c_ink_dim(), false, .DiaryTurn(1))
+    if a.diary.back > 0 { p.press(mut v, "newer", "later ›", left + 290.0, 94.0, 16.0, .Marker, c_ink_dim(), false, .DiaryTurn(-1)) }
+    let cell = room / 7.0
+    let top: f32 = 150.0
+    let tall: f32 = 47.0
+    for i in 0..7u64 { p.write_mid(mut v, "wd$i", part(WEEKDAYS[i], 0, 2), left + cell * (i.to_f32() + 0.5), 128.0, cell, 14.0, .Pencil, c_ink_dim()) }
+    p.draw(mut v, "marks") { mut m =>
+        for i in 0..WEEKS * 7 {
+            let d = first + i.to_i64()
+            let (x, y) = (left + cell * ((i % 7).to_f32() + 0.5), top + tall * (i / 7).to_f32() + 14.0)
+            if a.progress.was_there(d) {
+                // The longer it was, the bigger the spot, up to half an hour.
+                let r = 11.0 + 7.0 * std.num.min(1.0, a.progress.played(d).to_f32() / 1800.0)
+                m.dot(x, y, r, c_paper_gold())
+            }
+            if d == open { m.ring(x, y, 20.5, 1.8, c_ink()) }
+        }
+    }
+    for i in 0..WEEKS * 7 {
+        let d = first + i.to_i64()
+        if d > today { continue }
+        let (_, month, n) = date_of(d)
+        let (x, y) = (left + cell * (i % 7).to_f32(), top + tall * (i / 7).to_f32())
+        p.write_mid(mut v, "d$i", if n == 1 { part(MONTHS[(month - 1).to_u64()], 0, 3) } else { "$n" }, x + cell * 0.5, y + 6.0, cell, 16.0, .Marker, if a.progress.was_there(d) { c_ink() } else { c_ink_dim() })
+        p.band(mut v, "z$i", x + 3.0, y - 5.0, cell - 6.0, tall - 8.0, false, .DiaryDay(d))
+    }
+    let y: f32 = 404.0
+    p.draw(mut v, "rule") { mut m => m.line(left, y, left + room, y, 1.2, c_ink_dim().with_alpha(0.5)) }
+    let _ = p.write(mut v, "now", "Where you are", left, y + 16.0, room, 21.0, .Marker, c_ink())
+    let (solid, some, coming) = (Vec.new<str>(), Vec.new<str>(), Vec.new<str>())
+    for c in a.my_chords() { match a.standing(c) { .Solid => solid.push(chord_name(c)), .Shape => some.push(chord_name(c)), .Coming => coming.push(chord_name(c)), .New => {} } }
+    let none = solid.is_empty() && some.is_empty() && coming.is_empty()
+    let at = y + 48.0
+    for (key, words, names, ink) in [("solid", "Solid", solid, c_ink_green()), ("some", "Right chord, not clean yet", some, club_blue()), ("coming", "Coming along", coming, c_ink_dim())] {
+        if names.is_empty() { continue }
+        let _ = p.write(mut v, key, "$words: ${and_list(names)}", left, at, room, 17.0, .Marker, ink)
+        at += 25.0
+    }
+    if none { let _ = p.write_all(mut v, "none", if a.relistening { "Listening to your earlier recordings…" } else { "Play a few chords, and I'll keep track of them here." }, left, at, room, 16.0, .Pencil, c_ink_dim()); return }
+    if a.daily_song() is .Some(i) {
+        let song = a.songs[i].song
+        let (yours, all) = a.bars_yours(song)
+        if a.heard_of(song) && all > 0 { let _ = p.write(mut v, "song", "${song.title}: you have the chords for $yours of $all bars", left, at + 6.0, room, 16.0, .Marker, c_ink()) }
+    }
+}
+
+priv fn day_page(a: App, mut v: ui.View<Msg>, p: Page, day: i64) {
+    let left: f32 = 38.0
+    let room: f32 = 346.0
+    let _ = p.write(mut v, "date", long_date(day), left, 46.0, room, 27.0, .Marker, c_ink())
+    if !a.progress.was_there(day) { let _ = p.write(mut v, "none", if day == a.daily.today { "Nothing played yet today." } else { "No guitar this day." }, left, 86.0, room, 17.0, .Pencil, c_ink_dim()); return }
+    let time = time_words(a.progress.played(day))
+    let _ = p.write(mut v, "time", if time == "" { "I wasn't counting minutes yet" } else { "$time of playing" }, left, 84.0, room, 17.0, .Pencil, c_ink_dim())
+    let y: f32 = 122.0
+    let n: u64 = 0
+    for w in a.progress.log {
+        if w.day != day || n >= 10 { continue }
+        if n == 0 { let _ = p.write(mut v, "did", "What you worked on", left, y, room, 20.0, .Marker, c_ink()); y += 29.0 }
+        // Two next to each other.
+        let x = left + (n % 2).to_f32() * room * 0.5
+        if w.well { p.draw(mut v, "tick$n") { mut m => m.pencil_tick(x, y + 2.0, 11.0, 5 + n, c_ink_green()) } }
+        let _ = p.write(mut v, "did$n", short_title(a, w.id), x + 18.0, y, room * 0.5 - 22.0, 16.0, .Marker, c_ink())
+        if n % 2 == 1 { y += 24.0 }
+        n += 1
+    }
+    if n % 2 == 1 { y += 24.0 }
+    y += 12.0
+    let m: u64 = 0
+    for d in a.progress.chord_days {
+        if d.day != day || m >= (if n > 8 { 4u64 } else { 5u64 }) { continue }
+        let .Some(ix) = chord_of(d.chord) else { continue }
+        if m == 0 { let _ = p.write(mut v, "heard", "What I heard", left, y, room, 20.0, .Marker, c_ink()); y += 29.0 }
+        let _ = p.write(mut v, "h$m", chord_name(ix), left, y, 44.0, 17.0, .Marker, club_blue())
+        y = p.write_all(mut v, "hs$m", d.said(), left + 48.0, y, room - 48.0, 16.0, .Pencil, c_ink()) + 5.0
+        m += 1
+    }
+    let better = a.progress.better_today(a.easy, day)
+    if better.is_empty() { return }
+    y += 10.0
+    let _ = p.write(mut v, "better", "What got better", left, y, room, 20.0, .Marker, c_ink())
+    y += 29.0
+    for i in 0..better.len() { y = p.write_all(mut v, "b$i", better[i], left, y, room, 16.0, .Marker, c_ink_green()) + 6.0 }
+}

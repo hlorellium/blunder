@@ -1,0 +1,264 @@
+/// The chord book. To add a chord, add a line to `CHORDS`: its name, then its frets and fingers from the low E
+/// string to the high E string, written as in a song file (`x` isn't played, finger 0 is none):
+///
+///     chord: Cadd9 x32030 021030
+///
+/// A chord is passed around as a number. Below `CHORDS.len` that is its place in the book. A chord that a song
+/// brings along has its whole name and shape packed into the number, so it needs no list to look it up in.
+namespace blunder
+
+/// A chord shape. `frets` and `fingers` go from the low E string to the high E string.
+/// Fret -1 means the string isn't played; finger 0 means open.
+pub struct Chord {
+    name: str
+    frets: [i64; 6]
+    fingers: [u8; 6]
+    tip: str
+    /// Strings that an easy shape leaves out, but that the full shape has open. They may ring.
+    spare: [bool; 6] = [false; 6]
+}
+
+/// A line in the book. `easy` is a smaller shape for beginners, if there is one.
+pub struct Known {
+    name: str
+    full: str
+    easy: str = ""
+    tip: str = ""
+    easy_tip: str = ""
+}
+
+/// The chords everyone starts with, at the front of the book. Blunder always listens for these. It listens for
+/// the others only when they are asked for, because many of them sound alike.
+pub const BASICS: u64 = 9
+
+/// Easiest first. Progress is kept by name, so a line can move but shouldn't be renamed.
+pub const CHORDS: [Known; 41] = [
+    Known { name: "Em", full: "022000 023000", tip: "Two fingers, every string rings. The friendliest chord there is." },
+    Known { name: "Am", full: "x02210 002310", easy: "xx2210 002310", tip: "Start your strum on the A string.", easy_tip: "Strum the four thinnest strings." },
+    Known { name: "D", full: "xx0232 000132", tip: "Only the four thinnest strings." },
+    Known { name: "C", full: "x32010 032010", easy: "xxx010 000010", tip: "Arch your fingers so the open G string rings.", easy_tip: "One finger. Strum the three thinnest strings." },
+    Known { name: "G", full: "320003 210003", easy: "xxx003 000003", tip: "Bring your wrist forward to reach the low E.", easy_tip: "One finger. Strum the three thinnest strings." },
+    Known { name: "F", full: "xx3211 003211", easy: "xxx211 000211", tip: "Lay your first finger flat across two strings.", easy_tip: "Three thinnest strings, first finger flat across two." },
+    Known { name: "Bm", full: "x24432 013421", easy: "xxx432 000321", tip: "Barre from A to high E at fret 2. Keep the low E silent.", easy_tip: "Three thinnest strings, no barre." },
+    Known { name: "E", full: "022100 023100", easy: "xx2100 002100", tip: "Em plus your first finger.", easy_tip: "Two fingers. Strum the four thinnest strings." },
+    Known { name: "A", full: "x02220 001230", easy: "xx2220 001230", tip: "Three fingers in a row on fret 2.", easy_tip: "Strum the four thinnest strings." },
+    // Open chords.
+    Known { name: "Em7", full: "022030 023040" },
+    Known { name: "Am7", full: "x02010 002010" },
+    Known { name: "Dm", full: "xx0231 000231" },
+    Known { name: "E7", full: "020100 020100" },
+    Known { name: "A7", full: "x02020 002030" },
+    Known { name: "D7", full: "xx0212 000213" },
+    Known { name: "G7", full: "320001 320001" },
+    Known { name: "C7", full: "x32310 032410" },
+    Known { name: "B7", full: "x21202 021304" },
+    Known { name: "Dm7", full: "xx0211 000211" },
+    Known { name: "Bm7", full: "x20202 010203" },
+    Known { name: "Cmaj7", full: "x32000 032000" },
+    Known { name: "Fmaj7", full: "xx3210 003210" },
+    Known { name: "Amaj7", full: "x02120 002130" },
+    Known { name: "Dmaj7", full: "xx0222 000111" },
+    Known { name: "Gmaj7", full: "320002 320001" },
+    Known { name: "Cadd9", full: "x32030 021030" },
+    Known { name: "Asus2", full: "x02200 001200" },
+    Known { name: "Asus4", full: "x02230 001230" },
+    Known { name: "Dsus2", full: "xx0230 000130" },
+    Known { name: "Dsus4", full: "xx0233 000134" },
+    Known { name: "Esus4", full: "022200 023400" },
+    Known { name: "G/B", full: "x20033 010034" },
+    Known { name: "D/F#", full: "200232 100243" },
+    // Barre chords.
+    Known { name: "F#m", full: "244222 134111" },
+    Known { name: "Gm", full: "355333 134111" },
+    Known { name: "Cm", full: "x35543 013421" },
+    Known { name: "C#m", full: "x46654 013421" },
+    Known { name: "G#m", full: "466444 134111" },
+    Known { name: "Bb", full: "x13331 012341" },
+    Known { name: "B", full: "x24442 012341" },
+    Known { name: "F#", full: "244322 134211" },
+]
+
+/// What can follow the root in a chord's name. A song's own chord is stored by its place here.
+const KINDS: [str; 46] = [
+    "", "m", "7", "m7", "maj7", "sus2", "sus4", "add9", "madd9", "6", "m6", "9", "m9", "maj9", "11", "m11", "13", "dim", "dim7", "aug", "5",
+    "7sus4", "7sus2", "6/9", "m7b5", "add11", "7#9", "7b9", "7#5", "7b5", "mmaj7", "sus", "9sus4", "maj7#11", "add4", "add2", "2", "4",
+    "maj", "M7", "min", "min7", "aug7", "maj13", "m13", "maj6",
+]
+const LETTERS: str = "CDEFGAB"
+const LETTER_NOTES: [i64; 7] = [0, 2, 4, 5, 7, 9, 11]
+/// The hand and the diagrams reach this far.
+pub const LAST_FRET: i64 = 7
+
+/// The frets and fingers written as `x32010 032010`, or why they can't be played.
+pub fn read_shape(frets: str, fingers: str) -> ([i64; 6], [u8; 6], str) {
+    let f: [i64; 6] = [-1; 6]
+    let g: [u8; 6] = [0; 6]
+    if frets.len() != 6 { return (f, g, "needs six frets, one for each string, like x32010") }
+    let low: i64 = 99
+    let high: i64 = 0
+    let played: u64 = 0
+    for s in 0..6u64 {
+        let c = frets.byte(s)
+        if c == 'x' || c == 'X' { continue }
+        if c < '0' || c > '9' { return (f, g, "needs frets from 0 to $LAST_FRET, or x for a string that isn't played") }
+        f[s] = (c - '0').to_i64()
+        played += 1
+        if f[s] > 0 { low = std.num.min(low, f[s]); high = std.num.max(high, f[s]) }
+    }
+    if played < 2 { return (f, g, "needs at least two strings") }
+    if high > LAST_FRET { return (f, g, "goes past fret $LAST_FRET, further than Blunder can show") }
+    if high > 0 && high - low > 3 { return (f, g, "stretches over more than four frets") }
+    if fingers.is_empty() { return guess_fingers(f, low) }
+    if fingers.len() != 6 { return (f, g, "needs six fingers, one for each string, like 032010") }
+    for s in 0..6u64 {
+        let c = fingers.byte(s)
+        if c < '0' || c > '4' { return (f, g, "needs fingers from 1 to 4, or 0 for none") }
+        g[s] = c - '0'
+        if (g[s] > 0) != (f[s] > 0) { return (f, g, "needs a finger on every pressed string, and none on the others") }
+        for o in 0..s { if g[o] == g[s] && g[s] > 0 && f[o] != f[s] { return (f, g, "has finger ${g[s]} on two different frets") } }
+    }
+    (f, g, "")
+}
+
+/// One finger for each pressed string, lowest fret first. With more than four, the first finger lies across.
+priv fn guess_fingers(f: [i64; 6], low: i64) -> ([i64; 6], [u8; 6], str) {
+    let g: [u8; 6] = [0; 6]
+    let pressed: u64 = 0
+    for x in f { if x > 0 { pressed += 1 } }
+    let next: u8 = 1
+    if pressed > 4 {
+        for s in 0..6u64 { if f[s] == low { g[s] = 1 } }
+        next = 2
+    }
+    for fret in 1..LAST_FRET + 1 { for s in 0..6u64 {
+        if f[s] != fret || g[s] > 0 { continue }
+        if next > 4 { return (f, g, "needs its fingers written too, like x24442 012341") }
+        g[s] = next
+        next += 1
+    } }
+    (f, g, "")
+}
+
+/// A note at the start of `s`: its place among 21 spellings (C, C#, Cb, D...) and how long it is.
+priv fn root_of(s: str) -> Option<(u64, u64)> {
+    if s.is_empty() { return .None }
+    for i in 0..7u64 {
+        if LETTERS.byte(i) != s.byte(0) { continue }
+        if s.len() > 1 && s.byte(1) == '#' { return .Some((i * 3 + 1, 2)) }
+        if s.len() > 1 && s.byte(1) == 'b' { return .Some((i * 3 + 2, 2)) }
+        return .Some((i * 3, 1))
+    }
+    .None
+}
+
+priv fn root_name(r: u64) -> str { "${LETTERS[r / 3..r / 3 + 1]}${match r % 3 { 1 => "#", 2 => "b", _ => "" }}" }
+priv fn root_note(r: u64) -> i64 { (LETTER_NOTES[r / 3] + (match r % 3 { 1 => 1i64, 2 => 11i64, _ => 0i64 })) % 12 }
+
+/// A chord name in parts: root, kind, and the bass note after a slash (0 for none).
+priv fn name_parts(name: str) -> Option<(u64, u64, u64)> {
+    let .Some((root, at)) = root_of(name) else { return .None }
+    let rest = name[at..name.len()].clone()
+    for k in 0..KINDS.len { if KINDS[k] == rest { return .Some((root, k, 0)) } }
+    for i in 0..rest.len() {
+        if rest.byte(i) != '/' { continue }
+        let bass = rest[i + 1..rest.len()].clone()
+        let .Some((b, n)) = root_of(bass) else { continue }
+        if n != bass.len() { continue }
+        for k in 0..KINDS.len { if KINDS[k] == rest[0..i] { return .Some((root, k, b + 1)) } }
+    }
+    .None
+}
+
+const OWN: u64 = 1u64 << 63
+
+/// The chord with this name and shape, or why there can't be one. In the book if the shape is the book's.
+pub fn own_chord(name: str, frets: str, fingers: str) -> (u64, str) {
+    let (f, g, why) = read_shape(frets, fingers)
+    if why != "" { return (0, "$name $why") }
+    if chord_index(name) is .Some(ix) {
+        let known = shape(ix, false)
+        if known.frets == f && (known.fingers == g || fingers.is_empty()) { return (ix, "") }
+    }
+    let .Some((root, kind, bass)) = name_parts(name) else { return (0, "\"$name\" isn't a chord name I can read") }
+    let out = (root * 22 + bass) * KINDS.len + kind
+    for s in 0..6u64 { out = (out << 5) | (f[s] + 1).to_u64() }
+    for s in 0..6u64 { out = (out << 3) | g[s].to_u64() }
+    (out | OWN, "")
+}
+
+pub fn chord_name(ix: u64) -> str {
+    if ix < CHORDS.len { return CHORDS[ix].name.clone() }
+    let n = (ix & ~OWN) >> 48
+    let bass = n / KINDS.len % 22
+    "${root_name(n / KINDS.len / 22)}${KINDS[n % KINDS.len]}${if bass > 0 { "/${root_name(bass - 1)}" } else { "" }}"
+}
+
+/// The position in the book of the chord called `name`.
+pub fn chord_index(name: str) -> Option<u64> {
+    for i in 0..CHORDS.len { if CHORDS[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn shape(ix: u64, easy: bool) -> Chord {
+    if ix < CHORDS.len {
+        let small = easy && has_easy(ix)
+        let line = if small { CHORDS[ix].easy.clone() } else { CHORDS[ix].full.clone() }
+        let (frets, fingers, _) = read_shape(line[0..6].clone(), line[7..13].clone())
+        let tip = if small { CHORDS[ix].easy_tip.clone() } else { CHORDS[ix].tip.clone() }
+        let spare: [bool; 6] = [false; 6]
+        if small {
+            let (whole, _, _) = read_shape(CHORDS[ix].full[0..6].clone(), CHORDS[ix].full[7..13].clone())
+            for s in 0..6u64 { spare[s] = frets[s] < 0 && whole[s] == 0 }
+        }
+        return Chord { name: CHORDS[ix].name.clone(), frets, fingers, tip: if tip == "" { strum_tip(frets) } else { tip }, spare }
+    }
+    let frets: [i64; 6] = [0; 6]
+    let fingers: [u8; 6] = [0; 6]
+    for s in 0..6u64 {
+        frets[s] = ((ix >> (18 + 5 * (5 - s))) & 31).to_i64() - 1
+        fingers[s] = ((ix >> (3 * (5 - s))) & 7).to_u8()
+    }
+    Chord { name: chord_name(ix), frets, fingers, tip: strum_tip(frets) }
+}
+
+/// The first fret a diagram with room for `rows` frets has to show.
+pub fn Chord.from_fret(c: Chord, rows: i64) -> i64 {
+    let low: i64 = 99
+    let high: i64 = 0
+    for f in c.frets { if f > 0 { low = std.num.min(low, f); high = std.num.max(high, f) } }
+    if high <= rows { 1 } else { low }
+}
+
+/// Where the strum starts, for a chord with nothing more to say.
+priv fn strum_tip(frets: [i64; 6]) -> str {
+    for s in 0..6u64 { if frets[s] >= 0 { return if s == 0 { "Strum all six strings." } else { "Start your strum on the ${STRING_NAMES[s]} string." } } }
+    ""
+}
+
+/// Whether the chord has a smaller shape for beginners. Em and D are played whole from the start.
+pub fn has_easy(ix: u64) -> bool { ix < CHORDS.len && CHORDS[ix].easy != "" }
+
+/// The bass note under the chord, as a MIDI note in the lowest octave of the guitar.
+pub fn chord_root(ix: u64) -> i64 {
+    let pitch: i64 = 4
+    if name_parts(chord_name(ix)) is .Some((root, _, bass)) { pitch = root_note(if bass > 0 { bass - 1 } else { root }) }
+    28 + (pitch + 8) % 12
+}
+
+/// What progress is kept under: the name, and the shape too when it isn't the book's.
+pub fn chord_key(ix: u64) -> str {
+    if ix < CHORDS.len { return chord_name(ix) }
+    let c = shape(ix, false)
+    let out = "${chord_name(ix)}@"
+    for f in c.frets { out.push(if f < 0 { "x" } else { "$f" }) }
+    for f in c.fingers { out.push("$f") }
+    out
+}
+
+pub fn chord_of(key: str) -> Option<u64> {
+    if chord_index(key) is .Some(ix) { return .Some(ix) }
+    let at = key.find("@") ?? key.len()
+    if at + 13 != key.len() { return .None }
+    let (ix, why) = own_chord(key[0..at].clone(), key[at + 1..at + 7].clone(), key[at + 7..at + 13].clone())
+    if why == "" { .Some(ix) } else { .None }
+}

@@ -1,0 +1,121 @@
+/// Tests for level-matching, local song filtering, catalog ranking, pluggable providers, and --check-song.
+namespace blunder
+
+priv fn catalog_app() -> App fails { BadSong } {
+    let easy_song = Entry { slug: "1-easy", path: "", song: parse_song("title: Easy\nartist: Folk\nEm | D\n")?, text: "" }
+    let one_away = Entry { slug: "2-one", path: "", song: parse_song("title: Almost\nartist: Indie\nEm | D | C\n")?, text: "" }
+    let stretch = Entry { slug: "3-hard", path: "", song: parse_song("title: Stretch\nartist: Jazz\nEm | F | Bm | G\n")?, text: "" }
+    let melody = Entry { slug: "4-mel", path: "", song: parse_song("title: Tune\nartist: Bach\n* E4 F4 G4 A4\n")?, text: "" }
+    let p = Progress { done: ["learn:Em", "learn:D"], best: [] }
+    App.new("/nowhere", [stretch, melody, one_away, easy_song], move p, .Muted)
+}
+
+test "song_fit classifies Ready, OneAway, Stretch, and Melody accurately" {
+    let a = catalog_app()?
+    let f_stretch = a.song_fit(a.songs[0].song)
+    let f_mel = a.song_fit(a.songs[1].song)
+    let f_one = a.song_fit(a.songs[2].song)
+    let f_ready = a.song_fit(a.songs[3].song)
+    assert f_ready.fit == .Ready && f_ready.known == 2 && f_ready.total == 2 && f_ready.missing.is_empty()
+    assert f_one.fit == .OneAway && f_one.missing.len() == 1 && f_one.missing[0] == "C"
+    assert f_stretch.fit == .Stretch && f_stretch.missing.len() == 3
+    assert f_mel.fit == .Melody && f_mel.total == 0
+}
+
+test "filter_songs ranks by level and filters by title, artist, chord, and Fit" {
+    let a = catalog_app()?
+    // No query/filter: Ready first, then OneAway, then Stretch, then Melody.
+    let all = a.filter_songs("", .None)
+    assert all.len() == 4
+    assert a.songs[all[0]].slug == "1-easy"
+    assert a.songs[all[1]].slug == "2-one"
+    assert a.songs[all[2]].slug == "3-hard"
+    assert a.songs[all[3]].slug == "4-mel"
+    // Filter by Fit.OneAway
+    let ones = a.filter_songs("", .Some(.OneAway))
+    assert ones.len() == 1 && a.songs[ones[0]].slug == "2-one"
+    // Query by exact chord name ("Bm") or artist ("indie")
+    let with_bm = a.filter_songs("bm", .None)
+    assert with_bm.len() == 1 && a.songs[with_bm[0]].slug == "3-hard"
+    let indie = a.filter_songs("indie", .None)
+    assert indie.len() == 1 && a.songs[indie[0]].slug == "2-one"
+}
+
+test "rank_catalog deduplicates and sorts by fit, missing count, and lyrics" {
+    let a = catalog_app()?
+    let items: Vec<CatalogItem> = [
+        CatalogItem { id: "1", title: "Big", artist: "A", chords: ["Em", "F", "Bm"], has_lyrics: true },
+        CatalogItem { id: "2", title: "Close", artist: "B", chords: ["Em", "D", "Am"], has_lyrics: false },
+        CatalogItem { id: "3", title: "ReadyNoLrc", artist: "C", chords: ["Em", "D"], has_lyrics: false },
+        CatalogItem { id: "4", title: "ReadyLrc", artist: "D", chords: ["Em", "D"], has_lyrics: true },
+        CatalogItem { id: "5", title: "ReadyLrc", artist: "d", chords: ["Em", "D"], has_lyrics: true },
+    ]
+    let ranked = a.rank_catalog(items, .None)
+    assert ranked.len() == 4
+    assert ranked[0].item.id == "4" && ranked[0].fit.fit == .Ready
+    assert ranked[1].item.id == "3" && ranked[1].fit.fit == .Ready
+    assert ranked[2].item.id == "2" && ranked[2].fit.fit == .OneAway
+    assert ranked[3].item.id == "1" && ranked[3].fit.fit == .Stretch
+}
+
+test "external provider search, validated install, and invalid-chart rejection work end-to-end" {
+    provide { std.sys.Host } {
+        let base = "/tmp/blunder-provider-test"
+        let _ = std.sys.Fs.remove_tree(base) catch { _ => {} }
+        std.sys.Fs.make_dir_all(providers_dir(base))?
+        std.sys.Fs.make_dir_all(std.path.join(base, "songs"))?
+
+        // Create a real executable mock provider script.
+        let script = std.path.join(providers_dir(base), "mock.py")
+        let body = """
+#!/usr/bin/env python3
+import json, os, sys
+cmd, req = sys.argv[1], json.loads(sys.argv[2])
+if cmd == "search":
+    print(json.dumps({
+        "items": [
+            {"id": "good-song", "title": "Good Song", "artist": "Test", "chords": ["Em", "D"], "capo": 2, "has_lyrics": True},
+            {"id": "bad-song", "title": "Broken", "artist": "Test", "chords": ["Em"]}
+        ],
+        "error": ""
+    }))
+elif cmd == "install":
+    out_dir, sid = req["out_dir"], req["id"]
+    if sid == "good-song":
+        s = os.path.join(out_dir, "good-song.song")
+        l = os.path.join(out_dir, "good-song.lrc")
+        open(s, "w").write("title: Good Song\\nartist: Test\\ncapo: 2\\nbpm: 80\\nEm | D\\n")
+        open(l, "w").write("[00:00.00]Hello world\\n")
+        print(json.dumps({"ok": True, "files": [s, l], "error": ""}))
+    else:
+        s = os.path.join(out_dir, "bad-song.song")
+        open(s, "w").write("title: Broken\\nNOTACHORD\\n")
+        print(json.dumps({"ok": True, "files": [s], "error": ""}))
+"""
+        std.sys.write_text(script, body)?
+        let chmod = std.sys.command("/bin/chmod")
+        std.sys.arg(mut chmod, "+x")
+        std.sys.arg(mut chmod, script)
+        let _ = std.sys.Process.run(chmod)?
+
+        let a = App.new(base, [], Progress { done: ["learn:Em", "learn:D"], best: [] }, .Muted)
+        a.search_catalog("good", .None, -1)
+        assert a.catalog.error == "" && a.catalog.results.len() == 2
+        assert a.catalog.results[0].item.id == "good-song" && a.catalog.results[0].fit.fit == .Ready
+
+        // Install valid song: succeeds and loads into a.songs with sidecar lyrics + capo.
+        let msg = a.install_catalog_item(script, "good-song")
+        assert msg == "Installed 1 song."
+        assert a.songs.len() == 1 && a.songs[0].song.capo == 2
+
+        // Validate via check_song_file
+        assert check_song_file(std.path.join(std.path.join(base, "songs"), "good-song.song"))? == 0u8
+
+        // Install invalid song: rejected and bad file removed automatically.
+        let bad_msg = a.install_catalog_item(script, "bad-song")
+        assert bad_msg.starts_with("Rejected invalid song")
+        assert !(std.sys.Fs.exists(std.path.join(std.path.join(base, "songs"), "bad-song.song")) ?? true)
+
+        let _ = std.sys.Fs.remove_tree(base) catch { _ => {} }
+    }
+}

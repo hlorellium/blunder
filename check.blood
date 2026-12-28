@@ -1,0 +1,240 @@
+/// Test strums on the player's own guitar: Blunder says what to play, saves each strum under that
+/// label, and shows whether it was judged right. `./validate.sh --engines` scores the same files.
+namespace blunder
+
+/// The label in bench.blood and the string intentionally changed, if any.
+pub struct Prompt { chord: u64, what: str, changed: Option<u64> }
+
+/// One saved strum: whether each engine accepted the chord.
+pub struct Checked {
+    chord: u64, what: str, path: str, accepted: [bool; 3]
+    advice: [bool; 3] = [false; 3]
+}
+
+pub struct Check {
+    strokes: StrokeRun = StrokeRun {}
+    prompts: Vec<Prompt> = []
+    at: u64 = 0
+    /// Sound just before a strum, then the strum itself once `taking`.
+    clip: Vec<f32> = []
+    taking: bool = false
+    seen_strums: u64 = 0
+    /// Seconds before the next strum counts, so that moving the hand doesn't.
+    rest: f32 = 0.0
+    /// How loud the first strum was; much quieter sounds aren't strums.
+    loud: f32 = 0.0
+    said: str = ""
+    results: Vec<Checked> = []
+    /// Which result was played back last.
+    heard: Option<u64> = .None
+    /// The other exercise, where every strum is followed by its single strings (see known.blood).
+    rounds: Rounds = Rounds {}
+}
+
+const LEAD: u64 = 14400
+const CLIP: u64 = 86400
+const PLUCK_CLIP: u64 = 52800
+
+/// A fretted string whose open note isn't in the chord, so lifting its finger can be heard.
+pub fn lift_string(c: Chord) -> Option<u64> {
+    for i in 0..6u64 {
+        let s = 5 - i
+        if c.frets[s] <= 0 { continue }
+        let shared = false
+        for t in 0..6u64 { if c.note(t) is .Some(n) && (n - TUNING[s]) % 12 == 0 { shared = true } }
+        if !shared { return .Some(s) }
+    }
+    .None
+}
+
+pub fn Check.new(ear: Ear) -> Check {
+    let prompts: Vec<Prompt> = []
+    for name in ["Em", "Am", "D", "C", "G"] {
+        let .Some(ix) = chord_index(name) else { continue }
+        for _ in 0..3u64 { prompts.push(Prompt { chord: ix, what: "clean", changed: .None }) }
+        let lift = lift_string(shape(ix, false))
+        if lift is .Some(_) { for _ in 0..2u64 { prompts.push(Prompt { chord: ix, what: "wrong-lifted", changed: lift }) } }
+        if name == "Em" { for _ in 0..2u64 { prompts.push(Prompt { chord: ix, what: "wrong-open", changed: .None }) } }
+    }
+    // Three extra takes test the actual advice, independent of chord acceptance.
+    prompts.push(Prompt { chord: C_MAJOR, what: "hard-muted", changed: .Some(3) })
+    prompts.push(Prompt { chord: C_MAJOR, what: "hard-extra", changed: .Some(0) })
+    prompts.push(Prompt { chord: C_MAJOR, what: "wrong-fret", changed: .Some(4) })
+    Check { prompts: move prompts, seen_strums: ear.strums, rest: 1.0 }
+}
+
+pub fn Check.done(c: Check) -> bool {
+    if c.strokes.on() { return c.at >= c.strokes.plan.len() }
+    if c.rounds.on { c.rounds.at >= c.rounds.chords.len() } else { c.at >= c.prompts.len() }
+}
+
+/// What the board says, and what the hand holds.
+pub fn Check.name(c: Check) -> str {
+    if c.strokes.on() { return if c.done() || c.strokes.plan[c.at].muted { "Mute" } else { "Em" } }
+    if c.rounds.on { chord_name(c.rounds.chord()) } else { c.prompts[std.num.min(c.at, c.prompts.len() - 1)].name() }
+}
+
+pub fn Check.shape(c: Check) -> Chord {
+    if c.strokes.on() { return shape(chord_index("Em") ?? 0, false) }
+    if c.rounds.on { shape(c.rounds.chord(), false) } else { c.prompts[std.num.min(c.at, c.prompts.len() - 1)].shape() }
+}
+
+/// How many strums there are to look back at, and the sound of one.
+pub fn Check.count(c: Check) -> u64 {
+    if c.strokes.on() { return c.strokes.rows.len() }
+    if c.rounds.on { c.rounds.results.len() } else { c.results.len() }
+}
+
+pub fn Check.sound(c: Check, i: u64) -> str {
+    if c.strokes.on() { return "${c.strokes.rows[i].path}.wav" }
+    if c.rounds.on { "${c.rounds.results[i].path}_strum.wav" } else { c.results[i].path.clone() }
+}
+
+/// Drops the sound that is coming in.
+pub fn Check.clear(mut c: Check) {
+    c.taking = false
+    c.clip = []
+    c.rest = 1.0
+    c.said = ""
+}
+
+/// The strums that `engine` judged wrong.
+pub fn Check.missed(c: Check, engine: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..c.results.len() { if !c.results[i].judged_right(engine) { out.push(i) } }
+    out
+}
+
+/// What it's called on the board.
+pub fn Prompt.name(p: Prompt) -> str { if p.what == "wrong-open" { "Open" } else { chord_name(p.chord) } }
+
+/// What the player should hold now.
+pub fn Prompt.shape(p: Prompt) -> Chord {
+    let c = shape(p.chord, false)
+    if p.what == "wrong-open" { c.frets = [0; 6]; c.fingers = [0; 6] }
+    if p.changed is .Some(s) {
+        if p.what == "wrong-fret" { c.frets[s] += 1 }
+        else { c.frets[s] = if p.what == "hard-muted" { -1 } else { 0 }; c.fingers[s] = 0 }
+    }
+    c
+}
+
+pub fn Prompt.say(p: Prompt) -> str {
+    let name = chord_name(p.chord)
+    if p.what == "wrong-open" { return "Strum all six strings open, no fingers" }
+    if p.what == "hard-muted" { return "Hold C and lightly touch the G string to mute it" }
+    if p.what == "hard-extra" { return "Hold C and strum all six strings, including low E" }
+    if p.what == "wrong-fret" { return "Hold C with your index on the B string at fret 2" }
+    if p.changed is .Some(s) { return "Hold $name, but lift finger ${shape(p.chord, false).fingers[s]} off the ${STRING_NAMES[s]} string" }
+    "Strum $name"
+}
+
+/// Listens for the strum asked for. Returns its sound once it's complete.
+pub fn Check.hear(mut c: Check, ear: Ear, samples: [f32], dt: f32) -> Option<Vec<f32>> {
+    if c.done() { return .None }
+    if c.strokes.on() { return c.stroke_audio(ear, samples, dt) }
+    for x in samples { c.clip.push(x) }
+    c.rest = std.num.max(0.0, c.rest - dt)
+    if !c.taking {
+        if c.clip.len() > LEAD {
+            let kept: Vec<f32> = []
+            for i in c.clip.len() - LEAD..c.clip.len() { kept.push(c.clip[i]) }
+            c.clip = move kept
+        }
+        let struck = ear.strums != c.seen_strums
+        c.seen_strums = ear.strums
+        if struck && c.rest <= 0.0 { c.taking = true; c.said = if c.rounds.guided && !c.rounds.plucking() && intent_at(c.rounds.at) == .DampTreble { "Touch the high E to stop it." } else { "Let it ring…" }; c.rounds.trace = PluckTrace {} }
+        return .None
+    }
+    let plucking = c.rounds.plucking()
+    if plucking { c.rounds.trace.observe(ear, c.shape(), c.rounds.string) }
+    if c.clip.len() < (if plucking { PLUCK_CLIP } else { CLIP }) { return .None }
+    c.taking = false
+    c.seen_strums = ear.strums
+    c.rest = if plucking { 0.15 } else { 0.6 }
+    // A muted string is meant to be quiet.
+    if plucking { let clip = c.clip.clone(); c.clip = []; return .Some(move clip) }
+    let sum: f32 = 0.0
+    for i in LEAD..CLIP { sum += c.clip[i] * c.clip[i] }
+    let loud = std.f32.sqrt(sum / (CLIP - LEAD).to_f32())
+    let clip = c.clip.clone()
+    c.clip = []
+    if loud < ear.quiet() || loud < c.loud * 0.25 { c.said = "That was too quiet. Strum once more."; return .None }
+    if c.loud == 0.0 { c.loud = loud }
+    .Some(move clip)
+}
+
+pub fn check_dir(home: str) -> str { std.path.join(home, "test-strums") }
+
+/// Saves the strum under its label, scores it, and moves on.
+pub fn Check.keep(mut c: Check, home: str, clip: Vec<f32>) needs { std.sys.Fs, Network } fails { std.sys.IoError } {
+    if c.strokes.on() { return c.save_stroke(home, clip)? }
+    if c.rounds.on {
+        let (said, last) = c.rounds.take(clip)
+        c.said = if last { "Got it. Relax your hand." } else { said }
+        if last {
+            c.rest = 1.0
+            c.rounds.finish(home)?
+            if c.rounds.guided { c.said = "" }
+        }
+        return
+    }
+    let p = c.prompts[c.at].clone()
+    let dir = check_dir(home)
+    std.sys.Fs.make_dir_all(dir)?
+    let n: u64 = 0
+    let path = ""
+    loop {
+        let suffix = if p.changed is .Some(s) { "_s$s" } else { "" }
+        path = std.path.join(dir, "full-${chord_name(p.chord)}_${p.what}_$n$suffix.wav")
+        if !std.sys.Fs.exists(path)? { break }
+        n += 1
+    }
+    let pcm: Vec<u8> = []
+    push_pcm16(mut pcm, clip.view_of())
+    std.sys.Fs.write_atomic(path, wav_bytes(pcm).view_of())?
+    let accepted: [bool; 3] = [false; 3]
+    let advice: [bool; 3] = [false; 3]
+    for i in 0..ENGINES.len {
+        if p.what.starts_with("hard") || p.what == "wrong-fret" {
+            if first_advice(ENGINES[i], false, p.chord, clip.view_of()) is .Some(a) {
+                advice[i] = a.focus == p.changed && a.matches_label(p.what)
+            }
+        } else { accepted[i] = accepts(ENGINES[i], false, clip.view_of())[p.chord] }
+    }
+    c.results.push(Checked { chord: p.chord, what: p.what.clone(), path: move path, accepted, advice })
+    c.said = "Got it."
+    c.at += 1
+}
+
+/// Goes back to the last strum, dropping the file it just saved.
+pub fn Check.redo(mut c: Check) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if c.strokes.on() { return c.redo_stroke()? }
+    if c.rounds.on { c.clear(); return c.rounds.redo()? }
+    if !c.results.is_empty() {
+        let last = c.results[c.results.len() - 1].clone()
+        c.results.truncate(c.results.len() - 1)
+        std.sys.Fs.remove(last.path)?
+        // Skipped prompts aren't in the results, so step back to the one this strum answered.
+        while c.at > 0 {
+            c.at -= 1
+            if c.prompts[c.at].chord == last.chord && c.prompts[c.at].what == last.what { break }
+        }
+    }
+    c.clear()
+}
+
+/// Leaves out the chord asked for now.
+pub fn Check.skip(mut c: Check) {
+    if c.done() { return }
+    if c.strokes.on() { c.strokes.previous = .None; c.at += 1; c.clear(); return }
+    if c.rounds.on { c.rounds.restart(); c.rounds.at += 1; c.clear(); return }
+    let chord = c.prompts[c.at].chord
+    while !c.done() && c.prompts[c.at].chord == chord { c.at += 1 }
+    c.clear()
+}
+
+pub fn Checked.judged_right(r: Checked, engine: u64) -> bool {
+    if r.what.starts_with("hard") || r.what == "wrong-fret" { return r.advice[engine] }
+    r.accepted[engine] != r.what.starts_with("wrong")
+}

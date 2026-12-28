@@ -1,0 +1,233 @@
+/// The strumming exercise: a board to pick a strum from, and a strip of music taped to the guitar to play it by.
+namespace blunder
+
+/// The strum to start with: the first one the player hasn't got yet.
+pub fn App.next_rhythm(a: App) -> u64 {
+    for i in 0..PATTERNS.len { if !a.progress.has(Step.Rhythm(i).id()) { return i } }
+    0
+}
+
+pub fn draw_rhythm(a: App, mut v: ui.View<Msg>) {
+    if a.rhythm.running { rhythm_playing(a, mut v) } else { rhythm_board(a, mut v) }
+    let (_, back) = a.way_back()
+    v.key(.Escape, ui.Mods {}, if a.rhythm.running { Msg.PlayPause } else { move back })
+    v.key(.Space, ui.Mods {}, .PlayPause)
+}
+
+/// Whether the way on is open: this strum went well today, or earlier.
+priv fn strum_cleared(a: App) -> bool { a.rhythm.done || a.part_well() || (!a.daily.active && a.progress.has(Step.Rhythm(a.rhythm.pattern).id())) }
+
+priv fn rhythm_board(a: App, mut v: ui.View<Msg>) {
+    let r = a.rhythm
+    let pat = PATTERNS[r.pattern]
+    v.stack("plan", ui.Box { h: .Fill }) { mut v =>
+        paper_foot(mut v, a.lands(0), .Center) { mut v =>
+            let on = r.done || (a.daily.active && a.part_well())
+            paper_btn(mut v, "play", if r.total > 0 { "Carry on →" } else { "Play →" }, !on, -0.8, .PlayPause)
+            if r.total > 0 { paper_btn(mut v, "again", "Start over", false, 0.6, .Restart) }
+            if on || a.daily.active { paper_ways(a, mut v, on) }
+        }
+        paper_corner(mut v, a.lands(1)) { mut v =>
+            note(mut v, "how", 322.0, 0.8) { mut n =>
+                n.hang()
+                n.line(pat.name, 26.0, .Marker, c_ink())
+                strum_line(mut n, pat.strum)
+                n.line(pat.tip, 17.0, .Pencil, c_ink_dim())
+            }
+        }
+        on_board(mut v) { mut v =>
+            v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v =>
+                let (words, back) = a.way_back()
+                chalk_btn(mut v, "back", words.lower(), 19.0, c_chalk(), back)
+                if a.daily.active { say(mut v, "part", part_label(a), 15.0, MARKER_FACE, c_chalk_yellow()) }
+            }
+            chalk(mut v, "title", "Rhythm", 66.0, c_chalk())
+            chalk(mut v, "sub", "Strum when the pick reaches an arrow.", 18.0, c_chalk_dim())
+            v.spacer("air", .Hug, .Fixed { pt: 10.0 })
+            chalk_rule(mut v, "r1", 344.0, c_chalk().with_alpha(0.55))
+            for i in 0..PATTERNS.len {
+                if a.daily.active && i != r.pattern { continue }
+                strum_choice(mut v, i, i == r.pattern, a.progress.has(Step.Rhythm(i).id()))
+            }
+            chalk_rule(mut v, "r2", 344.0, c_chalk().with_alpha(0.55))
+            v.row("speeds", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 16.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for sp in [0.7f32, 0.85f32, 1.0f32] {
+                    let pct = (sp * 100.0 + 0.5).to_u64()
+                    speed_btn(mut v, "s$pct", "$pct%", (r.speed - sp).abs() < 0.025, .SetSpeed(sp))
+                }
+                v.space()
+                chalk_btn(mut v, "backing", match a.backing { .Band => "with the band", .Drums => "just drums", .Click => "just a click" }, 17.0, c_chalk_blue(), .CycleBacking)
+            }
+        }
+    }
+}
+
+/// One strum on the board, with its arrows after its name.
+priv fn strum_choice(mut v: ui.View<Msg>, i: u64, on: bool, known: bool) {
+    let ink = if on { c_chalk_yellow() } else { c_chalk() }
+    v.row_ix(i, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+        v.col("mark", ui.Box { w: .Fixed { pt: 24.0 } }) { mut v => if on { chalk(mut v, "on", "→", 18.0, c_chalk_yellow()) } }
+        chalk_btn(mut v, "pick", PATTERNS[i].name, 21.0, ink, .Open(.Rhythm(i)))
+        if known { v.canvas_static("known", ui.Size { w: 26.0, h: 22.0 }) { mut c =>
+            c.line(pt(8.0, 11.0), pt(12.5, 17.0), pen(2.8, c_chalk_yellow()))
+            c.line(pt(12.5, 17.0), pt(22.0, 3.0), pen(2.8, c_chalk_yellow()))
+        } }
+        v.space()
+        v.canvas_static("arrows", ui.Size { w: 122.0, h: 24.0 }) { mut c =>
+            for s in 0..8u64 {
+                let x = 9.0 + s.to_f32() * 15.0
+                let ch = PATTERNS[i].strum.byte(s)
+                if ch == 'D' || ch == 'U' { arrow(mut c, x, 12.0, 8.0, ch == 'D', 2.2, ink) }
+                else { c.line(pt(x - 1.6, 12.0), pt(x + 1.6, 12.0), pen(1.8, c_chalk().with_alpha(0.4))) }
+            }
+        }
+    }
+}
+
+/// A strum in ink with its count above, as in a songbook.
+priv fn strum_line(mut n: Note, strum: str) {
+    let step: f32 = 36.0
+    for s in 0..8u64 { n.beside_if(s > 0); n.cell(COUNTS[s], step - BETWEEN, if s % 2 == 0 { 18.0 } else { 15.0 }, c_ink_dim(), false) }
+    n.draw(step * 8.0 - BETWEEN, 36.0) { mut m =>
+        for s in 0..8u64 {
+            let x = step * s.to_f32() + (step - BETWEEN) * 0.5
+            let ch = strum.byte(s)
+            if ch == 'D' || ch == 'U' { let d: f32 = if ch == 'D' { 13.0 } else { -13.0 }; m.arrow(x, 18.0 - d, x, 18.0 + d, 9.0, 3.0, c_ink()) } else { m.dot(x, 18.0, 1.8, c_ink_dim().with_alpha(0.5)) }
+        }
+    }
+}
+
+const COUNTS: [str; 8] = ["1", "&", "2", "&", "3", "&", "4", "&"]
+
+priv fn arrow(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, down: bool, p: f32, ink: ui.Color) {
+    let d: f32 = if down { 1.0 } else { -1.0 }
+    c.line(pt(x, y - r * d), pt(x, y + r * d), pen(p, ink))
+    c.line(pt(x - r * 0.55, y + r * 0.3 * d), pt(x, y + r * d), pen(p, ink))
+    c.line(pt(x + r * 0.55, y + r * 0.3 * d), pt(x, y + r * d), pen(p, ink))
+}
+
+/// The strip's size in a window of the usual size.
+const STRIP_W: f32 = 900.0
+const STRIP_H: f32 = 162.0
+/// From one eighth to the next, and how many beats before the first one the paper takes over from the last bar.
+const SLOT_W: f32 = 100.0
+const TURN: f32 = 0.5
+
+priv fn c_pick() -> ui.Color { ui.Color.from_rgb(0xe8692au32, 1.0) }
+
+priv fn rhythm_playing(a: App, mut v: ui.View<Msg>) {
+    let r = a.rhythm
+    let (w, h) = (v.width(), v.height())
+    let g = std.num.min((w - 60.0) / STRIP_W, std.num.max(h / 780.0, 0.84))
+    v.stack("playing", ui.Box { h: .Fill }) { mut v =>
+        v.surface("guitar", NECK_SLOT, .Fill, .Fill)
+        v.col("strip-at", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: (w - STRIP_W * g) * 0.5, top: 0.0, right: 0.0, bottom: 36.0 * g } }) { mut v => strum_strip(r, mut v, g) }
+        paper_corner(mut v, a.lands(1)) { mut v =>
+            mic_slip(a, mut v)
+            if strum_cleared(a) { paper_ways(a, mut v, true) } else if a.daily.active && a.fair_try() { paper_ways(a, mut v, false) }
+            if r.streak >= 3 { note(mut v, "run", 0.0, 1.6) { mut n => n.line("${r.streak} in a row", 23.0, .Marker, c_ink_green()) } }
+        }
+        v.col("title-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 30.0 * g, top: 42.0 * g, right: 0.0, bottom: 0.0 } }) { mut v => strum_title(a, mut v, g) }
+    }
+}
+
+/// What's being played and how far along it is, on its own bit of paper.
+priv fn strum_title(a: App, mut v: ui.View<Msg>, g: f32) {
+    let r = a.rhythm
+    let pat = PATTERNS[r.pattern]
+    let count = r.advice()
+    let wide = std.num.max(line_width(mut v, pat.name, 31.0, .Marker), line_width(mut v, count, 17.0, .Marker))
+    let k = Sheet { w: wide + 44.0, h: if a.daily.active { 138.0 } else { 116.0 }, g, seed: 29, lean: -1.8, bend: 0.8 }
+    sheet(mut v, "title", 0, k, .None) { mut v, p =>
+        p.tape(mut v, "tape", k.w * 0.24, -5.0, k.w * 0.72, 3.0, 17.0)
+        let _ = p.write(mut v, "n", pat.name, 21.0, 20.0, k.w, 31.0, .Marker, c_ink())
+        let _ = p.write(mut v, "count", count, 21.0, 52.0, k.w, 17.0, .Marker, if r.missed is .Some(_) && !r.done { terra() } else { c_ink_green() })
+        if a.daily.active { let _ = p.write(mut v, "part", part_label(a), 21.0, 75.0, k.w - 36.0, 15.0, .Pencil, c_ink_dim()) }
+        p.press(mut v, "back", "← pause", 21.0, k.h - 32.0, 16.0, .Marker, c_ink(), false, .PlayPause)
+    }
+}
+
+/// Where a slot's arrow stands along the strip.
+priv fn slot_x(s: f32) -> f32 { STRIP_W * 0.5 + (s - 3.5) * SLOT_W }
+
+/// One bar of music. The pencilled arrows stay on the beat, and the player's own strums are inked in where they
+/// landed. When they land right the ink covers the pencil, and when they don't, the gap shows by how much.
+priv fn strum_strip(r: RhythmDrill, mut v: ui.View<Msg>, g: f32) {
+    let k = Sheet { w: STRIP_W, h: STRIP_H, g, seed: 3, stock: .Torn, lean: -1.8, bend: 0.3 }
+    let strum = PATTERNS[r.pattern].strum
+    let first = std.f32.floor((r.beat + TURN) / BEATS_PER_BAR) * BEATS_PER_BAR
+    let counting = r.beat < 0.0
+    let inks: [ui.Color; 8] = [c_ink(); 8]
+    let shown: [bool; 8] = [false; 8]
+    for s in 0..8u64 {
+        // An inked strum stays until its arrow is about to come round again.
+        shown[s] = r.beat - (r.landed_at[s] - r.landed[s]) < BEATS_PER_BAR - TURN
+        if shown[s] { inks[s] = if r.landed[s].abs() <= ON_BEAT { pine() } else { terra() } }
+    }
+    let y: f32 = 84.0
+    sheet(mut v, "strip", 0, k, .None) { mut v, p =>
+        p.draw(mut v, "lines") { mut m =>
+            for j in 0..5u64 { let at = 62.0 + j.to_f32() * 11.0; m.line(44.0, at, k.w - 44.0, at, 1.8, ui.Color.from_rgb(0xb68a65u32, 0.28)) }
+            m.line(slot_x(3.5), 22.0, slot_x(3.5), 114.0, 2.0, ui.Color.from_rgb(0x996e55u32, 0.36))
+        }
+        p.tape(mut v, "tape-l", -17.0, 19.0, 80.0, -8.0, 26.0)
+        p.tape(mut v, "tape-r", k.w - 82.0, -7.0, k.w + 15.0, 17.0, 26.0)
+        p.draw(mut v, "music") { mut m =>
+            for s in 0..8u64 {
+                let x = slot_x(s.to_f32())
+                let ch = strum.byte(s)
+                if ch != 'D' && ch != 'U' { m.dot(x, y, 3.2, ui.Color.from_rgb(0x9b795du32, 1.0)); continue }
+                m.strum(x, y, ch == 'D', 1.0, if shown[s] || counting { ui.Color.from_rgb(0xaa9176u32, 0.42) } else { c_ink() })
+            }
+            for s in 0..8u64 {
+                if !shown[s] { continue }
+                let x = slot_x(s.to_f32())
+                let off = r.landed[s] * 2.0 * SLOT_W
+                // Two strums close together keep to themselves.
+                let gap: f32 = SLOT_W
+                for o in 0..8u64 { if o != s && shown[o] { gap = std.num.min(gap, (slot_x(o.to_f32()) + r.landed[o] * 2.0 * SLOT_W - x - off).abs()) } }
+                m.strum(x + off, y, strum.byte(s) == 'D', std.num.clamp(gap / 39.0, 0.3, 1.0), inks[s])
+                if r.landed[s].abs() <= ON_BEAT { continue }
+                let under = y + 34.0
+                let d: f32 = if off < 0.0 { 1.0 } else { -1.0 }
+                m.bow(x + off, under, x + off * 0.5, under + 13.0, x, under, 2.2, inks[s])
+                m.line(x, under, x - d * 9.0, under - 1.0, 2.2, inks[s])
+                m.line(x, under, x - d * 4.0, under + 8.0, 2.2, inks[s])
+            }
+        }
+        for s in 0..8u64 {
+            let x = slot_x(s.to_f32())
+            // The count-in is counted on the paper, too.
+            let ticked = counting && s % 2 == 0 && ((r.beat - first) * 2.0 - s.to_f32() - 0.4).abs() < 0.6
+            let size = (if s % 2 == 0 { 29.0f32 } else { 20.0f32 }) * (if ticked { 1.3f32 } else { 1.0f32 })
+            p.write_mid(mut v, "c$s", COUNTS[s], x, 31.0 - size * 0.32, 80.0, size, .Marker, if ticked { c_pick() } else { inks[s] })
+            if shown[s] && r.landed[s].abs() > ON_BEAT { p.write_mid(mut v, "how$s", if r.landed[s] < 0.0 { "early" } else { "late" }, x + r.landed[s] * SLOT_W, 134.0, 70.0, 21.0, .Marker, inks[s]) }
+        }
+        let word = if counting { "Ready in ${std.f32.ceil(-r.beat).to_u64()}" } else if r.total == 0 { "Keep your wrist moving, even where there's no arrow" } else { "" }
+        if word != "" { p.write_mid(mut v, "word", word, k.w * 0.5, 134.0, 640.0, 21.0, .Pencil, c_ink_dim()) }
+        // Where the music is now, in the color of the pick. It never rests, so it isn't kept like the drawings are.
+        v.canvas("now", p.size) { mut c, _ =>
+            let now = slot_x((r.beat - first) * 2.0)
+            c.line(p.at(now, 14.0), p.at(now, y + 32.0), pen(3.2 * g, c_pick()))
+            let top = p.at(now, 9.0)
+            glint(mut c, top.x, top.y, 13.0 * g, c_pick())
+        }
+    }
+}
+
+/// A strum as drawn with a marker, not quite straight. `squeeze` narrows it.
+priv fn Marks.strum(mut m: Marks, x: f32, y: f32, down: bool, squeeze: f32, ink: ui.Color) {
+    let q = 1.25 * squeeze
+    let d: f32 = if down { 1.25 } else { -1.25 }
+    m.line(x - q, y - 20.0 * d, x + q, y + 19.0 * d, 6.0, ink)
+    m.line(x - 12.0 * q, y + 5.0 * d, x + q, y + 20.0 * d, 6.0, ink)
+    m.line(x + q, y + 20.0 * d, x + 12.0 * q, y + 4.0 * d, 6.0, ink)
+}
+
+/// A four-pointed star.
+priv fn glint(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    let q = r * 0.2
+    for (dx, dy) in [(0.0f32, -1.0f32), (0.8f32, 0.0f32), (0.0f32, 1.0f32), (-0.8f32, 0.0f32)] {
+        c.tri(pt(x + dx * r, y + dy * r), pt(x - dy * q, y + dx * q), pt(x + dy * q, y - dx * q), ink, ink, ink, 0u32)
+    }
+}

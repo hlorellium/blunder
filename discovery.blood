@@ -1,0 +1,232 @@
+/// Offline Song Discovery Index, deterministic Capo Optimizer, and "next chord unlock" recommender.
+///
+/// Stores only factual metadata (title, artist, playable chord set, capo, meter, bpm, tags) —
+/// no lyrics or copyrighted arrangements. Loads an optional `<home>/discovery.json` (e.g. built from
+/// open MIR datasets via `tools/build_discovery.py`) alongside the built-in verified starter index.
+namespace blunder
+
+@derive(std.Json)
+pub struct DiscoverySong {
+    title: str
+    artist: str
+    chords: Vec<str>
+    capo: i64 = 0
+    meter: str = "4/4"
+    bpm: u64 = 90
+    feel: str = ""
+    tags: Vec<str> = []
+}
+
+/// A chord the player doesn't know yet, and the songs learning it would immediately unlock.
+pub struct ChordUnlock {
+    chord: str
+    count: u64
+    songs: Vec<str>
+}
+
+/// Guitar-friendly pitch-class names matching Blunder's `CHORDS` book.
+const SHARP_ROOTS: [str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"]
+
+/// Parses a root note prefix (`C`, `F#`, `Bb`) into `(pitch_class 0..11, prefix_len)`.
+priv fn parse_root_pc(s: str) -> Option<(i64, u64)> {
+    if s.is_empty() { return .None }
+    let base: i64 = match s.byte(0) {
+        'C' => 0, 'D' => 2, 'E' => 4, 'F' => 5, 'G' => 7, 'A' => 9, 'B' => 11
+        _ => return .None
+    }
+    if s.len() > 1 && s.byte(1) == '#' { return .Some(((base + 1) % 12, 2)) }
+    if s.len() > 1 && s.byte(1) == 'b' { return .Some(((base + 11) % 12, 2)) }
+    .Some((base, 1))
+}
+
+/// Transposes a chord name (`Bb`, `C#m7`, `D/F#`) by `semitones` (`-12..12`).
+pub fn transpose_chord_name(name: str, semitones: i64) -> Option<str> {
+    let .Some((root, at)) = parse_root_pc(name) else { return .None }
+    let rest = part(name, at, name.len())
+    let new_root = SHARP_ROOTS[((root + semitones) % 12 + 12).to_u64() % 12]
+    let slash = rest.find("/") ?? rest.len()
+    if slash < rest.len() {
+        let qual = part(rest, 0, slash)
+        let bass_str = part(rest, slash + 1, rest.len())
+        let .Some((bass, blen)) = parse_root_pc(bass_str) else { return .None }
+        if blen != bass_str.len() { return .None }
+        let new_bass = SHARP_ROOTS[((bass + semitones) % 12 + 12).to_u64() % 12]
+        return .Some("$new_root$qual/$new_bass")
+    }
+    .Some("$new_root$rest")
+}
+
+/// Playability score of one chord name on acoustic guitar (higher = friendlier open shape).
+priv fn chord_friendliness(name: str) -> i64 {
+    let .Some(ix) = chord_index(name) else { return -15 }
+    if ix < 5 { return 14 }       // Em, Am, D, C, G
+    if ix == 7 || ix == 8 { return 12 } // E, A
+    if ix < BASICS { return 6 }   // F, Bm
+    if ix < 33 { return 9 }       // Open 7ths, sus, add9, Dm, etc.
+    2                             // Barre chords
+}
+
+/// Deterministic Capo Optimizer: tests `capo = 0..=max_capo` and finds the transpose that maps
+/// `chords` onto the friendliest open guitar shapes, preferring lower capos on ties.
+pub fn best_capo(chords: Vec<str>, max_capo: i64) -> (i64, Vec<str>) {
+    let cap = std.num.clamp(max_capo, 0, 12)
+    let best_c: i64 = 0
+    let best_score: i64 = -100000
+    let best_out: Vec<str> = chords.clone()
+    for capo in 0..=cap {
+        let score: i64 = -capo // gentle tie-breaker favoring lower capo
+        let shifted: Vec<str> = []
+        for ch in chords {
+            let t = transpose_chord_name(ch, -capo) ?? ch.clone()
+            score += chord_friendliness(t) * 10
+            shifted.push(t)
+        }
+        if score > best_score {
+            best_score = score
+            best_c = capo
+            best_out = move shifted
+        }
+    }
+    (best_c, best_out)
+}
+
+/// Built-in curated, verified Discovery Index of classic guitar songs (factual metadata only).
+pub fn builtin_discovery() -> Vec<DiscoverySong> {
+    [
+        // 2-chord starters
+        DiscoverySong { title: "A Horse with No Name", artist: "America", chords: ["Em", "D"], capo: 0, meter: "4/4", bpm: 123, feel: "driving folk", tags: ["folk", "rock", "2-chord"] },
+        DiscoverySong { title: "Eleanor Rigby", artist: "The Beatles", chords: ["Em", "C"], capo: 0, meter: "4/4", bpm: 138, feel: "steady quarters", tags: ["rock", "pop", "2-chord"] },
+        DiscoverySong { title: "Dreams", artist: "Fleetwood Mac", chords: ["Fmaj7", "G"], capo: 0, meter: "4/4", bpm: 120, feel: "smooth eighth groove", tags: ["rock", "2-chord"] },
+        DiscoverySong { title: "Born in the U.S.A.", artist: "Bruce Springsteen", chords: ["G", "C"], capo: 4, meter: "4/4", bpm: 122, feel: "driving rock", tags: ["rock", "2-chord"] },
+        DiscoverySong { title: "Jambalaya", artist: "Hank Williams", chords: ["G", "D7"], capo: 0, meter: "4/4", bpm: 130, feel: "boom-chuck", tags: ["country", "2-chord"] },
+        // 3-chord staples
+        DiscoverySong { title: "Three Little Birds", artist: "Bob Marley", chords: ["A", "D", "E"], capo: 0, meter: "4/4", bpm: 74, feel: "reggae offbeat", tags: ["reggae", "3-chord"] },
+        DiscoverySong { title: "Bad Moon Rising", artist: "Creedence Clearwater Revival", chords: ["D", "A", "G"], capo: 0, meter: "4/4", bpm: 178, feel: "upbeat rock", tags: ["rock", "3-chord"] },
+        DiscoverySong { title: "Sweet Home Alabama", artist: "Lynyrd Skynyrd", chords: ["D", "Cadd9", "G"], capo: 0, meter: "4/4", bpm: 98, feel: "southern rock", tags: ["rock", "3-chord"] },
+        DiscoverySong { title: "Leaving on a Jet Plane", artist: "John Denver", chords: ["G", "C", "D"], capo: 0, meter: "4/4", bpm: 102, feel: "campfire strum", tags: ["folk", "3-chord"] },
+        DiscoverySong { title: "This Land Is Your Land", artist: "Woody Guthrie", chords: ["G", "C", "D"], capo: 0, meter: "4/4", bpm: 112, feel: "boom-chuck", tags: ["folk", "3-chord"] },
+        DiscoverySong { title: "Twist and Shout", artist: "The Beatles", chords: ["D", "G", "A"], capo: 0, meter: "4/4", bpm: 125, feel: "upbeat rock", tags: ["rock", "3-chord"] },
+        DiscoverySong { title: "Free Fallin'", artist: "Tom Petty", chords: ["D", "Dsus4", "A"], capo: 3, meter: "4/4", bpm: 84, feel: "open acoustic", tags: ["rock", "capo"] },
+        DiscoverySong { title: "Ring of Fire", artist: "Johnny Cash", chords: ["G", "C", "D"], capo: 0, meter: "4/4", bpm: 105, feel: "boom-chuck", tags: ["country", "3-chord"] },
+        DiscoverySong { title: "Blowin' in the Wind", artist: "Bob Dylan", chords: ["G", "C", "D"], capo: 7, meter: "4/4", bpm: 88, feel: "gentle folk", tags: ["folk", "3-chord", "capo"] },
+        DiscoverySong { title: "Amazing Grace", artist: "Traditional", chords: ["G", "C", "D", "Em"], capo: 0, meter: "3/4", bpm: 80, feel: "waltz", tags: ["folk", "waltz", "3/4"] },
+        // 4-chord classics
+        DiscoverySong { title: "Knockin' on Heaven's Door", artist: "Bob Dylan", chords: ["G", "D", "Am", "C"], capo: 0, meter: "4/4", bpm: 70, feel: "slow campfire", tags: ["folk", "rock", "4-chord"] },
+        DiscoverySong { title: "Zombie", artist: "The Cranberries", chords: ["Em", "C", "G", "D"], capo: 0, meter: "4/4", bpm: 84, feel: "heavy acoustic", tags: ["rock", "90s", "4-chord"] },
+        DiscoverySong { title: "Stand By Me", artist: "Ben E. King", chords: ["G", "Em", "C", "D"], capo: 2, meter: "4/4", bpm: 118, feel: "percussive chuck", tags: ["soul", "pop", "capo", "4-chord"] },
+        DiscoverySong { title: "Wagon Wheel", artist: "Old Crow Medicine Show", chords: ["G", "D", "Em", "C"], capo: 2, meter: "4/4", bpm: 148, feel: "campfire strum", tags: ["country", "folk", "capo", "4-chord"] },
+        DiscoverySong { title: "Good Riddance (Time of Your Life)", artist: "Green Day", chords: ["G", "Cadd9", "D", "Em"], capo: 0, meter: "4/4", bpm: 95, feel: "arpeggio & strum", tags: ["rock", "90s", "4-chord"] },
+        DiscoverySong { title: "Brown Eyed Girl", artist: "Van Morrison", chords: ["G", "C", "D", "Em"], capo: 0, meter: "4/4", bpm: 148, feel: "upbeat pop", tags: ["rock", "pop", "4-chord"] },
+        DiscoverySong { title: "Riptide", artist: "Vance Joy", chords: ["Am", "G", "C", "Fmaj7"], capo: 1, meter: "4/4", bpm: 102, feel: "fast campfire", tags: ["indie", "pop", "capo", "4-chord"] },
+        DiscoverySong { title: "No Woman, No Cry", artist: "Bob Marley", chords: ["C", "G", "Am", "F"], capo: 0, meter: "4/4", bpm: 78, feel: "relaxed groove", tags: ["reggae", "4-chord"] },
+        DiscoverySong { title: "Let It Be", artist: "The Beatles", chords: ["C", "G", "Am", "F"], capo: 0, meter: "4/4", bpm: 72, feel: "ballad", tags: ["rock", "pop", "4-chord"] },
+        DiscoverySong { title: "I'm Yours", artist: "Jason Mraz", chords: ["G", "D", "Em", "C"], capo: 4, meter: "4/4", bpm: 151, feel: "reggae chuck", tags: ["pop", "capo", "4-chord"] },
+        DiscoverySong { title: "Country Roads", artist: "John Denver", chords: ["G", "Em", "D", "C"], capo: 2, meter: "4/4", bpm: 82, feel: "campfire strum", tags: ["country", "folk", "capo", "4-chord"] },
+        DiscoverySong { title: "Wonderwall", artist: "Oasis", chords: ["Em7", "G", "Dsus4", "A7"], capo: 2, meter: "4/4", bpm: 87, feel: "syncopated 16ths", tags: ["rock", "90s", "capo"] },
+        DiscoverySong { title: "Wish You Were Here", artist: "Pink Floyd", chords: ["Em7", "G", "A7", "C", "D"], capo: 0, meter: "4/4", bpm: 62, feel: "slow acoustic", tags: ["rock", "classic"] },
+        // 5-chord & 6/8 / waltz repertoire
+        DiscoverySong { title: "Hurt", artist: "Johnny Cash", chords: ["Am", "C", "D", "G", "F"], capo: 0, meter: "4/4", bpm: 84, feel: "sparse arpeggio", tags: ["folk", "country", "ballad"] },
+        DiscoverySong { title: "House of the Rising Sun", artist: "The Animals", chords: ["Am", "C", "D", "F", "E"], capo: 0, meter: "6/8", bpm: 60, feel: "rolling 6/8", tags: ["folk", "rock", "6/8"] },
+        DiscoverySong { title: "Hallelujah", artist: "Leonard Cohen", chords: ["C", "Am", "F", "G", "E7"], capo: 0, meter: "6/8", bpm: 56, feel: "slow 6/8 arpeggio", tags: ["folk", "ballad", "6/8"] },
+        DiscoverySong { title: "Norwegian Wood", artist: "The Beatles", chords: ["D", "C", "G", "Dm", "Em", "A"], capo: 2, meter: "6/8", bpm: 60, feel: "lilting 6/8", tags: ["folk", "rock", "6/8", "capo"] },
+        DiscoverySong { title: "Mad World", artist: "Gary Jules", chords: ["Em", "G", "D", "A"], capo: 1, meter: "4/4", bpm: 91, feel: "quiet ballad", tags: ["indie", "ballad", "capo"] },
+        DiscoverySong { title: "Fast Car", artist: "Tracy Chapman", chords: ["C", "G", "Em", "D"], capo: 2, meter: "4/4", bpm: 104, feel: "fingerpicking", tags: ["folk", "pop", "capo"] },
+        DiscoverySong { title: "Hotel California", artist: "Eagles", chords: ["Am", "E7", "G", "D", "F", "C", "Dm"], capo: 2, meter: "4/4", bpm: 74, feel: "reggae-rock strum", tags: ["rock", "capo", "stretch"] },
+    ]
+}
+
+/// Loads the Discovery Index: built-in verified songs plus any user-supplied `<home>/discovery.json`.
+pub fn load_discovery(home: str) -> Vec<DiscoverySong> needs { std.sys.Fs } {
+    let out = builtin_discovery()
+    let extra_path = std.path.join(home, "discovery.json")
+    let text = std.sys.Fs.read_text(extra_path) ?? ""
+    if !text.is_empty() {
+        let extra = std.json.decode<Vec<DiscoverySong>>(text) catch { _ => Vec.new<DiscoverySong>() }
+        for d in extra { out.push(d.clone()) }
+    }
+    out
+}
+
+priv fn discovery_matches(d: DiscoverySong, q: str) -> bool {
+    if q.is_empty() { return true }
+    if d.title.lower().contains(q) || d.artist.lower().contains(q) || d.feel.lower().contains(q) || d.meter.lower() == q { return true }
+    for c in d.chords { if c.lower() == q { return true } }
+    for t in d.tags { if t.lower().contains(q) { return true } }
+    false
+}
+
+/// Searches and level-ranks the Discovery Index against the player's known chords.
+pub fn App.discover(a: App, query: str, fit: Option<Fit>) -> Vec<CatalogHit> needs { std.sys.Fs } {
+    let q = query.trim().lower()
+    let items: Vec<CatalogItem> = []
+    for d in load_discovery(a.home) {
+        if !discovery_matches(d, q) { continue }
+        items.push(CatalogItem {
+            id: "${d.artist.lower()}-${d.title.lower()}"
+            title: d.title.clone()
+            artist: d.artist.clone()
+            chords: d.chords.clone()
+            capo: d.capo
+            has_lyrics: false
+            provider: "discovery"
+        })
+    }
+    a.rank_catalog(items, fit)
+}
+
+/// Returns unknown chords ranked by how many Discovery songs each one would immediately unlock.
+/// Example: `ChordUnlock { chord: "F", count: 4, songs: ["Hurt", "Let It Be", ...] }`.
+pub fn App.best_next_chords(a: App) -> Vec<ChordUnlock> needs { std.sys.Fs } {
+    let known = a.known_chord_names()
+    let out: Vec<ChordUnlock> = []
+    for d in load_discovery(a.home) {
+        let m = fit_for_chords(known, d.chords)
+        if m.fit != .OneAway || m.missing.len() != 1 { continue }
+        let ch = m.missing[0].clone()
+        let at = out.len()
+        for i in 0..out.len() { if out[i].chord == ch { at = i } }
+        if at == out.len() {
+            out.push(ChordUnlock { chord: ch, count: 1, songs: [d.title.clone()] })
+        } else {
+            out[at].count += 1
+            out[at].songs.push(d.title.clone())
+        }
+    }
+    // Sort by highest unlock count, then easiest chord in the book.
+    for i in 1..out.len() {
+        let key = out[i].clone()
+        let j = i
+        while j > 0 && unlock_before(key, out[j - 1]) {
+            out[j] = out[j - 1].clone()
+            j -= 1
+        }
+        out[j] = move key
+    }
+    out
+}
+
+priv fn unlock_before(a: ChordUnlock, b: ChordUnlock) -> bool {
+    if a.count != b.count { return a.count > b.count }
+    (chord_index(a.chord) ?? 999) < (chord_index(b.chord) ?? 999)
+}
+
+/// Generates a clean, valid `.song` starter template from factual Discovery metadata
+/// so the player (or an agent) can fill in their personal sheet and `.lrc`.
+pub fn scaffold_song_stub(d: DiscoverySong) -> str {
+    let out = "title: ${d.title}\nartist: ${d.artist}\n"
+    if d.capo > 0 { out.push("capo: ${d.capo}\n") }
+    if d.meter != "4/4" && !d.meter.is_empty() { out.push("time: ${d.meter}\n") }
+    out.push("bpm: ${d.bpm}\n")
+    out.push("\n# Fill in the bars from your sheet, or place a matching .lrc beside this file.\n")
+    out.push("[Verse]\n")
+    if d.chords.is_empty() {
+        out.push("Em | Em | Em | Em\n")
+    } else {
+        for i in 0..d.chords.len() {
+            if i > 0 { out.push(" | ") }
+            out.push(d.chords[i])
+        }
+        out.push("\n")
+    }
+    out
+}

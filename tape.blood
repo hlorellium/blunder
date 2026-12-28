@@ -1,0 +1,116 @@
+/// Sticky tape: each piece has its own roll (translucent Scotch, matte cream masking,
+/// or pale club washi), its own length, width, tilt and cut or hand-torn ends.
+/// It holds up paper that hangs or stands. What lies on the table, and what is there to be pressed, has none.
+namespace blunder
+
+/// Tape from one point of the paper to another. It lies on top, so none of the paper's ink is in it.
+pub fn Page.tape(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, to: f32, end: f32, width: f32) {
+    // Where it is stuck says which piece it is, so no two are cut alike and each stays the same.
+    let seed = (x.abs() * 31.0 + to.abs() * 17.0 + y.abs() * 7.0 + end.abs() * 3.0 + width * 13.0).to_u64()
+    if v.begin_memo(key, ui.Stamp.stamp(((x, y, to, end), width, p.kind))) is .Some(group) {
+        v.canvas_static("tape", p.size) { mut c => lay_tape(mut c, p.at(x, y), p.at(to, end), width * p.surface.scale, p.surface.scale, seed) }
+        v.end_memo(move group)
+    }
+}
+
+/// One piece over the top edge or a top corner, for paper that hangs from it.
+/// The same `seed` is always the same piece, with varied placement, length, width and tilt.
+pub fn Page.hang(p: Page, mut v: ui.View<Msg>, seed: u64) {
+    let w = p.size.w / p.surface.scale
+    let width = 14.0 + 6.5 * fibre_sample(seed, 3)
+    let style = fibre_sample(seed, 5)
+    // About a third of hanging sheets are taped diagonally across a top corner tip;
+    // the rest sit off-center along the top edge with varied length and crookedness.
+    if style > 0.68 && w >= 140.0 {
+        let right_corner = fibre_sample(seed, 6) > 0.5
+        let span = 26.0 + 10.0 * fibre_sample(seed, 4)
+        let drop = 16.0 + 7.0 * fibre_sample(seed, 7)
+        if right_corner {
+            p.tape(mut v, "hang", w - span, -3.5, w + 4.0, drop, width)
+        } else {
+            p.tape(mut v, "hang", -4.0, drop, span, -3.5, width)
+        }
+        return
+    }
+    let base_half = std.num.clamp(w * 0.15, 20.0, 32.0)
+    let half = base_half * (0.78 + 0.48 * fibre_sample(seed, 4))
+    let x = w * (0.37 + 0.26 * fibre_sample(seed, 1))
+    let y = -3.0 + 4.2 * fibre_sample(seed, 7)
+    let tilt = 13.0 * (fibre_sample(seed, 2) - 0.5)
+    p.tape(mut v, "hang", x - half, y - tilt * 0.5, x + half, y + tilt * 0.5, width)
+}
+
+/// A place on the tape: `s` along it from `a`, `t` across it from the middle.
+priv fn tape_at(a: ui.canvas.Pt, dx: f32, dy: f32, s: f32, t: f32) -> ui.canvas.Pt { pt(a.x + dx * s - dy * t, a.y + dy * s + dx * t) }
+
+priv fn lay_tape(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, b: ui.canvas.Pt, width: f32, g: f32, seed: u64) {
+    let long = std.num.max(std.f32.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)), 1.0)
+    let (dx, dy) = ((b.x - a.x) / long, (b.y - a.y) / long)
+    let half = width * 0.5
+    // Three club tape rolls: 0 = yellowed translucent Scotch, 1 = matte cream masking, 2 = pale sage washi.
+    let pick = fibre_sample(seed, 9)
+    let kind: u64 = if pick < 0.52 { 0 } else if pick < 0.85 { 1 } else { 2 }
+    let torn_ends = kind != 0
+    let (from_c, to_c): (ui.Color, ui.Color) = match kind {
+        0 => (ui.Color.from_rgb(0xf8dd9bu32, 0.65 + 0.10 * fibre_sample(seed, 10)), ui.Color.from_rgb(0xefca7eu32, 0.58 + 0.10 * fibre_sample(seed, 10)))
+        1 => (ui.Color.from_rgb(0xf4e6c8u32, 0.86), ui.Color.from_rgb(0xe8d5aeu32, 0.82))
+        _ => (ui.Color.from_rgb(0xd7e1ceu32, 0.78), ui.Color.from_rgb(0xcad6bfu32, 0.74))
+    }
+    let shade = ui.Color.from_rgb(0x5a3418u32, if kind == 1 { 0.17 } else { 0.13 })
+    let low = pt(a.x + 0.6 * g, a.y + 1.6 * g)
+    tape_cut(mut c, low, dx, dy, long, half, g, seed, shade, shade, torn_ends)
+    tape_cut(mut c, a, dx, dy, long, half, g, seed, from_c, to_c, torn_ends)
+
+    if kind == 0 {
+        // Glossy/satin Scotch tape: 1 or 2 varied diagonal sheen streaks + faint roll extrusion lines.
+        let streaks: u64 = if fibre_sample(seed, 15) < 0.42 { 1 } else { 2 }
+        let shine = ui.Color.from_rgb(0xfffdf0u32, 0.24 + 0.16 * fibre_sample(seed, 16))
+        let slant = (2.0 + 3.5 * fibre_sample(seed, 17)) * g * (if fibre_sample(seed, 18) < 0.5 { 1.0f32 } else { -1.0f32 })
+        for i in 0..streaks {
+            let s = long * (0.14 + 0.42 * i.to_f32() + 0.24 * fibre_sample(seed, 20 + i))
+            let wide = g * (2.6 + 6.5 * fibre_sample(seed, 30 + i))
+            let (q, r) = (tape_at(a, dx, dy, s + slant, -half), tape_at(a, dx, dy, s + slant + wide, -half))
+            let (m, n) = (tape_at(a, dx, dy, s - slant, half), tape_at(a, dx, dy, s - slant + wide, half))
+            c.tri_solid(q, r, m, shine, 0u32)
+            c.tri_solid(r, n, m, shine, 0u32)
+        }
+        for i in 0..2u64 {
+            let t = (-0.40 + 0.76 * i.to_f32() + 0.22 * (fibre_sample(seed, 60 + i) - 0.5)) * half
+            c.line(tape_at(a, dx, dy, long * 0.08, t), tape_at(a, dx, dy, long * 0.90, t), pen(0.6 * g, ui.Color.from_rgb(0xfffdf2u32, 0.22)))
+        }
+    } else {
+        // Matte masking / washi tape: subtle fibrous crepe texture along the strip, no plastic glare.
+        let crepe = if kind == 1 { ui.Color.from_rgb(0xb89c78u32, 0.16) } else { ui.Color.from_rgb(0x7c8e78u32, 0.16) }
+        for i in 0..4u64 {
+            let t = (-0.62 + 0.40 * i.to_f32() + 0.16 * (fibre_sample(seed, 64 + i) - 0.5)) * half
+            let s0 = long * (0.04 + 0.12 * fibre_sample(seed, 72 + i))
+            let s1 = long * (0.82 + 0.12 * fibre_sample(seed, 80 + i))
+            c.line(tape_at(a, dx, dy, s0, t), tape_at(a, dx, dy, s1, t), pen(0.75 * g, crepe))
+        }
+    }
+    // Upper edge catch-light and softer lower edge lip.
+    c.line(tape_at(a, dx, dy, 1.0 * g, -half + 0.5 * g), tape_at(a, dx, dy, long - 1.0 * g, -half + 0.5 * g), pen(0.9 * g, ui.Color.from_rgb(0xfffdf0u32, if kind == 0 { 0.62 } else { 0.46 })))
+    c.line(tape_at(a, dx, dy, 1.0 * g, half - 0.4 * g), tape_at(a, dx, dy, long - 1.0 * g, half - 0.4 * g), pen(0.8 * g, ui.Color.from_rgb(0x9a6b35u32, if kind == 0 { 0.28 } else { 0.22 })))
+}
+
+/// The shape of a piece, with independent left and right ends: serrated dispenser
+/// teeth for Scotch tape, or irregular hand-torn facets for masking and washi tape.
+priv fn tape_cut(mut c: ui.canvas.Ctx, a: ui.canvas.Pt, dx: f32, dy: f32, long: f32, half: f32, g: f32, seed: u64, from: ui.Color, to: ui.Color, torn: bool) {
+    let teeth = if torn { 5u64 } else { std.num.clamp((half * 2.0 / (2.9 * g) + 0.5).to_u64(), 4, 13) }
+    // Independent diagonal skew at each end (stronger when torn by hand).
+    let skew_amp = if torn { 5.2 * g } else { 3.2 * g }
+    let (skew_a, skew_b) = (skew_amp * (fibre_sample(seed, 11) - 0.5), skew_amp * (fibre_sample(seed, 12) - 0.5))
+    let (p, q) = (tape_at(a, dx, dy, -skew_a, -half), tape_at(a, dx, dy, long - skew_b, -half))
+    let (r, s) = (tape_at(a, dx, dy, skew_a, half), tape_at(a, dx, dy, long + skew_b, half))
+    c.tri(p, q, r, from, to, from, 0u32)
+    c.tri(q, s, r, to, to, from, 0u32)
+    for i in 0..teeth {
+        let (t, n) = (-1.0 + 2.0 * i.to_f32() / teeth.to_f32(), -1.0 + 2.0 * (i + 1).to_f32() / teeth.to_f32())
+        let mid = (t + n) * 0.5
+        // Independent tooth/tear depths on left vs right ends so no piece looks symmetric.
+        let deep_l = g * (if torn { 0.8 + 2.6 * fibre_sample(seed + 40, i) } else { 1.2 + 1.2 * fibre_sample(seed + 40, i) })
+        let deep_r = g * (if torn { 0.8 + 2.6 * fibre_sample(seed + 85, i) } else { 1.2 + 1.2 * fibre_sample(seed + 85, i) })
+        c.tri_solid(tape_at(a, dx, dy, skew_a * t, half * t), tape_at(a, dx, dy, skew_a * n, half * n), tape_at(a, dx, dy, skew_a * mid - deep_l, half * mid), from, 0u32)
+        c.tri_solid(tape_at(a, dx, dy, long + skew_b * t, half * t), tape_at(a, dx, dy, long + skew_b * n, half * n), tape_at(a, dx, dy, long + skew_b * mid + deep_r, half * mid), to, 0u32)
+    }
+}

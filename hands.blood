@@ -1,0 +1,124 @@
+/// What the player's hand touches when something is pressed, and when that is heard. The sound comes from the thing, not
+/// from the button: chalk on the board, paper on the table, metal on the amp. docs/sounds.md has the rules.
+namespace blunder
+
+pub struct Hands {
+    /// Touched since the last time the speaker was told.
+    now: Vec<Touch> = []
+    last: Option<Touch> = .None
+    seed: u64 = 1
+    /// Seconds since something was pressed. What moves by itself while the player plays stays silent.
+    idle: f32 = 60.0
+    /// Which way the hand went (see `Touch.sound`).
+    lean: f32 = 0.0
+    /// How often in a row the same thing was touched, and seconds since.
+    again: u64 = 0
+    since: f32 = 60.0
+}
+
+/// A thing touched again within this many seconds gets softer: a row of clicks is one movement, not many events.
+const IN_A_ROW: f32 = 0.7
+
+/// How long after a press a thing still moves because of it.
+const FOLLOWS: f32 = 0.6
+
+pub fn App.touch(mut a: App, t: Touch) {
+    a.hands.again = if a.hands.last == .Some(t) && a.hands.since < IN_A_ROW { a.hands.again + 1 } else { 0 }
+    a.hands.since = 0.0
+    a.hands.now.push(t)
+    a.hands.last = .Some(t)
+}
+
+/// Something moved, and it is heard only if the player set it going.
+pub fn App.moved(mut a: App, t: Touch) { if a.hands.idle < FOLLOWS { a.touch(t) } }
+
+/// The thing that is touched to say this, if any. Whatever starts music or listening makes no sound of its own.
+pub fn App.touched(a: App, msg: Msg) -> Option<Touch> {
+    let board = a.screen == .Home && a.home_tab == .Studio
+    match msg {
+        .Go(_) => if a.daily.day_over { .Some(.GuitarDown) } else if board { .Some(.Chalk) } else { .Some(.Card) }
+        .SetTab(_) => .Some(if board && !a.daily.day_over { .Chalk } else { .Card })
+        .StartDaily => .Some(.Chalk)
+        .StudyChange => .Some(.Chalk)
+        .ToggleClub => .Some(.Chalk)
+        .Open(_) => .Some(if board { .Chalk } else { .Card })
+        .JamBpm(bpm) => if bpm != a.jam.bpm { .Some(.Knob) } else { .None }
+        .SetBacking(b) => if b == a.backing { .None } else if a.screen == .Jam { .Some(.Knob) } else { .Some(.Card) }
+        .JamToggle => .Some(.Switch)
+        .TapeKey(_) => .Some(.Key)
+        .StopTake => .Some(.Key)
+        // When it starts, the first thing on the tape would be its own key.
+        .ToggleRecord => if a.recorder.on { .Some(.Key) } else { .None }
+        .OpenTape(_) => .Some(.Cassette)
+        .OpenTake(_) => .Some(.Cassette)
+        .ShowList => .Some(if a.screen == .Review { .Cassette } else { .Card })
+        .DropTape => .Some(.Cassette)
+        .HoldTape => .Some(.Card)
+        .Book(action) => match action { .Browse(_) => .None, .Drag(_, _) => .None, .Section(_, _) => .None, _ => .Some(.Card) }
+        .Read(action) => match action { .Letters(_) => .Some(.Card), .Chords => .Some(.Card), .Book => .Some(.Page), _ => .None }
+        .DiaryDay(d) => if d != a.diary.day { .Some(.Card) } else { .None }
+        .DiaryTurn(_) => .Some(.Page)
+        .AllChords(_) => .Some(.Card)
+        .DailySong(_) => .Some(.Card)
+        .PlayMore => .Some(.Card)
+        .NextStep => .Some(.Card)
+        .WatchChange => .Some(.Card)
+        .PracticeChange => .Some(.Card)
+        .ToggleOptions => .Some(.Card)
+        .ToggleHand => .Some(.Card)
+        .ToggleFocus => .Some(.Card)
+        .ToggleFollow => .Some(.Card)
+        .ToggleAutoSpeed => .Some(.Card)
+        .ToggleSongSheet => .Some(.Page)
+        .ToggleMute => .Some(.Card)
+        .SongTapes => .Some(.Card)
+        .SetEasy(_) => .Some(.Card)
+        .SetMelody(_) => .Some(.Card)
+        .SetMode(_) => .Some(.Card)
+        .SetSpeed(_) => .Some(.Card)
+        .CycleBacking => .Some(.Card)
+        _ => .None
+    }
+}
+
+priv fn way(up: bool) -> f32 { if up { 1.0 } else { -1.0 } }
+
+/// Which way a press goes: 1 in, on or up, -1 back, off or down, 0 neither. Asked before the press does anything.
+pub fn App.leaning(a: App, msg: Msg) -> f32 {
+    match msg {
+        .Go(s) => if s == .Home { -1.0 } else { 0.0 }
+        // Back to the list the song came from.
+        .SetTab(t) => if a.screen != .Home || (t == .Studio && a.home_tab != .Studio) { -1.0 } else { 0.0 }
+        .ShowList => -1.0
+        .StartDaily => 1.0
+        .ToggleClub => way(a.progress.club_off)
+        .JamToggle => way(!a.jam.running)
+        .JamBpm(bpm) => way(bpm > a.jam.bpm)
+        .SetSpeed(s) => way(s > (if a.screen == .Rhythm { a.rhythm.speed } else { a.play.session.speed }))
+        .DiaryTurn(n) => way(n < 0)
+        .ToggleOptions => way(!a.neck.options)
+        .ToggleFocus => way(!a.neck.focus)
+        .ToggleSongSheet => way(!a.play.sheet)
+        .ToggleRecord => -1.0
+        .StopTake => -1.0
+        _ => 0.0
+    }
+}
+
+/// Lets what was touched be heard. A press can touch the same thing in two ways, and that is one sound.
+pub fn App.sound_touches(mut a: App) needs { Sound } {
+    if a.hands.now.is_empty() { return }
+    let heard = a.mic != .Pretend && Sound.wants_touch() != 0i32
+    for i in 0..a.hands.now.len() {
+        let t = a.hands.now[i]
+        let again = false
+        for j in 0..i { if a.hands.now[j] == t { again = true } }
+        if again || !heard { continue }
+        a.hands.seed += 1
+        let sound = t.sound(a.hands.seed, a.hands.lean)
+        let soft = from_db(-2.0 * std.num.min(a.hands.again, 4).to_f32())
+        for i in 0..sound.len() { sound[i] *= soft }
+        Sound.touch(sound)
+    }
+    a.hands.now = []
+}

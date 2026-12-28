@@ -1,0 +1,490 @@
+/// Songs are plain text files, so chords and words are easy to change:
+///
+///     title: My song
+///     artist: Someone
+///     key: G
+///     capo: 2
+///     bpm: 88
+///     strum: D-DU-UDU
+///     chord: Cadd9 x32030 021030
+///     [Verse] @ 0:12.4
+///     Am | C D | Am:2.5 G:1.5 | N.C.
+///     > words for bar 1 | bar 2
+///     * E4 E4 F4 G4 | G4 F4 E4 D4
+///
+/// `|` separates bars. Chords inside a bar share its beats evenly, a dot holds the chord before it
+/// (`Am . . G`), and explicit durations (`Am:2.5 G:1.5`) allow syncopated pushes. `N.C.` or `-` is a
+/// rest with no chord, and `~` after a chord (`G~`) rings once without repeating the strum pattern.
+///
+/// `time: 3/4` or `time: 6/8` above the first bar changes bar length. `capo:` (0–12), `key:`,
+/// `tuning:` (`standard`, `drop-d`, `eb`, `dadgad`, or six notes), `swing:` (0–0.35), and `offset:`
+/// or `[Section] @ mm:ss.xx` anchors build the Beat Map for drift-free `.lrc` lyric sync.
+///
+/// A `strum:` under a `[Section]` applies to that section (`D` down, `U` up, `X` muted chuck,
+/// `b` bass-note pluck, `-` rest). A `>` line holds bar words, and a `*` line holds its melody.
+namespace blunder
+
+/// One chord in time. `beat` counts from the start of the song; `hold` lets a single strum ring.
+@derive(Copy)
+pub struct Hit { chord: u64, beat: f32, beats: f32, bar: u64, hold: bool = false }
+
+/// One melody note in time. `note` is a MIDI note, or -1 for a rest.
+@derive(Copy)
+pub struct Tone { note: i64, beat: f32, beats: f32, bar: u64 }
+
+/// Maps a musical beat to a recording timestamp in seconds, for drift-free lyric/audio sync.
+@derive(Copy)
+pub struct SyncPoint { beat: f32, secs: f32 }
+
+/// One timed word or syllable in a lyric phrase.
+pub struct Word { text: str, beat: f32, beats: f32 }
+
+/// A vocal phrase on the song's beat timeline (may start on a pickup beat and span barlines).
+pub struct Phrase { beat: f32, beats: f32, words: Vec<Word> }
+
+pub struct Bar { section: str, words: str, strum: str = "" }
+
+/// How long a bar is. `beats` are quarter notes, as everywhere in the app; a strum has one slot for each eighth
+/// note, and the foot taps every `pulse` slots.
+@derive(Copy)
+pub struct Meter { beats: f32 = 4.0, slots: u64 = 8, pulse: u64 = 2 }
+
+pub const WALTZ: Meter = Meter { beats: 3.0, slots: 6, pulse: 2 }
+pub const SIX_EIGHT: Meter = Meter { beats: 3.0, slots: 6, pulse: 3 }
+
+/// The beat that bar `bar` starts on.
+pub fn Meter.start(m: Meter, bar: u64) -> f32 { bar.to_f32() * m.beats }
+
+/// The bar that `beat` is in.
+pub fn Meter.bar(m: Meter, beat: f32) -> u64 { (std.num.max(beat, 0.0) / m.beats).to_u64() }
+
+/// The beats to count before the first bar: one bar, or two of the short 6/8 ones.
+pub fn Meter.count_in(m: Meter) -> f32 { if m.pulse == 3 { m.beats * 2.0 } else { m.beats } }
+
+/// How many taps of the foot are left in `beats`.
+pub fn Meter.taps(m: Meter, beats: f32) -> u64 { std.f32.ceil(std.num.max(beats, 0.0) * 2.0 / m.pulse.to_f32()).to_u64() }
+
+/// Whether the bar is felt in two halves. A waltz isn't.
+pub fn Meter.halves(m: Meter) -> bool { m.slots / m.pulse % 2 == 0 }
+
+/// The strum of a song that doesn't give one: down on every tap.
+pub fn Meter.plain_strum(m: Meter) -> str {
+    let out = ""
+    for s in 0..m.slots { out.push(if s % m.pulse == 0 { "D" } else { "-" }) }
+    out
+}
+
+pub struct Song {
+    title: str = ""
+    artist: str = ""
+    key: str = ""
+    capo: i64 = 0
+    tuning: [i64; 6] = TUNING
+    swing: f32 = 0.0
+    /// Quarter notes a minute. The file counts taps of the foot, which are longer in 6/8.
+    bpm: f32 = 80.0
+    meter: Meter = Meter {}
+    /// One place for each eighth note of a bar: `D` down, `U` up, `X` chuck, `b` bass, `-` rest.
+    strum: str = "D-D-D-D-"
+    bars: Vec<Bar> = []
+    hits: Vec<Hit> = []
+    tones: Vec<Tone> = []
+    /// Optional beat↔second anchors for syncing `.lrc` lyrics or recordings without tempo drift.
+    sync: Vec<SyncPoint> = []
+    /// Unified beat-timed vocal phrases (populated from inline `>` lines or sidecar `.lrc`).
+    lyrics: Vec<Phrase> = []
+}
+
+pub struct BadSong { line: u64, why: str }
+
+/// A bar of the strumming lessons and the jam, which are in 4/4.
+pub const BEATS_PER_BAR: f32 = 4.0
+
+/// Parses `mm:ss.xx`, `m:ss`, or plain `ss.xx` seconds into a non-negative timestamp.
+pub fn parse_timestamp(raw: str) -> Option<f32> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    let sep = s.find(":") ?? s.len()
+    if sep < s.len() {
+        let mins = std.num.parse_u64(part(s, 0, sep)) ?? 10000
+        let secs = std.num.parse_f64(part(s, sep + 1, s.len())) ?? -1.0
+        if mins > 999 || !(secs >= 0.0 && secs < 60.0) { return .None }
+        return .Some(mins.to_f32() * 60.0 + secs.to_f32())
+    }
+    let secs = std.num.parse_f64(s) ?? -1.0
+    if !(secs >= 0.0 && secs < 36000.0) { return .None }
+    .Some(secs.to_f32())
+}
+
+/// Parses a tuning preset (`standard`, `drop-d`, `eb`, `dadgad`) or six space-separated notes.
+pub fn parse_tuning(raw: str) -> Option<[i64; 6]> {
+    let low = raw.trim().lower()
+    if low == "standard" || low == "eadgbe" { return .Some(TUNING) }
+    if low == "drop-d" || low == "drop d" || low == "dadgbe" { return .Some([38, 45, 50, 55, 59, 64]) }
+    if low == "eb" || low == "half-step-down" || low == "d#" { return .Some([39, 44, 49, 54, 58, 63]) }
+    if low == "dadgad" { return .Some([38, 45, 50, 55, 57, 62]) }
+    let w = words_of(raw.trim())
+    if w.len() != 6 { return .None }
+    let out: [i64; 6] = [0; 6]
+    for i in 0..6u64 {
+        let .Some(n) = parse_note(w[i]) else { return .None }
+        out[i] = n
+    }
+    .Some(out)
+}
+
+/// The MIDI note written as `F#4`, `Bb3` or `C4`.
+pub fn parse_note(s: str) -> Option<i64> {
+    if s.len() < 2 { return .None }
+    let base: i64 = match s.byte(0) {
+        'C' => 0, 'D' => 2, 'E' => 4, 'F' => 5, 'G' => 7, 'A' => 9, 'B' => 11
+        _ => return .None
+    }
+    let at: u64 = 1
+    if s.byte(1) == '#' { base += 1; at = 2 } else if s.byte(1) == 'b' { base -= 1; at = 2 }
+    if at + 1 != s.len() { return .None }
+    let octave = s.byte(at)
+    if octave < '0' || octave > '8' { return .None }
+    .Some((octave - '0').to_i64() * 12 + 12 + base)
+}
+
+priv fn parse_tone(word: str) -> Option<(i64, f32)> {
+    let last = word.byte(word.len() - 1)
+    let scale: f32 = match last { 'e' => 0.5, 'h' => 2.0, 'w' => 4.0, 'd' => 1.5, _ => 0.0 }
+    let beats: f32 = if scale > 0.0 { scale } else { 1.0 }
+    let body = part(word, 0, if scale > 0.0 { word.len() - 1 } else { word.len() })
+    if body == "R" { return .Some((-1, beats)) }
+    if parse_note(body) is .Some(n) { .Some((n, beats)) } else { .None }
+}
+
+/// An owned copy of `s[from..to]`.
+priv fn part(s: str, from: u64, to: u64) -> str { s[from..to].clone() }
+
+priv fn words_of(cell: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in cell.split(" ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+priv fn valid_strum(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != 'D' && c != 'U' && c != 'X' && c != 'b' && c != '-' { return false }
+    }
+    true
+}
+
+/// Splits a bar token like `Am~:2.5` into `(name, hold, optional_beats)`.
+priv fn parse_bar_token(tok: str, line: u64) -> (str, bool, Option<f32>) fails { BadSong } {
+    let body = tok.clone()
+    let dur: Option<f32> = .None
+    let at = tok.find(":") ?? tok.len()
+    if at < tok.len() {
+        body = part(tok, 0, at)
+        let d = std.num.parse_f64(part(tok, at + 1, tok.len())) ?? -1.0
+        if !(d > 0.0 && d <= 16.0) { fail BadSong { line, why: "bad duration in $tok" } }
+        dur = .Some(d.to_f32())
+    }
+    let hold = body.ends_with("~") && body.len() > 1
+    if hold { body = part(body, 0, body.len() - 1) }
+    (body, hold, dur)
+}
+
+/// Appends one bar's inline words as a timed `Phrase` on the song's beat timeline.
+priv fn push_bar_phrase(mut song: Song, bar: u64, text: str) {
+    let w = words_of(text)
+    if w.is_empty() { return }
+    let b0 = song.meter.start(bar)
+    let dur = song.meter.beats
+    let step = dur / w.len().to_f32()
+    let out: Vec<Word> = []
+    for i in 0..w.len() { out.push(Word { text: w[i].clone(), beat: b0 + i.to_f32() * step, beats: step }) }
+    song.lyrics.push(Phrase { beat: b0, beats: dur, words: move out })
+}
+
+pub fn parse_song(text: str) -> Song fails { BadSong } {
+    let song = Song {}
+    let own: Vec<(str, u64)> = []
+    // Each strum with the section it is for, and its line.
+    let strums: Vec<(str, str, u64)> = []
+    // Deferred section sync points `(bar, secs)` converted to beats once `time:` is known.
+    let raw_sync: Vec<(u64, f32)> = []
+    let section = ""
+    // Where the latest row of chords or notes starts, for the words that follow it.
+    let row: u64 = 0
+    let row_has_chords = false
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            let close = line.find("]") ?? 0
+            if close == 0 { fail BadSong { line: n, why: "section header is missing ]" } }
+            section = part(line, 1, close).trim()
+            let rest = part(line, close + 1, line.len()).trim()
+            if rest.starts_with("@") {
+                let ts = part(rest, 1, rest.len()).trim()
+                let .Some(secs) = parse_timestamp(ts) else { fail BadSong { line: n, why: "I can't read the time $ts" } }
+                raw_sync.push((song.bars.len(), secs))
+            } else if !rest.is_empty() {
+                fail BadSong { line: n, why: "unexpected text after section header: $rest" }
+            }
+            continue
+        }
+        if line.starts_with(">") {
+            let i = row
+            for cell in part(line, 1, line.len()).split("|") {
+                let words = cell.trim()
+                if i < song.bars.len() {
+                    song.bars[i].words = words.clone()
+                    push_bar_phrase(mut song, i, words)
+                }
+                i += 1
+            }
+            continue
+        }
+        if line.starts_with("*") {
+            // A melody under a chord row shares its bars; otherwise it makes new ones.
+            let shares = row_has_chords
+            if !shares { row = song.bars.len() }
+            let bar = row
+            for cell in part(line, 1, line.len()).split("|") {
+                if bar >= song.bars.len() { song.bars.push(Bar { section: section.clone(), words: "" }) }
+                let beat = song.meter.start(bar)
+                for w in words_of(cell) {
+                    let (note, beats) = match parse_tone(w) {
+                        .Some(t) => t
+                        .None => fail BadSong { line: n, why: "I don't know the note ${w}" }
+                    }
+                    song.tones.push(Tone { note, beat, beats, bar })
+                    beat += beats
+                }
+                bar += 1
+            }
+            row_has_chords = false
+            continue
+        }
+        // Only treat `key: value` as a header when the part before `:` has no spaces or `|`
+        // (so chord bars with explicit durations like `Am:2.5 G:1.5` parse as chord rows).
+        let is_header = false
+        let at = line.find(":") ?? line.len()
+        if at < line.len() {
+            let head = part(line, 0, at).trim()
+            if !head.is_empty() && !head.contains(" ") && !head.contains("|") && chord_index(head) is .None && head != "N.C." && head != "-" && !head.ends_with("~") {
+                let is_own = false
+                for (name, _) in own { if name == head { is_own = true } }
+                if !is_own { is_header = true }
+            }
+        }
+        if is_header {
+            let at = line.find(":") ?? 0
+            let key = part(line, 0, at).trim()
+            let value = part(line, at + 1, line.len()).trim()
+            if key == "title" { song.title = value }
+            else if key == "artist" { song.artist = value }
+            else if key == "key" { song.key = value }
+            else if key == "capo" {
+                let c = std.num.parse_i64(value) ?? -1
+                if c < 0 || c > 12 { fail BadSong { line: n, why: "capo must be from 0 to 12" } }
+                song.capo = c
+            } else if key == "tuning" {
+                let .Some(t) = parse_tuning(value) else { fail BadSong { line: n, why: "I don't know the tuning $value" } }
+                song.tuning = t
+            } else if key == "swing" {
+                let sw = std.num.parse_f64(value) ?? -1.0
+                if !(sw >= 0.0 && sw <= 0.35) { fail BadSong { line: n, why: "swing must be from 0 to 0.35" } }
+                song.swing = sw.to_f32()
+            } else if key == "offset" || key == "lrc_offset" {
+                let .Some(secs) = parse_timestamp(value) else { fail BadSong { line: n, why: "I can't read the offset $value" } }
+                raw_sync.push((0, secs))
+            } else if key == "strum" {
+                strums.push((section.clone(), value, n))
+            } else if key == "time" {
+                if !song.bars.is_empty() { fail BadSong { line: n, why: "time has to come before the first bar" } }
+                if value == "4/4" { song.meter = Meter {} }
+                else if value == "3/4" { song.meter = WALTZ }
+                else if value == "6/8" { song.meter = SIX_EIGHT }
+                else { fail BadSong { line: n, why: "I can count 4/4, 3/4 and 6/8, but not ${value}" } }
+            } else if key == "bpm" {
+                let bpm = std.num.parse_f64(value) ?? 0.0
+                if bpm < 20.0 || bpm > 300.0 { fail BadSong { line: n, why: "bpm must be from 20 to 300" } }
+                song.bpm = bpm.to_f32()
+            } else if key == "chord" {
+                let w = words_of(value)
+                if w.len() < 2 || w.len() > 3 { fail BadSong { line: n, why: "a chord needs its name and frets, like Cadd9 x32030" } }
+                let (ix, wrong) = own_chord(w[0], w[1], if w.len() > 2 { w[2].clone() } else { "" })
+                if wrong != "" { fail BadSong { line: n, why: move wrong } }
+                own.push((w[0].clone(), ix))
+            } else { fail BadSong { line: n, why: "I don't know the setting ${key}" } }
+            continue
+        }
+        row = song.bars.len()
+        row_has_chords = true
+        for cell in line.split("|") {
+            let names = words_of(cell)
+            if names.is_empty() { continue }
+            let bar = song.bars.len()
+            let has_explicit = false
+            for tok in names { if tok.contains(":") { has_explicit = true } }
+            if has_explicit {
+                let cursor = song.meter.start(bar)
+                let used: f32 = 0.0
+                let unsized: u64 = 0
+                for tok in names {
+                    let (_, _, dur) = parse_bar_token(tok, n)?
+                    if dur is .Some(d) { used += d } else { unsized += 1 }
+                }
+                if used > song.meter.beats + 0.02 { fail BadSong { line: n, why: "bar beats add up to more than ${song.meter.beats}" } }
+                let rem = if unsized > 0 { std.num.max(0.0, song.meter.beats - used) / unsized.to_f32() } else { 0.0 }
+                for tok in names {
+                    let (body, hold, dur) = parse_bar_token(tok, n)?
+                    let beats = dur ?? rem
+                    if body != "N.C." && body != "-" {
+                        let found = chord_index(body)
+                        for (name, ix) in own { if name == body { found = .Some(ix) } }
+                        let .Some(chord) = found else {
+                            fail BadSong { line: n, why: "I don't know the chord ${body}. Add a line above it like chord: ${body} x32010" }
+                        }
+                        song.hits.push(Hit { chord, beat: cursor, beats, bar, hold })
+                    }
+                    cursor += beats
+                }
+            } else {
+                let beats = song.meter.beats / names.len().to_f32()
+                let had_hit = false
+                for i in 0..names.len() {
+                    if names[i] == "." {
+                        if i == 0 || !had_hit { fail BadSong { line: n, why: "a bar starts with a chord. A dot only holds the chord before it" } }
+                        let last = song.hits.len() - 1
+                        song.hits[last].beats = song.hits[last].beats + beats
+                        continue
+                    }
+                    let (body, hold, _) = parse_bar_token(names[i], n)?
+                    if body == "N.C." || body == "-" { had_hit = false; continue }
+                    let found = chord_index(body)
+                    for (name, ix) in own { if name == body { found = .Some(ix) } }
+                    let .Some(chord) = found else {
+                        fail BadSong { line: n, why: "I don't know the chord ${body}. Add a line above it like chord: ${body} x32010" }
+                    }
+                    song.hits.push(Hit { chord, beat: song.meter.start(bar) + i.to_f32() * beats, beats, bar, hold })
+                    had_hit = true
+                }
+            }
+            song.bars.push(Bar { section: section.clone(), words: "" })
+        }
+    }
+    if song.bars.is_empty() { fail BadSong { line: n, why: "there are no bars yet" } }
+    // The strums wait until here, because the time may be written after them.
+    song.strum = song.meter.plain_strum()
+    for (place, strum, line) in strums {
+        if strum.len() != song.meter.slots { fail BadSong { line, why: "strum needs ${song.meter.slots} characters${if song.meter.slots == 8 { "" } else { " here, one for each half beat" }}" } }
+        if !valid_strum(strum) { fail BadSong { line, why: "strum can only use D, U, X, b and -" } }
+        if place == "" { song.strum = strum.clone() }
+    }
+    for b in mut song.bars {
+        b.strum = song.strum.clone()
+        for (place, strum, _) in strums { if place != "" && place == b.section { b.strum = strum.clone() } }
+    }
+    // Six eighths have two taps, of three eighths each.
+    song.bpm = song.bpm * song.meter.pulse.to_f32() / 2.0
+    // Finalize beat↔second sync points in beat order.
+    for (bar, secs) in raw_sync { song.sync.push(SyncPoint { beat: song.meter.start(bar), secs }) }
+    for i in 1..song.sync.len() {
+        let key = song.sync[i]
+        let j = i
+        while j > 0 && song.sync[j - 1].beat > key.beat { song.sync[j] = song.sync[j - 1]; j -= 1 }
+        song.sync[j] = key
+    }
+    song
+}
+
+/// The chord hit covering `beat`, if any (none during `N.C.` rests).
+pub fn Song.hit_at(s: Song, beat: f32) -> Option<Hit> {
+    for h in s.hits {
+        if beat >= h.beat - 0.05 && beat < h.beat + h.beats - 0.05 { return .Some(h) }
+    }
+    .None
+}
+
+/// What the strumming hand does at eighth note `slot` of the song: `D`, `U`, `X`, `b` or `-`.
+/// A chord is always strummed where it starts; `N.C.` rests and held (`~`) chords stay silent after attack.
+pub fn Song.stroke(s: Song, slot: u64) -> u8 {
+    let bar = slot / s.meter.slots
+    if bar >= s.bars.len() { return '-' }
+    let at = slot.to_f32() * 0.5
+    let .Some(h) = s.hit_at(at) else { return '-' }
+    let on_attack = (h.beat * 2.0 - slot.to_f32()).abs() < 0.1
+    if h.hold { return if on_attack { 'D' } else { '-' } }
+    let ch = s.bars[bar].strum.byte(slot % s.meter.slots)
+    if ch == 'D' || ch == 'U' || ch == 'X' || ch == 'b' { return ch }
+    if on_attack { return 'D' }
+    '-'
+}
+
+/// Beat time of eighth-note `slot`, with `swing` delaying off-beats (`slot % 2 == 1`).
+pub fn Song.swung_beat(s: Song, slot: u64) -> f32 {
+    slot.to_f32() * 0.5 + (if slot % 2 == 1 { s.swing } else { 0.0 })
+}
+
+/// Converts a recording timestamp in seconds to a fractional beat using `Song.sync` (or `bpm`).
+pub fn Song.beat_of_secs(s: Song, secs: f32) -> f32 {
+    let bps = s.bpm / 60.0
+    if s.sync.is_empty() { return secs * bps }
+    if s.sync.len() == 1 { return s.sync[0].beat + (secs - s.sync[0].secs) * bps }
+    if secs <= s.sync[0].secs { return s.sync[0].beat + (secs - s.sync[0].secs) * bps }
+    let last = s.sync.len() - 1
+    if secs >= s.sync[last].secs { return s.sync[last].beat + (secs - s.sync[last].secs) * bps }
+    for i in 0..last {
+        let (a, b) = (s.sync[i], s.sync[i + 1])
+        if secs >= a.secs && secs <= b.secs && b.secs > a.secs {
+            return a.beat + (secs - a.secs) * (b.beat - a.beat) / (b.secs - a.secs)
+        }
+    }
+    secs * bps
+}
+
+/// Converts a musical beat to recording seconds (inverse of `beat_of_secs`).
+pub fn Song.secs_of_beat(s: Song, beat: f32) -> f32 {
+    let spb = 60.0 / s.bpm
+    if s.sync.is_empty() { return beat * spb }
+    if s.sync.len() == 1 { return s.sync[0].secs + (beat - s.sync[0].beat) * spb }
+    if beat <= s.sync[0].beat { return s.sync[0].secs + (beat - s.sync[0].beat) * spb }
+    let last = s.sync.len() - 1
+    if beat >= s.sync[last].beat { return s.sync[last].secs + (beat - s.sync[last].beat) * spb }
+    for i in 0..last {
+        let (a, b) = (s.sync[i], s.sync[i + 1])
+        if beat >= a.beat && beat <= b.beat && b.beat > a.beat {
+            return a.secs + (beat - a.beat) * (b.secs - a.secs) / (b.beat - a.beat)
+        }
+    }
+    beat * spb
+}
+
+/// Active lyric phrase at `beat`, if any.
+pub fn Song.phrase_at(s: Song, beat: f32) -> Option<u64> {
+    for i in 0..s.lyrics.len() {
+        let p = s.lyrics[i]
+        if beat >= p.beat - 0.05 && beat < p.beat + p.beats { return .Some(i) }
+    }
+    .None
+}
+
+/// Active `(phrase_index, word_index)` at `beat`, if any.
+pub fn Song.word_at(s: Song, beat: f32) -> Option<(u64, u64)> {
+    let .Some(pi) = s.phrase_at(beat) else { return .None }
+    let words = s.lyrics[pi].words
+    for wi in 0..words.len() {
+        if beat >= words[wi].beat - 0.05 && beat < words[wi].beat + words[wi].beats { return .Some((pi, wi)) }
+    }
+    .None
+}
+
+pub fn Song.beats(s: Song) -> f32 { s.meter.start(s.bars.len()) }
+
+/// The different chords a song uses, in the order they appear.
+pub fn Song.chords(s: Song) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for h in s.hits { if !out.contains(h.chord) { out.push(h.chord) } }
+    out
+}

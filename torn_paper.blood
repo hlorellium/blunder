@@ -1,0 +1,211 @@
+/// Torn paper, taped down a little askew: its shadow, its light, its edges and its tape. Screens put their own
+/// writing on it with `Askew.at`. Nothing here knows what the paper is for.
+namespace blunder
+
+/// A bit of paper that was put down a little askew. Everything on it is placed by `at`, which turns with it.
+@derive(Copy)
+pub struct Askew { w: f32, h: f32, g: f32 }
+
+pub fn Askew.at(k: Askew, x: f32, y: f32) -> ui.canvas.Pt {
+    let (dx, dy) = ((x - k.w * 0.5) * k.g, (y - k.h * 0.5) * k.g)
+    pt(k.w * 0.5 * k.g + 0.99951 * dx + 0.03141 * dy, k.h * 0.5 * k.g - 0.03141 * dx + 0.99951 * dy)
+}
+
+pub fn Askew.line(k: Askew, mut c: ui.canvas.Ctx, x: f32, y: f32, to: f32, end: f32, p: f32, ink: ui.Color) { c.line(k.at(x, y), k.at(to, end), pen(p * k.g, ink)) }
+
+/// A flat strip from one point to the other: tape, or a bit of torn edge.
+pub fn Askew.strip(k: Askew, mut c: ui.canvas.Ctx, x: f32, y: f32, to: f32, end: f32, p: f32, ink: ui.Color) {
+    let a = k.at(x, y)
+    let b = k.at(to, end)
+    brush(mut c, a.x, a.y, b.x, b.y, p * k.g, ink)
+}
+
+/// A rectangle whose color runs from its left to its right.
+pub fn Askew.wash(k: Askew, mut c: ui.canvas.Ctx, x: f32, y: f32, to: f32, end: f32, left: ui.Color, right: ui.Color) {
+    c.tri(k.at(x, y), k.at(to, y), k.at(x, end), left, right, left, 0u32)
+    c.tri(k.at(to, y), k.at(to, end), k.at(x, end), right, right, left, 0u32)
+}
+
+/// Smooth club paper tone across the askew strip. Uses the same neutral daylight
+/// stock as cut sheets, with a gentle bow in the middle and no stepped bands.
+priv fn askew_tone(u: f32, v: f32) -> ui.Color {
+    let base = ui.Color.from_rgb(0xfff3d9u32, 1.0)
+    let shade = ui.Color.from_rgb(0xdac6b7u32, 1.0)
+    let glint = ui.Color.from_rgb(0xfffef2u32, 1.0)
+    // Smooth cosine arch across the strip's length: slightly lifted in the middle,
+    // softly grounded under the taped ends, with subtle seeded paper undulation.
+    let bow = std.f32.sin(u * 3.14159265)
+    let wave = paper_wave(19, 1.4 * u + 0.5 * v)
+    let depth = std.num.clamp(0.18 * (1.0 - bow) + 0.14 * v + 0.05 * wave, 0.0, 0.45)
+    let sheen = std.num.clamp(0.24 * bow * (1.0 - 0.55 * v), 0.0, 0.40)
+    let a = (1.0 - depth) * (1.0 - sheen)
+    let b = depth * (1.0 - sheen)
+    ui.Color {
+        r: base.r * a + shade.r * b + glint.r * sheen
+        g: base.g * a + shade.g * b + glint.g * sheen
+        b: base.b * a + shade.b * b + glint.b * sheen
+        a: 1.0
+    }
+}
+
+/// The paper itself with its soft shadow, smooth neutral daylight stock and quiet fibres.
+pub fn Askew.leaf(k: Askew, mut v: ui.View<Msg>, inset: f32) {
+    let size = ui.Size { w: k.w * k.g, h: k.h * k.g }
+    let pad = std.num.max(inset, if inset > 0.0 { 13.5f32 } else { 0.0f32 })
+    v.canvas_static("leaf", size) { mut c =>
+        let dark = ui.Color.from_rgb(0x301c3du32, 0.068)
+        for i in 0..7u64 {
+            let r = i.to_f32() * 2.2 - 3.0
+            k.strip(mut c, -r, k.h * 0.5 + 5.5, k.w + r, k.h * 0.5 + 5.5, k.h - pad * 0.4 + r * 2.0, dark)
+        }
+        // Continuous neutral undercoat beneath the smooth surface quads.
+        k.strip(mut c, 0.0, k.h * 0.5, k.w, k.h * 0.5, k.h - pad * 2.0, ui.Color.from_rgb(0xfff3d9u32, 1.0))
+    }
+    v.canvas_static("lit", size) { mut c =>
+        let cols: u64 = 16
+        let rows: u64 = 3
+        for r in 0..rows {
+            let v0 = r.to_f32() / rows.to_f32()
+            let v1 = (r + 1).to_f32() / rows.to_f32()
+            let y0 = pad + (k.h - pad * 2.0) * v0
+            let y1 = pad + (k.h - pad * 2.0) * v1
+            for i in 0..cols {
+                let u0 = i.to_f32() / cols.to_f32()
+                let u1 = (i + 1).to_f32() / cols.to_f32()
+                let x0 = k.w * u0
+                let x1 = k.w * u1
+                let c00 = askew_tone(u0, v0)
+                let c10 = askew_tone(u1, v0)
+                let c01 = askew_tone(u0, v1)
+                let c11 = askew_tone(u1, v1)
+                c.tri(k.at(x0, y0), k.at(x1, y0), k.at(x0, y1), c00, c10, c01, 0u32)
+                c.tri(k.at(x1, y0), k.at(x1, y1), k.at(x0, y1), c10, c11, c01, 0u32)
+            }
+        }
+    }
+    v.canvas_static("fibres", size) { mut c =>
+        let n = std.num.min(96u64, (k.w * k.h / 1100.0).to_u64())
+        for i in 0..n {
+            let u = 0.02 + 0.96 * fibre_sample(19, 520 + 4 * i)
+            let vv = 0.08 + 0.84 * fibre_sample(19, 521 + 4 * i)
+            let x = u * k.w
+            let y = vv * k.h
+            let warp = paper_wave(19, 0.2 * u + 0.8 * vv)
+            let r = fibre_sample(19, 522 + 4 * i)
+            let angle = 0.14 + 0.35 * warp + (r - 0.5) * if i % 7 == 0 { 2.4f32 } else { 0.32f32 }
+            let len = 0.9 + 2.1 * fibre_sample(19, 523 + 4 * i)
+            let ink = if i % 3 == 0 { ui.Color.from_rgb(0xffffffu32, 0.28) } else { ui.Color.from_rgb(0x865b43u32, 0.075 + 0.045 * r) }
+            k.line(mut c, x, y, x + len * std.f32.cos(angle), y + len * std.f32.sin(angle), 0.72, ink)
+        }
+    }
+}
+
+/// The renderer draws about 128 shapes in one picture, so a long edge is split into chunks.
+const TEAR_STEP: f32 = 4.0
+const TEARS: u64 = 24
+
+/// A torn edge along the top, or along the bottom. Domain-warped long pulls, an
+/// asymmetric pale delaminated pulp bevel, and protruding cellulose whiskers.
+pub fn Askew.torn(k: Askew, mut v: ui.View<Msg>, key: str, top: bool, seed: i64) {
+    let y = if top { 0.0f32 } else { k.h }
+    let out = if top { -1.0f32 } else { 1.0f32 }
+    let v_edge = if top { 0.0f32 } else { 1.0f32 }
+    let inner_y = if top { 13.5f32 } else { k.h - 13.5f32 }
+    let n = std.num.max(16u64, std.f32.ceil(k.w / TEAR_STEP).to_u64())
+    let s_u64: u64 = if seed < 0 { (-seed).to_u64() } else { seed.to_u64() }
+    let pale = ui.Color.from_rgb(0xfffcf2u32, 1.0)
+    let size = ui.Size { w: k.w * k.g, h: k.h * k.g }
+    let chunks = (n + TEARS - 1) / TEARS
+    v.stack(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+        // Contact shadow following the bottom torn pulls.
+        if !top {
+            for piece in 0..chunks {
+                v.canvas_static("shade$piece", size) { mut c =>
+                    let from = piece * TEARS
+                    let to = std.num.min(n, from + TEARS)
+                    let ink = ui.Color.from_rgb(0x32192bu32, 0.34)
+                    let clear = ink.with_alpha(0.0)
+                    for i in from..to {
+                        let x0 = std.num.min(k.w, i.to_f32() * TEAR_STEP)
+                        let x1 = std.num.min(k.w, (i + 1).to_f32() * TEAR_STEP)
+                        let y0 = y + out * tear_pull(s_u64, x0)
+                        let y1 = y + out * tear_pull(s_u64, x1)
+                        let a = k.at(x0, y0)
+                        let b = k.at(x1, y1)
+                        let t0 = k.at(x0 - 0.8, y0 + 4.4)
+                        let t1 = k.at(x1 - 0.8, y1 + 4.4)
+                        c.tri(a, b, t0, ink, ink, clear, 0u32)
+                        c.tri(b, t1, t0, ink, clear, clear, 0u32)
+                    }
+                }
+            }
+        }
+        // Surface face up to the ply line and pale delaminated bevel out to the tear.
+        for piece in 0..chunks {
+            v.canvas_static("edge$piece", size) { mut c =>
+                let from = piece * TEARS
+                let to = std.num.min(n, from + TEARS)
+                let lip = ui.Color.from_rgb(0xb89f8du32, if top { 0.24 } else { 0.18 })
+                for i in from..to {
+                    let x0 = std.num.min(k.w, i.to_f32() * TEAR_STEP)
+                    let x1 = std.num.min(k.w, (i + 1).to_f32() * TEAR_STEP)
+                    let o0 = y + out * tear_pull(s_u64, x0)
+                    let o1 = y + out * tear_pull(s_u64, x1)
+                    let p0_raw = o0 - out * tear_bevel(s_u64, x0)
+                    let p1_raw = o1 - out * tear_bevel(s_u64, x1)
+                    let p0 = if top { std.num.min(p0_raw, inner_y - 0.5) } else { std.num.max(p0_raw, inner_y + 0.5) }
+                    let p1 = if top { std.num.min(p1_raw, inner_y - 0.5) } else { std.num.max(p1_raw, inner_y + 0.5) }
+                    let l = askew_tone(x0 / k.w, v_edge)
+                    let r = askew_tone(x1 / k.w, v_edge)
+                    let qin0 = k.at(x0, inner_y)
+                    let qin1 = k.at(x1, inner_y)
+                    let qply0 = k.at(x0, p0)
+                    let qply1 = k.at(x1, p1)
+                    let qout0 = k.at(x0, o0)
+                    let qout1 = k.at(x1, o1)
+                    c.tri(qin0, qin1, qply0, l, r, l, 0u32)
+                    c.tri(qin1, qply1, qply0, r, r, l, 0u32)
+                    c.tri(qply0, qply1, qout0, pale, pale, pale, 0u32)
+                    c.tri(qply1, qout1, qout0, pale, pale, pale, 0u32)
+                    c.line(qply0, qply1, pen(0.65 * k.g, lip))
+                }
+            }
+        }
+        // Protruding pale cellulose whiskers and bevel micro-fibres.
+        let fn_total = std.num.max(16u64, (k.w / 5.5).to_u64())
+        let fchunk: u64 = 52
+        let cross = tear_cross_grain(s_u64)
+        for piece in 0..(fn_total + fchunk - 1) / fchunk {
+            v.canvas_static("whisker$piece", size) { mut c =>
+                let from = piece * fchunk
+                let to = std.num.min(fn_total, from + fchunk)
+                for i in from..to {
+                    let u = (i.to_f32() + 0.15 + 0.70 * fibre_sample(s_u64 + 31, i)) / fn_total.to_f32()
+                    let x = u * k.w
+                    let oy = y + out * tear_pull(s_u64, x)
+                    let bev = tear_bevel(s_u64, x)
+                    let r0 = fibre_sample(s_u64 + 41, i)
+                    let r1 = fibre_sample(s_u64 + 53, i)
+                    let r2 = fibre_sample(s_u64 + 67, i)
+                    if bev > 1.6 && r0 < 0.24 + 0.16 * cross + 0.06 * bev {
+                        let pull = r1 * r1
+                        let len = 0.85 + (1.25 + 0.75 * cross) * pull
+                        let dir = if r2 < 0.5 { -1.0f32 } else { 1.0f32 }
+                        let dx = dir * len * (0.72 + 0.22 * r0)
+                        let dy = out * len * (0.38 + 0.35 * r1)
+                        let a = k.at(x, oy - out * 0.35)
+                        let b = k.at(x + dx, oy + dy)
+                        c.line(a, b, pen((0.55 + 0.25 * r2) * k.g, ui.Color.from_rgb(0xfffbf0u32, 0.24 + 0.20 * (1.0 - pull * 0.5))))
+                    }
+                    if bev > 1.35 && r2 < 0.65 {
+                        let py = oy - out * bev * (0.25 + 0.55 * r1)
+                        let dx = 1.8 + 2.4 * r0
+                        let dy = out * 0.45 * (r2 - 0.5)
+                        k.line(mut c, x, py, std.num.min(k.w, x + dx), py + dy, 0.6, ui.Color.from_rgb(0xcab5a2u32, 0.22 + 0.14 * r0))
+                    }
+                }
+            }
+        }
+    }
+}
+

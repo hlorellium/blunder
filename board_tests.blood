@@ -1,0 +1,72 @@
+namespace blunder
+
+priv fn quiet_app() -> App { App.new("/nowhere", [], Progress { done: [], best: [] }, .Muted) }
+
+test "the chalk has grain where there is writing, and nowhere else" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = quiet_app()
+        assert a.chalk_marks()[0] == BOARD_H
+        a.update(.SetTab(.Chords), 0.0)
+        assert a.chalk_marks()[0] == BOARD_H
+        // Recordings have no board yet.
+        a.update(.SetTab(.Takes), 0.0)
+        assert a.chalk_marks()[0] == 0.0
+        a.open(.Tune)
+        assert a.chalk_marks()[0] == BOARD_H
+        // Only the name is on the board, and the note below it is paper.
+        a.open(.Learn(0))
+        assert a.chalk_marks()[0] > 0.0 && a.chalk_marks()[0] < BOARD_H * 0.5
+        a.neck.focus = true
+        assert a.chalk_marks()[0] == 0.0
+    }
+}
+
+test "the tuner's line keeps a few seconds and eases after the reading" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = quiet_app()
+        a.open(.Tune)
+        a.ear.tuner.pitch = .Some(TUNING[1].to_f32() + 0.40)
+        a.tick_tuner(0, 1.0 / 60.0)
+        assert ((a.tuner.trace_at ?? 0.0) - 40.0).abs() < 0.1
+        // A jump in the reading takes a few frames to show.
+        a.ear.tuner.pitch = .Some(TUNING[1].to_f32())
+        a.tick_tuner(0, 1.0 / 60.0)
+        assert (a.tuner.trace_at ?? 0.0) > 30.0
+        for _ in 0..1200u64 { a.tick_tuner(0, 1.0 / 60.0) }
+        assert (a.tuner.trace_at ?? 9.0).abs() < 0.5
+        assert a.tuner.pitch_trace.len() == TRACE_LEN
+        // Another string starts a line of its own.
+        a.ear.tuner.pitch = .Some(TUNING[2].to_f32() - 0.30)
+        a.tick_tuner(0, 1.0 / 60.0)
+        assert a.tuner.pitch_trace.len() <= 1
+        assert ((a.tuner.trace_at ?? 0.0) + 30.0).abs() < 0.1
+    }
+}
+
+test "paper grows with a big window, and never shrinks by the same rule" {
+    assert grown(1180.0, 780.0) == 1.0
+    assert grown(800.0, 560.0) == 1.0
+    assert grown(1728.0, 1080.0) > 1.3
+    // A window that is only wide has no more room for the notes.
+    assert grown(1700.0, 780.0) == 1.0
+}
+
+test "switching board pages triggers a wipe and live updates do not" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = quiet_app()
+        assert a.board_id() == 1 && a.board_wipe == 1.0
+        a.update(.Open(.Tune), 0.0)
+        assert a.board_id() == 4 && a.board_wipe == 0.0
+        a.update(.Tick, 0.22)
+        assert a.board_wipe > 0.4 && a.board_wipe < 0.6
+        a.update(.Tick, 0.30)
+        assert a.board_wipe == 1.0
+        // Live pitch updates on the tuner keep the same board identity.
+        a.ear.tuner.pitch = .Some(TUNING[0].to_f32() + 0.15)
+        a.update(.Tick, 1.0 / 60.0)
+        assert a.board_wipe == 1.0
+        // Returning to the studio triggers a fresh wipe.
+        a.update(.Go(.Home), 0.0)
+        assert a.board_id() == 1 && a.board_wipe == 0.0
+    }
+}

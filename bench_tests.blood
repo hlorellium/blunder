@@ -1,0 +1,28 @@
+namespace blunder
+
+test "a recording is judged again as the player was asked to play it" {
+    provide { std.sys.MemFs, Network } {
+        // Easy Am with a capo at the second fret, twice, and then nothing the ear knows.
+        let e = Ear.new()
+        e.easy = true
+        e.capo = 2
+        let r = Recorder { on: true }
+        r.start("A song", e)
+        let c = shape(AM, true)
+        let up = shape(AM, true)
+        for s in 0..6u64 { if up.frets[s] >= 0 { up.frets[s] += 2 } }
+        for i in 0..2u64 {
+            r.strums.push(TakeStrum { at_ms: 1000 * i, chord: c.name.clone(), good: true, note: "" })
+            let sound = strum(up, 1.0, 21 + i)
+            push_pcm16(mut r.pcm, sound.view_of())
+        }
+        r.strums.push(TakeStrum { at_ms: 1900, chord: "Strum", good: true, note: "" })
+        assert r.save("/h", "2026-12-27 20:00:00")?
+        let t = load_takes("/h")[0].clone()
+        assert t.easy && t.capo == 2
+        let sound = read_wav_pcm16("/h/takes/${t.file}.wav")?
+        let got = replay(t, t.easy, .Strings, sound.view_of())
+        assert got.len() == 2 && got[0].0 == 0 && got[1].0 == 1
+        assert got[0].1.verdict == .Clean && got[1].1.verdict == .Clean
+    }
+}

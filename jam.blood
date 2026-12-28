@@ -1,0 +1,41 @@
+/// Free Jam & Chord Explorer: play your guitar live or click chords/strings to explore with a groove.
+namespace blunder
+
+/// The speeds round the knob on the amp, in beats a minute.
+pub const JAM_SPEEDS: [f32; 4] = [75.0, 85.0, 95.0, 110.0]
+
+pub struct JamState {
+    chord: u64 = 0
+    bpm: f32 = 85.0
+    beat: f32 = 0.0
+    running: bool = false
+    slot: i64 = -100
+}
+
+pub fn JamState.stop(mut j: JamState) {
+    j.running = false
+    j.slot = -100
+}
+
+pub fn App.tick_jam(mut a: App, dt: f32) {
+    // Follow the player's live chord on the fretboard if the mic hears a clear chord.
+    if a.ear.live.current is .Some(ix) && a.band.busy == 0 {
+        a.jam.chord = ix
+    }
+    if !a.jam.running { return }
+    a.jam.beat += dt * a.jam.bpm / 60.0
+    let slot = std.f32.floor(a.jam.beat * 2.0).to_i64()
+    if slot != a.jam.slot {
+        a.jam.slot = slot
+        let s8 = (slot % 8).to_u64()
+        let beat_secs = 60.0 / a.jam.bpm
+        match a.backing {
+            .Band => {
+                a.band.groove(s8)
+                if s8 == 0 || s8 == 4 { a.band.play_bass(a.jam.chord, beat_secs * 1.85, s8 == 4) }
+            }
+            .Drums => a.band.groove(s8)
+            .Click => if slot % 2 == 0 { a.band.tick(s8 == 0) }
+        }
+    }
+}

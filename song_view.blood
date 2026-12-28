@@ -1,0 +1,519 @@
+/// The song. Before it and after it, it's written on the board. While it plays, it lies in front of the guitar as a
+/// sheet of paper, and a pick shows where you are.
+namespace blunder
+
+/// Whether the song has the picture to itself, with the board and the sheet.
+pub fn App.song_page(a: App) -> bool { a.screen == .Song && !a.in_book() && !a.neck.focus }
+
+/// Whether the song is being played, and not just talked about.
+pub fn App.song_on(a: App) -> bool { a.song_page() && !a.play.melody && a.play.staged && a.play.session.running && !a.play.session.done && !a.play.session.targets.is_empty() }
+
+/// How long before a chord is due the hand goes to it, in beats, so there is time to follow it.
+const HAND_LEAD: f32 = 1.0
+
+/// The chord to show: the one to play now, or the next one once it's time to move.
+pub fn App.song_shown(a: App) -> u64 {
+    let s = a.play.session
+    let at = std.num.min(s.at, std.num.max(s.targets.len(), 1) - 1)
+    // While Blunder plays, the hand is already on the player's next chord.
+    if s.is_theirs(at) && s.mode != .Listen { return s.mine_next() ?? at }
+    if s.mode == .Wait || !s.running || at + 1 >= s.targets.len() { return at }
+    if s.loop_end is .Some(eb) && s.targets[at + 1].bar >= eb { return at }
+    let t = s.targets[at]
+    // Counting in, the first chord comes first.
+    if s.beat < t.beat || s.targets[at + 1].beat - s.beat > std.num.min(HAND_LEAD, t.beats * 0.5) { return at }
+    if s.is_theirs(at + 1) && s.mode != .Listen { return at }
+    at + 1
+}
+
+pub fn draw_song_page(a: App, mut v: ui.View<Msg>) {
+    song_keys(mut v)
+    if a.song_on() { draw_song_playing(a, mut v) } else if a.play.session.done { draw_song_over(a, mut v) } else { draw_song_plan(a, mut v) }
+    v.key(.Escape, ui.Mods {}, if a.neck.options { Msg.ToggleOptions } else if a.song_on() { Msg.PlayPause } else if a.daily.active { Msg.Go(.Home) } else { Msg.SetTab(.Songs) })
+    v.key(.Space, ui.Mods {}, .PlayPause)
+}
+
+/// The song's board while the eye leaves it.
+pub fn draw_song_left(a: App, mut v: ui.View<Msg>) { if a.play.session.done { draw_song_over(a, mut v) } else { draw_song_plan(a, mut v) } }
+
+priv fn draw_song_plan(a: App, mut v: ui.View<Msg>) {
+    let e = a.songs[a.play.song]
+    let song = e.song
+    let s = a.play.session
+    v.stack("plan", ui.Box { h: .Fill }) { mut v =>
+        paper_foot(mut v, a.lands(0), .Center) { mut v =>
+            if !s.targets.is_empty() {
+                paper_btn(mut v, "play", if s.count(.Good) > 0 { "Carry on →" } else if s.mode == .Listen { "Hear it →" } else { "Play →" }, true, -0.8, .PlayPause)
+                if s.count(.Good) > 0 { paper_btn(mut v, "again", "Start over", false, 0.6, .Restart) }
+                else if s.running && !s.is_theirs(s.at) { marker_slip(mut v, if s.targets[s.at].note is .Some(n) { "or just pluck ${note_name(n)}" } else { "or just strum ${chord_name(s.targets[s.at].chord)}" }) }
+                if a.daily.active { paper_ways(a, mut v, false) }
+                else { paper_btn(mut v, "sheet", "Whole sheet", false, 0.6, .ToggleSongSheet) }
+            }
+            paper_btn(mut v, "edit", "Edit", false, -0.4, .EditSong)
+        }
+        if !a.daily.active { paper_corner(mut v, a.lands(1)) { mut v => road_slip(a, mut v, song) } }
+        on_board(mut v) { mut v =>
+            song_back(a, mut v)
+            song_title(mut v, song.title)
+            v.row("by", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
+                chalk(mut v, "artist", song.artist, 18.0, c_chalk_dim())
+                v.space()
+                if !a.daily.active && !song.hits.is_empty() {
+                    if a.daily_song() == .Some(a.play.song) { chalk(mut v, "mine", "learning this", 16.0, c_chalk_yellow()) }
+                    else { chalk_btn(mut v, "learn", "learn this one", 16.0, c_chalk_blue(), .DailySong(e.slug.clone())) }
+                }
+            }
+            v.spacer("air", .Hug, .Fixed { pt: 8.0 })
+            if !e.error.is_empty() { board_words(mut v, "error", "${e.error}. Fix the song file and save it.", c_chalk_yellow()); return }
+            song_chords(a, mut v, song)
+            chalk_rule(mut v, "r1", 344.0, c_chalk().with_alpha(0.55))
+            song_ranges(a, mut v, song)
+            if !a.daily.active && !song.tones.is_empty() && !song.hits.is_empty() { song_line(mut v, "tune", "The tune, note by note", "", a.play.melody, if a.play.melody || a.knows_tune(a.play.song) { .SetMelody(!a.play.melody) } else { .Read(.Learn) }) }
+            if a.play.melody { song_line(mut v, "bits", "Learn it bit by bit", "", false, .Read(.Learn)) }
+            chalk_rule(mut v, "r2", 344.0, c_chalk().with_alpha(0.55))
+            song_line(mut v, "wait", "At my own pace", "", s.mode == .Wait, .SetMode(.Wait))
+            song_line(mut v, "time", match a.backing { .Band => "In time, with the band", .Drums => "In time, with drums", .Click => "In time, with a click" }, "", s.mode == .Play, .SetMode(.Play))
+            if s.mode == .Play {
+                v.row("speeds", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 3.0, pad: ui.Insets { left: 18.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    for sp in [0.5f32, 0.7f32, 0.85f32, 1.0f32] {
+                        let pct = (sp * 100.0 + 0.5).to_u64()
+                        speed_btn(mut v, "s$pct", "$pct%", (s.speed - sp).abs() < 0.025, .SetSpeed(sp))
+                    }
+                    v.space()
+                    chalk_btn(mut v, "backing", match a.backing { .Band => "just drums", .Drums => "just a click", .Click => "the band" }, 16.0, c_chalk_blue(), .CycleBacking)
+                }
+                if s.loop_start is .Some(_) && !s.once { song_line(mut v, "auto", "A bit faster each time", "", s.auto_speed, .ToggleAutoSpeed) }
+            }
+            song_line(mut v, "hear", "Let me hear it first", "", s.mode == .Listen, .SetMode(.Listen))
+            if !a.note.is_empty() { board_words(mut v, "said", a.note, c_chalk_yellow()) }
+        }
+    }
+}
+
+/// Which part to play: all of it, or one section over and over. Many sections share lines.
+priv fn song_ranges(a: App, mut v: ui.View<Msg>, song: Song) {
+    let s = a.play.session
+    if s.once {
+        let secs = sections_of(song)
+        let from = s.loop_start ?? 0
+        let to = s.loop_end ?? song.bars.len()
+        let name = "Bars ${from + 1} to $to"
+        for i in 0..secs.len() { let (_, b, e) = secs[i]; if b == from && e == to { name = "Just the ${section_name(secs, i).lower()}" } }
+        song_line(mut v, "part", name, bars_words(to - from), true, .PlayPause)
+        return
+    }
+    song_line(mut v, "whole", "From start to end", if !a.play.melody && a.heard_of(song) { let (yours, all) = a.bars_yours(song); "yours: $yours of $all bars" } else { bars_words(song.bars.len()) }, s.loop_start is .None, .ClearLoop)
+    let secs = sections_of(song)
+    if secs.len() < 2 { return }
+    let two = secs.len() > 3
+    let n = std.num.min(secs.len(), 8)
+    let each: u64 = if two { 2 } else { 1 }
+    for r in 0..(n + each - 1) / each {
+        v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+            for i in r * each..std.num.min(r * each + each, n) {
+                let (_, from, to) = secs[i]
+                let on = s.loop_start == .Some(from) && s.loop_end == .Some(to)
+                v.col_ix(i, ui.Box { w: .Fill }) { mut v => song_line(mut v, "l", if two { section_name(secs, i) } else { "Just the ${section_name(secs, i).lower()}" }, if two { "" } else { bars_words(to - from) }, on, .LoopSection(from, to)) }
+            }
+        }
+    }
+}
+
+/// A section's name, numbered when the song comes back to it.
+priv fn section_name(secs: Vec<(str, u64, u64)>, i: u64) -> str {
+    let (name, _, _) = secs[i]
+    let nth: u64 = 0
+    let all: u64 = 0
+    for k in 0..secs.len() { let (other, _, _) = secs[k]; if other == name { all += 1; if k <= i { nth += 1 } } }
+    if all > 1 { "$name $nth" } else { name.clone() }
+}
+
+priv fn song_back(a: App, mut v: ui.View<Msg>) {
+    v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v =>
+        if a.daily.active {
+            chalk_btn(mut v, "back", "← studio", 19.0, c_chalk(), .Go(.Home))
+            say(mut v, "part", part_label(a), 15.0, MARKER_FACE, c_chalk_yellow())
+        } else { chalk_btn(mut v, "back", "← songs", 19.0, c_chalk(), .SetTab(.Songs)) }
+    }
+}
+
+priv fn board_words(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(17.0, MARKER_FACE), color: .Some(color) }))
+}
+
+/// A speed choice on the greenboard. The selected speed is circled in hand-drawn
+/// yellow chalk; hovering another sketches a lighter chalk loop around it.
+priv fn speed_btn(mut v: ui.View<Msg>, key: str, text: str, on: bool, move msg: Msg) {
+    let font = ui.Font.sized(16.0, MARKER_FACE)
+    let w = std.num.max(30.0, v.measure_text(text, font)) + 16.0
+    let h = 30.0f32
+    let st = v.style(ui.Style {
+        font, color: .Some(if on { c_chalk_yellow() } else { c_chalk_dim() }), hover_color: .Some(c_chalk_yellow()), pressed_color: .Some(c_chalk_yellow())
+        bg: .Some(c_clear()), hover_bg: .Some(c_clear()), pressed_bg: .Some(c_clear()), pad: ui.Insets.xy(8.0, 5.0)
+    })
+    let ring_st = v.style(ui.Style {
+        opacity: if on { 0.88 } else { 0.0 }, hover_opacity: .Some(if on { 1.0 } else { 0.65 }), pressed_opacity: .Some(1.0), inherit_hover: true
+    })
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+        v.col("loop", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: ring_st }) { mut v =>
+            v.decorative()
+            v.canvas_static("ring", ui.Size { w, h }) { mut c =>
+                let ink = c_chalk_yellow()
+                let pts: Vec<ui.canvas.Pt> = [
+                    pt(w * 0.22, 3.5), pt(w * 0.78, 2.5), pt(w - 2.5, h * 0.48),
+                    pt(w * 0.76, h - 3.0), pt(w * 0.20, h - 2.5), pt(2.5, h * 0.52)
+                ]
+                loop_through(mut c, pts, pen(1.85, ink))
+            }
+        }
+        v.button_styled("btn", text, st, move msg)
+    }
+}
+
+priv fn marker_slip(mut v: ui.View<Msg>, text: str) { note(mut v, "hint", 0.0, 0.5) { mut n => n.line(text, 19.0, .Pencil, c_ink_dim()) } }
+
+priv fn bars_words(n: u64) -> str { "$n bars" }
+
+priv fn song_title(mut v: ui.View<Msg>, title: str) {
+    let size = std.num.clamp(600.0 / std.num.max(title.len(), 1).to_f32(), 20.0, 66.0)
+    chalk(mut v, "title", title, size, c_chalk())
+}
+
+/// The chords it takes, with a ring around the ones you know. Many long names take two rows.
+priv fn song_chords(a: App, mut v: ui.View<Msg>, song: Song) {
+    let all = song.chords()
+    let total: f32 = 0.0
+    for ix in all { total += ring_width(ix) + 7.0 }
+    let rows: u64 = if total > (BOARD_W - 66.0) * 1.3 { 2 } else { 1 }
+    let each = (all.len() + rows - 1) / rows
+    for r in 0..rows {
+        let mine = all.slice(std.num.min(r * each, all.len()), std.num.min((r + 1) * each, all.len()))
+        let wide: f32 = 0.0
+        for ix in mine { wide += ring_width(ix) + 7.0 }
+        let k = std.num.min(1.0, (BOARD_W - 66.0) / std.num.max(wide, 1.0))
+        v.row_ix(r, ui.Box { w: .Hug, h: .Fixed { pt: if rows == 1 { 44.0 } else { 34.0 } }, align: .Center, gap: 7.0 }) { mut v =>
+            for ix in mine {
+                let known = a.holds(ix)
+                let ring = v.style(ui.Style { border_w: 1.8, border: .Some(if known { c_chalk() } else { c_clear() }), radius: 19.0 })
+                let tall: f32 = if rows == 1 { 38.0 } else { 32.0 }
+                v.col_ix(ix, ui.Box { w: .Fixed { pt: ring_width(ix) * k }, h: .Fixed { pt: tall * k }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                    chalk(mut v, "c", chord_name(ix), 18.0 * k, if known { c_chalk_yellow() } else { c_chalk_dim() })
+                }
+            }
+        }
+    }
+}
+
+priv fn ring_width(ix: u64) -> f32 { std.num.max(38.0, 14.0 + 10.0 * name_width(ix)) }
+
+/// One thing to pick on the board. The picked one is yellow, with an arrow in front.
+priv fn song_line(mut v: ui.View<Msg>, key: str, text: str, more: str, on: bool, move msg: Msg) {
+    v.row(key, ui.Box { h: .Fixed { pt: 31.0 }, align: .Center, gap: 0.0 }) { mut v =>
+        v.col("mark", ui.Box { w: .Fixed { pt: 24.0 } }) { mut v => if on { chalk(mut v, "on", "→", 18.0, c_chalk_yellow()) } }
+        chalk_btn(mut v, "pick", text, 21.0, if on { c_chalk_yellow() } else { c_chalk() }, move msg)
+        v.space()
+        if more != "" { say(mut v, "more", more, 15.0, MARKER_FACE, c_chalk_dim()) }
+    }
+}
+
+priv fn draw_song_over(a: App, mut v: ui.View<Msg>) {
+    let song = a.songs[a.play.song].song
+    let s = a.play.session
+    let hard = if s.mode == .Play { s.hardest_bars(song.bars.len()) } else { Option<(u64, u64)>.None }
+    v.stack("over", ui.Box { h: .Fill }) { mut v =>
+        paper_foot(mut v, a.lands(0), .Center) { mut v =>
+            if a.daily.active { paper_ways(a, mut v, a.part_well()) }
+            else if hard is .Some((sb, eb)) { paper_btn(mut v, "fix", "Slow down bars ${sb + 1} and $eb →", true, -0.8, .FixHardest) }
+            else if s.mode == .Play { paper_btn(mut v, "next", "Next →", true, -0.8, .NextStep) }
+            else if s.mode == .Listen { paper_btn(mut v, "now", "Now me →", true, -0.8, .SetMode(.Wait)) }
+            else { paper_btn(mut v, "time", "Now in time →", true, -0.8, .Open(.Song(a.songs[a.play.song].slug.clone(), true))) }
+            paper_btn(mut v, "again", "Play it again", false, 0.6, .Restart)
+        }
+        on_board(mut v) { mut v =>
+            song_back(a, mut v)
+            v.spacer("air0", .Hug, .Fixed { pt: 12.0 })
+            chalk(mut v, "you", if s.mode == .Listen { "That was" } else { "You played" }, 24.0, c_chalk_dim())
+            song_title(mut v, song.title)
+            v.spacer("air", .Hug, .Fixed { pt: 10.0 })
+            chalk_rule(mut v, "r1", 344.0, c_chalk().with_alpha(0.55))
+            if s.mode != .Listen {
+                let secs = sections_of(song)
+                for i in 0..secs.len() {
+                    let (_, from, to) = secs[i]
+                    let good: u64 = 0
+                    let all: u64 = 0
+                    for t in 0..s.targets.len() {
+                        if s.targets[t].bar < from || s.targets[t].bar >= to || s.is_theirs(t) || s.marks[t] == .Open { continue }
+                        all += 1
+                        if s.marks[t] == .Good { good += 1 }
+                    }
+                    if all == 0 { continue }
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                        chalk_tick(mut v, good * 10 >= all * 8, true)
+                        chalk(mut v, "n", section_name(secs, i), 23.0, c_chalk())
+                        v.space()
+                        say(mut v, "of", if good == all { "all $all clean" } else { "$good of $all clean" }, 17.0, MARKER_FACE, if good == all { c_chalk_yellow() } else { c_chalk_dim() })
+                    }
+                }
+                chalk_rule(mut v, "r2", 344.0, c_chalk().with_alpha(0.55))
+            }
+            let word = if hard is .Some((sb, eb)) { "Bars ${sb + 1} and $eb were the hard ones${if a.play.melody { "" } else { ": ${bar_chords(song, sb, eb)}" }}." }
+                else if s.mode == .Play && s.timing_tip() != "" { s.timing_tip() }
+                else if s.slip_tip() != "" { s.slip_tip() }
+                else if s.mode == .Listen { "Your turn, whenever you like." } else if a.play.melody { "Every note came out. Well done!" } else { "Every chord came out. Well done!" }
+            v.spacer("air2", .Hug, .Fixed { pt: 8.0 })
+            board_words(mut v, "word", word, c_chalk_blue())
+            if s.mode != .Listen { heard_lines(a, mut v, song, hard is .Some(_)) }
+        }
+    }
+}
+
+priv fn bar_chords(song: Song, from: u64, to: u64) -> str {
+    let out = ""
+    let last: Option<u64> = .None
+    for h in song.hits {
+        if h.bar < from || h.bar >= to || last == .Some(h.chord) { continue }
+        if out != "" { out.push(" to ") }
+        out.push(chord_name(h.chord))
+        last = .Some(h.chord)
+    }
+    out
+}
+
+priv fn draw_song_playing(a: App, mut v: ui.View<Msg>) {
+    let song = a.songs[a.play.song].song
+    let s = a.play.session
+    let at = a.song_shown()
+    let chord = s.targets[at].chord
+    let (_, y, k) = board_place(v.width(), v.height())
+    // Words make the sheet taller, so the guitar starts right below the writing on the board.
+    let worded = a.play.aids.words && !song.lyrics.is_empty()
+    let margin = 52.0 * note_scale(v.width(), v.height())
+    let head: f32 = if worded { 104.0 } else { 128.0 }
+    v.stack("playing", ui.Box { h: .Fill }) { mut v =>
+        v.col("play", ui.Box { h: .Fill, pad: ui.Insets { left: margin, top: y + head * k, right: margin, bottom: 20.0 } }) { mut v =>
+            v.surface("guitar", NECK_SLOT, .Fill, .Fill)
+            v.spacer("gap", .Hug, .Fixed { pt: 6.0 })
+            let big = grown(v.width(), v.height())
+            let strip_w = (v.width() - margin*2.0) / big / note_scale(v.width(), v.height())
+            song_strip(a, mut v, song, strip_w, big)
+        }
+        paper_corner(mut v, a.lands(1)) { mut v =>
+            v.row("actions",ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
+                listening_slip(a, mut v, chord)
+                if !a.daily.active { paper_btn(mut v,"book","Whole sheet ↗",true,-1.2,.ToggleSongSheet) }
+            }
+            if a.neck.options { draw_options(a, mut v) }
+            else if a.play.aids.diagram { for i in at + 1..s.targets.len() {
+                if s.loop_end is .Some(end) && s.targets[i].bar >= end { break }
+                if s.targets[i].chord == chord { continue }
+                let c = s.targets[i].chord
+                note(mut v, "next", 0.0, 1.2) { mut n =>
+                    n.line("next", 15.0, .Pencil, c_ink_dim())
+                    n.line(chord_name(c), 35.0, .Marker, club_blue())
+                    n.beside()
+                    n.chord(shape(c, a.easy), 84.0)
+                }
+                break
+            } }
+        }
+        on_board(mut v) { mut v =>
+            let bar = s.bar_now(song.bars.len())
+            let title = if a.daily.active { part_label(a) } else { song.title.clone() }
+            let section = song.bars[bar].section
+            let where = if section.is_empty() { "Bar" } else { section.clone() }
+            let position = "$where  ·  ${bar+1} / ${song.bars.len()}"
+            let label_size = 22.0 * std.num.min(1.0,260.0/std.num.max(1.0,v.measure_text(position,ui.Font.sized(22.0,CHALK_FACE))))
+            let size = 39.0 * std.num.min(1.0,262.0/std.num.max(1.0,v.measure_text(title,ui.Font.sized(39.0,CHALK_FACE))))
+            v.row("title",ui.Box { h: .Fixed { pt: 50.0 }, gap: 13.0, align: .Center }) { mut v =>
+                chalk(mut v,"song",title,size,c_chalk())
+                chalk_btn(mut v,"back","pause",18.0,c_chalk_dim(),.PlayPause)
+            }
+            v.row("position",ui.Box { h: .Fixed { pt: 28.0 }, gap: 16.0, align: .Center }) { mut v =>
+                chalk(mut v,"section",position,label_size,c_chalk_yellow())
+                chalk_btn(mut v,"show",if a.play.aids.open { "Close" } else { "Show" },18.0,c_chalk(),.Book(.Show))
+            }
+            v.row("status",ui.Box { h: .Fixed { pt: 24.0 }, gap: 12.0, align: .Center }) { mut v =>
+                let (line, color) = strip_line(s)
+                if !line.is_empty() {
+                    let room = if s.streak >= 3 { 234.0f32 } else { 328.0f32 }
+                    let fit = std.num.min(1.0,room/std.num.max(1.0,v.measure_text(line,ui.Font.sized(16.0,MARKER_FACE))))
+                    edged(mut v,"timing",line,16.0*fit,MARKER_FACE,color)
+                }
+                if s.streak >= 3 { edged(mut v,"run","${s.streak} in a row",15.0,MARKER_FACE,c_chalk_yellow()) }
+            }
+        }
+    }
+}
+
+/// A single bar keeps the changes and their words together even with four chords.
+/// The pick follows the musical clock. The lyrics use their own word onsets.
+pub const LYRIC_FACE: u8 = 21u8
+
+priv fn following_bar(s: Session, bar: u64, count: u64) -> Option<u64> {
+    if bar+1 < (s.loop_end ?? count) { return .Some(bar+1) }
+    if !s.once { return s.loop_start }
+    .None
+}
+
+priv fn song_strip(a: App, mut v: ui.View<Msg>, song: Song, w: f32, big: f32) {
+    let s = a.play.session
+    let bar = s.bar_now(song.bars.len())
+    let start = song.meter.start(bar)
+    let timed = s.mode != .Wait
+    let guide = timed && a.play.aids.rhythm
+    let words = a.play.aids.words && !song.lyrics.is_empty()
+    let cells = song_cells(song, bar, words)
+    let left: f32 = 64.0
+    let inner = w - left - 32.0
+    let beat_w = inner / song.meter.beats
+    // Keep strums beside their chord when each change lands on the grid
+    // and there is room before the next subdivision.
+    let inline = guide && song.swing == 0.0 && beat_w >= 180.0
+    for cell in cells {
+        let slot = (cell.beat-start)*2.0
+        if (slot-std.f32.round(slot)).abs() > 0.001 || line_width(mut v,cell.name,40.0,.Marker) > 58.0 { inline = false }
+    }
+    let offset = if inline { 70.0f32 } else { 0.0f32 }
+    let h: f32 = 76.0 + (if words { 55.0 } else { 0.0 }) + (if guide && !inline { 30.0 } else { 0.0 })
+    let head = if timed { s.beat } else { s.targets[std.num.min(s.at, s.targets.len()-1)].beat }
+    let next = following_bar(s, bar, song.bars.len())
+    let next_h: f32 = if a.play.aids.ahead { 62.0 } else { 0.0 }
+    let total = h + next_h
+    let scale = big*note_scale(v.width(),v.height())
+    // In a small window the guitar keeps its place, and the strip gets shorter.
+    v.spacer("rest", .Hug, .Fixed { pt: std.num.max(0.0,1.0-scale)*total })
+    if a.play.aids.open || (a.fair_try() && s.mode == .Wait) {
+        note(mut v, "controls", 0.0, -0.4) { mut n =>
+            if a.play.aids.open {
+                book_aids(a, mut n, true)
+                let chord = s.targets[a.song_shown()].chord
+                if has_easy(chord) { n.beside(); n.press(other_version(chord, a.easy), 16.0, .SetEasy(!a.easy)) }
+            }
+            if a.fair_try() && s.mode == .Wait { n.beside_if(a.play.aids.open); n.press("Leave it for tomorrow →", 16.0, .NextStep) }
+        }
+        v.spacer("air",.Hug,.Fixed { pt: 18.0 })
+    }
+    sheet(mut v, "strip", 0, Sheet { w, h: total, g: scale, seed: 5, stock: .Torn, lean: -0.5, bend: 0.25 }, .None) { mut v, p =>
+        p.punched(mut v, 17.0, total, (total/31.0).to_u64())
+        if next_h > 0.0 { p.draw(mut v, "rule") { mut m => m.line(56.0, h, w-28.0, h-1.6, 1.3, c_ink_dim().with_alpha(0.32)) } }
+        p.tape(mut v, "tape-l", 17.0, 10.0, 127.0, -9.0, 26.0)
+        p.tape(mut v, "tape-r", w-133.0, -11.0, w-23.0, 10.0, 26.0)
+        p.draw(mut v, "marks") { mut m =>
+            for cell in cells {
+                let x = left + (cell.beat-start)*beat_w
+                let wide = std.num.min(48.0, cell.beats*beat_w*0.8)
+                if cell.beat > start { m.line(x-10.0, 21.0, x-10.0, h-13.0, 1.2, c_ink_dim().with_alpha(0.36)) }
+                if head >= cell.beat && head < cell.beat+cell.beats { m.under(x, 60.0, wide, 3.2, pine()) }
+                if cell.target is .Some(i) && i < s.marks.len() {
+                    if s.marks[i] == .Good { m.star(x+wide+4.0, 23.0, 6.0) }
+                    if s.marks[i] == .Missed { m.line(x, 60.0, x+wide, 62.0, 3.2, c_ink_red()) }
+                }
+            }
+            if guide {
+                let y: f32 = if inline { 40.0 } else { 80.0 }
+                for j in 0..song.meter.slots {
+                    let slot = bar*song.meter.slots+j
+                    let at = song.swung_beat(slot)
+                    let near = (head-at).abs() <= 0.15
+                    m.stroke(song.stroke(slot), left+offset+(at-start)*beat_w, y, 10.0, if near { 3.6 } else { 2.4 }, if near { c_ink_red() } else if at < head { c_ink_dim().with_alpha(0.5) } else { c_ink() })
+                }
+            }
+        }
+        for j in 0..cells.len() {
+            let cell = cells[j]
+            let x = left+(cell.beat-start)*beat_w
+            let room = std.num.max(1.0, cell.beats*beat_w-12.0)
+            let active = head >= cell.beat && head < cell.beat+cell.beats
+            let ink = if cell.target is .Some(i) && i < s.marks.len() && s.marks[i] == .Missed { c_ink_red() } else if active { pine() } else { c_ink_dim() }
+            let _ = p.write(mut v, "name$j", cell.name, x, 25.0, room, 40.0, .Marker, ink)
+            if !cell.words.is_empty() { v.stack_at("sing", j, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v => sing_words(mut v, p, cell, x, h-54.0, room, if timed { head } else { -1.0 }, active) } }
+        }
+        if next_h > 0.0 {
+            let y = h + next_h*0.5 - 9.0
+            if next is .Some(n) {
+                let title = if n <= bar { "Repeat" } else if song.bars[n].section != song.bars[bar].section { song.bars[n].section.clone() } else { "Next" }
+                let _ = p.write(mut v, "next", title, left, y, inner*0.12, 21.0, .Pencil, terra())
+                let preview = song_cells(song, n, words)
+                let x = left+inner*0.14
+                for j in 0..preview.len() {
+                    let cell = preview[j]
+                    let width = inner*0.85*cell.beats/song.meter.beats
+                    let cw = std.num.min(55.0, width*0.38)
+                    let _ = p.write(mut v, "then$j", cell.name, x, y-1.0, cw-6.0, 26.0, .Marker, pine())
+                    if words { let _ = p.write(mut v, "words$j", cell_text(cell), x+cw, y, width-cw-4.0, 23.0, .Print, c_ink_dim()) }
+                    x += width
+                }
+            } else { let _ = p.write(mut v, "end", "Last bar", left, y, 200.0, 20.0, .Pencil, c_ink_dim()) }
+        }
+        // It never rests, so it isn't kept like the drawings are.
+        if timed { v.canvas("pick", p.size) { mut c, _ => pick(mut c, p, left+std.num.min(inner,offset+std.num.clamp(head-start,0.0,song.meter.beats)*beat_w), 11.0) } }
+    }
+}
+
+/// The words of a chord. The one to sing now is in highlighter, with a line growing under it.
+priv fn sing_words(mut v: ui.View<Msg>, p: Page, cell: SongCell, from: f32, y: f32, width: f32, beat: f32, active: bool) {
+    let measured: f32 = 0.0
+    for word in cell.words { measured += line_width(mut v, word.text, 35.0, .Print) + 10.0 }
+    let fit = std.num.min(1.0, width / std.num.max(1.0, measured))
+    let size = 35.0*fit
+    let x = from
+    for j in 0..cell.words.len() {
+        let word = cell.words[j]
+        let on = beat >= word.beat && beat < word.beat+word.beats
+        let w = line_width(mut v, word.text, size, .Print)
+        if on {
+            let done = std.num.clamp((beat - word.beat) / std.num.max(0.01, word.beats), 0.0, 1.0)
+            p.wash(mut v, "on$j", x-4.0, y-7.0, w+3.0, size*1.06, c_paper_gold().with_alpha(0.62))
+            v.canvas("sung", p.size) { mut c, _ =>
+                c.line(p.at(x, y+size*0.98), p.at(x+w*done, y+size*0.96), pen(2.6*p.surface.scale, terra()))
+            }
+        }
+        let _ = p.write(mut v, "w$j", word.text, x, y, w+2.0, size, .Print, if on { c_ink_red() } else if active { c_ink() } else { c_ink_dim() })
+        x += w + 9.0*fit
+    }
+}
+
+/// What to say above the music: the count, whose turn it is, or how the last chord landed.
+priv fn strip_line(s: Session) -> (str, ui.Color) {
+    let from: f32 = if s.loop_start is .Some(sb) { s.meter.start(sb) } else { 0.0 }
+    if s.mode != .Wait && s.beat < from { return ("Ready in ${s.meter.taps(from - s.beat)}", c_chalk_yellow()) }
+    if s.mode == .Listen { return ("Just listen", c_chalk()) }
+    if s.is_theirs(s.at) { return (their_turn(s), c_chalk()) }
+    if s.mode == .Wait && s.wait_hint != "" { return (s.wait_hint.clone(), c_chalk_yellow()) }
+    if s.mode == .Wait { return ("Strum ${chord_name(s.targets[std.num.min(s.at, s.targets.len() - 1)].chord)} when you're ready", c_chalk()) }
+    if s.cue_age > 1.4 { return ("", c_chalk_yellow()) }
+    match s.cue {
+        .Nothing => ("", c_chalk_yellow())
+        .Hit => ("Clean!", c_chalk_blue())
+        .Early => ("A little early", c_chalk())
+        .OnBeat => ("Right on the beat!", c_chalk_blue())
+        .Late => ("A little late", c_chalk())
+        .Missed => ("Missed that one. Keep going.", c_chalk_yellow())
+    }
+}
+
+/// A pick, standing on its tip above the music.
+priv fn pick(mut c: ui.canvas.Ctx, p: Page, x: f32, y: f32) {
+    let g = p.surface.scale
+    c.line(p.at(x-3.5,y),p.at(x+3.5,y),pen(7.0*g,terra()))
+    c.tri(p.at(x-6.8,y+1.0),p.at(x+6.8,y+1.0),p.at(x,y+11.0),terra(),terra(),terra(),0u32)
+}
+
+/// What Blunder heard: where the player stands with this song, and what got better. Two strums to compare only come
+/// when the difference is clear.
+priv fn heard_lines(a: App, mut v: ui.View<Msg>, song: Song, rough: bool) {
+    if a.play.melody || !a.heard_of(song) { return }
+    v.spacer("air3", .Hug, .Fixed { pt: 8.0 })
+    let stand = a.chords_words(song, rough)
+    if stand != "" { board_words(mut v, "stand", stand, c_chalk()) }
+    let (better, about) = a.better_in(song)
+    if better == "" {
+        let pace = a.pace_words(song)
+        if pace != "" { v.spacer("air4", .Hug, .Fixed { pt: 6.0 }); board_words(mut v, "pace", pace, c_chalk_dim()) }
+        return
+    }
+    v.spacer("air5", .Hug, .Fixed { pt: 6.0 })
+    board_words(mut v, "better", better, c_chalk_yellow())
+    if about is .Some((c, slip)) { if a.recorder.title == "" && a.then_and_now(c, slip) is .Some(_) { song_line(mut v, "both", "▶ Hear one then, one now", "", false, .PlayDifference) } }
+}

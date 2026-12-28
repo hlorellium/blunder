@@ -1,0 +1,668 @@
+/// Things to write and draw on. Every material carries words and drawings, so every material gives a screen the same
+/// `Page`. A screen says what is written or drawn, where, and how big. Everything else is settled here: how it bends with
+/// the material and takes its ink, which letters the pen knows and what happens to the others, how a long line is made to
+/// fit, how many pictures a drawing takes, and what a screen reader is told. So all of that can get better without a
+/// change to a screen. What the materials look like is in materials.blood.
+///
+/// `sheet` puts one down and hands its `Page` to the body. `Page.write` writes on it, `Page.press` writes a word that can be
+/// pressed, and `Page.draw` draws. `written` is a line for rows and columns that scroll, where the paper lies flat and level. Text sizes are those of an ordinary font.
+///
+/// A new material is one more `Stock` and its line in `sheet`: it paints itself and returns where a point on it lands.
+namespace blunder
+
+/// A marker for what matters, a pencil for remarks, chalk for the greenboard. The words of a song are in print.
+@derive(Copy, Eq)
+pub enum Hand { Marker, Pencil, Chalk, Print }
+
+/// The type for print, and for letters that the pen does not know.
+priv fn Hand.face(h: Hand) -> u8 { if h == .Print { LYRIC_FACE } else { MARKER_FACE } }
+
+priv fn Hand.nib(h: Hand) -> Nib { match h { .Marker => .Marker, .Pencil => .Pencil, .Chalk => .Chalk, .Print => .Print } }
+
+@derive(Copy, Eq)
+pub enum Stock {
+    /// Cut from a pad: straight edges, and a corner that curls.
+    Cut
+    /// The same, of coloured card. Gold is for the way on, so there is never more than one button of it.
+    Card(Dye)
+    /// A page of a book.
+    Leaf(Side)
+    /// Torn off along the top and the bottom.
+    Torn
+    /// The club's greenboard: flat and tilted with the room, roughened by the Metal chalk pass.
+    Board
+    /// Something flat that is already in the picture, such as the label on a cassette. Nothing is painted.
+    Bare
+}
+
+@derive(Copy, Eq)
+pub enum Dye { Cream, Gold, Straw, Sage, Rose }
+
+priv fn Dye.ink(d: Dye) -> ui.Color { match d { .Cream => ui.Color.from_rgb(0xf8edd4u32, 1.0), .Gold => c_paper_gold(), .Straw => ui.Color.from_rgb(0xf9dda4u32, 1.0), .Sage => ui.Color.from_rgb(0xcddabau32, 1.0), .Rose => ui.Color.from_rgb(0xe9b89cu32, 1.0) } }
+
+/// Where in the book a page is: left or right of the spine, or alone.
+@derive(Copy, Eq)
+pub enum Side { Left, Right, Loose }
+
+/// A piece of a material: its size in points at scale 1, that scale, and which piece it is. The same `seed` is always the
+/// same piece, with its own grain and edges. `bend` is how much it curls, from 0, and `lean` how crooked it lies, in degrees.
+/// `lands` is how far it still is from there, see `App.lands`.
+/// One that lies `low`, at the bottom of the window, comes from just below it.
+@derive(Copy)
+pub struct Sheet { w: f32, h: f32, g: f32, seed: u64, stock: Stock = .Cut, lean: f32 = 0.0, bend: f32 = 1.0, lands: f32 = 0.0, low: bool = false }
+
+/// A piece that lies there, to write and draw on. Places are in points at scale 1, from its top left.
+@derive(Copy)
+pub struct Page { surface: WritingSurface, size: ui.Size, lean: f32, kind: u64, stock: Stock = .Cut }
+
+/// How far a sheet comes up when the pointer is on it.
+const PICKED: f32 = 0.42
+/// How much of its curl a sheet has while it lies or hangs there. Paper is under nearly every word in the app, so at rest
+/// it is almost flat, and only bends as it is picked up.
+const AT_REST: f32 = 0.30
+
+/// Something `w` by `h` on its way to where it lies: `far` points below that, a little nearer to the eye, so bigger, and
+/// `turn` degrees askew. All of that is gone when `left` is 0. It belongs in a box that keeps its place.
+pub fn on_its_way(mut v: ui.View<Msg>, left: f32, far: f32, turn: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { scale: 1.0 + 0.10 * left, rotation: turn * left })
+    v.col("way", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: far * left, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("lies", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v => body(mut v) }
+    }
+}
+
+/// Puts down a sheet. With `press` it can be picked up: it lifts a little under the pointer, and a press sends that.
+pub fn sheet(mut v: ui.View<Msg>, key: str, ix: u64, k: Sheet, move press: Option<Msg>, body: |mut ui.View<Msg>, Page| -> ()) {
+    let size = ui.Size { w: k.w * k.g, h: k.h * k.g }
+    v.stack_at(key, ix, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+        let lift: f32 = 0.0
+        if press is .Some(msg) {
+            let me = v.scope_id()
+            v.on_click(msg)
+            let on = v.hover_within(me)
+            // In a few steps, since the sheet and all that is on it are painted again at each one.
+            lift = std.f32.round(v.spring("lift", if on { PICKED } else { 0.0 }, motion.SETTLE) * 24.0) / 24.0
+        }
+        on_its_way(mut v, k.lands, if k.low { size.h + 60.0 * k.g } else { v.height() }, if k.seed % 2 == 0 { 6.0 } else { -6.0 }, size.w, size.h) { mut v => lay_sheet(mut v, k, size, lift, body) }
+    }
+}
+
+priv fn lay_sheet(mut v: ui.View<Msg>, k: Sheet, size: ui.Size, lift: f32, body: |mut ui.View<Msg>, Page| -> ()) {
+    let curl = k.bend * (AT_REST + (1.0 - AT_REST) * std.num.min(lift / PICKED, 1.0))
+    let surface = match k.stock {
+        .Cut => writing_sheet(mut v, size, lift, k.seed, curl, k.g, k.lean, .None)
+        // Card is stiff as it is.
+        .Card(dye) => writing_card(mut v, size, lift, k.seed, k.bend, k.g, k.lean, .Some(dye.ink()))
+        .Leaf(side) => writing_leaf(mut v, size, k.seed, k.g, side)
+        .Torn => writing_torn(mut v, size, lift, k.seed, 0.72 * k.bend, k.g, k.lean)
+        .Board => WritingSurface { scale: k.g, lean: k.lean }
+        .Bare => WritingSurface { scale: k.g, lean: k.lean }
+    }
+    // Whatever is drawn on it has to be drawn again when any of this changes.
+    let kind = ui.Stamp.stamp(((k.seed, lift, k.bend, k.lean), (size.w, size.h, k.g)))
+    body(mut v, Page { surface, size, lean: k.lean, kind, stock: k.stock })
+}
+
+/// Writes one line with the tops of its capitals at `y`. It never takes more than `room`. Returns how wide it is.
+pub fn Page.write(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, room: f32, size: f32, hand: Hand, ink: ui.Color) -> f32 { p.put(mut v, key, text, x, y, room, size, hand, ink, true) }
+
+/// `aloud` is off when something else already says the words.
+priv fn Page.put(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, room: f32, size: f32, hand: Hand, ink: ui.Color, aloud: bool) -> f32 {
+    let g = p.surface.scale
+    let (line, size, w) = fitted(mut v, text, room, size, hand)
+    if line.is_empty() { return 0.0 }
+    v.stack(key, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v =>
+        if !can_write(line) || hand == .Print { printed_run(mut v, "type", p.surface, line, x, y - 0.2 * size, size, hand.face(), ink); return }
+        if aloud { let at = p.at(x, y - 0.2 * size); told(mut v, text, at.x, at.y, w * g, size * g) }
+        strokes(mut v, p.surface, p.size, p.kind, line, x, y, size * CAP, hand, ink)
+    }
+    w
+}
+
+/// Writes one line with its middle at `x`.
+pub fn Page.write_mid(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, room: f32, size: f32, hand: Hand, ink: ui.Color) {
+    let (_, _, w) = fitted(mut v, text, room, size, hand)
+    let _ = p.write(mut v, key, text, x - w * 0.5, y, room, size, hand, ink)
+}
+
+/// Writes over as many lines as it takes in `room`. Returns where the next line would start.
+pub fn Page.write_all(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, room: f32, size: f32, hand: Hand, ink: ui.Color) -> f32 {
+    let lines = wrapped(mut v, text, room, size, hand)
+    for i in 0..lines.len() { let _ = p.write(mut v, "$key$i", lines[i], x, y + i.to_f32() * size * LINE, room, size, hand, ink) }
+    y + lines.len().to_f32() * size * LINE
+}
+
+/// A word that can be pressed. On paper, `on` and hover use a highlighter swipe;
+/// on the greenboard, `on` circles the word in chalk and hover underlines it in yellow chalk.
+pub fn Page.press(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, hand: Hand, ink: ui.Color, on: bool, move msg: Msg) {
+    let g = p.surface.scale
+    let (_, _, w) = fitted(mut v, text, p.size.w / g, size, hand)
+    let (wide, tall) = (w + size * 0.8, size * 1.5)
+    if on {
+        if p.stock == .Board {
+            p.draw(mut v, "$key-on") { mut m =>
+                let (cx, cy, rx, ry) = (x + w * 0.5, y + size * 0.32, w * 0.5 + size * 0.42, size * 0.56)
+                m.bow(cx - rx, cy, cx - rx, cy - ry, cx, cy - ry, 1.85, c_chalk_yellow())
+                m.bow(cx, cy - ry, cx + rx, cy - ry, cx + rx, cy, 1.85, c_chalk_yellow())
+                m.bow(cx + rx, cy, cx + rx, cy + ry, cx, cy + ry, 1.85, c_chalk_yellow())
+                m.bow(cx, cy + ry, cx - rx, cy + ry, cx - rx, cy, 1.85, c_chalk_yellow())
+            }
+        } else {
+            v.canvas_static("$key-on", p.size) { mut c => ink_swipe(p.surface, mut c, x - size * 0.4, y - size * 0.24, wide, size * 1.1, c_paper_gold().with_alpha(0.9)) }
+        }
+    }
+    let mid = p.at(x + w * 0.5, y + size * 0.32)
+    v.col("$key-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.max(mid.x - wide * g * 0.5, 0.0), top: std.num.max(mid.y - tall * g * 0.5, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed { pt: wide * g }, h: .Fixed { pt: tall * g } }) { mut v =>
+            v.on_click(msg)
+            if p.stock == .Board { hover_chalk_underline(mut v, w * g, wide * g, tall * g, p.lean) }
+            else { hover_swipe(mut v, wide * g, tall * g, p.lean) }
+            if can_write(text) { told(mut v, text, size * 0.4 * g, size * 0.2 * g, w * g, size * g) }
+        }
+    }
+    let _ = p.put(mut v, key, text, x, y, p.size.w / g, size, hand, ink, false)
+}
+
+/// A band across the page that can be pressed, with whatever is on it. One that is `on` is in highlighter.
+pub fn Page.band(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, on: bool, move msg: Msg) {
+    let g = p.surface.scale
+    if on { v.canvas_static("$key-on", p.size) { mut c => ink_swipe(p.surface, mut c, x, y, w, h, c_paper_gold().with_alpha(0.75)) } }
+    let mid = p.at(x + w * 0.5, y + h * 0.5)
+    v.col("$key-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.max(mid.x - w * g * 0.5, 0.0), top: std.num.max(mid.y - h * g * 0.5, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed { pt: w * g }, h: .Fixed { pt: h * g } }) { mut v =>
+            v.on_click(msg)
+            hover_swipe(mut v, w * g, h * g, p.lean)
+        }
+    }
+}
+
+/// The same, with its middle at `x`.
+pub fn Page.press_mid(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, hand: Hand, ink: ui.Color, on: bool, move msg: Msg) {
+    let (_, _, w) = fitted(mut v, text, p.size.w / p.surface.scale, size, hand)
+    p.press(mut v, key, text, x - w * 0.5, y, size, hand, ink, on, msg)
+}
+
+/// Highlighter over a word at `x`, `w` wide.
+pub fn Page.swipe(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, size: f32) {
+    p.wash(mut v, key, x - size * 0.4, y - size * 0.24, w + size * 0.8, size * 1.1, c_paper_gold().with_alpha(0.9))
+}
+
+/// A stroke of a broad marker, for whatever has to stand out.
+pub fn Page.wash(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    if v.begin_memo(key, ui.Stamp.stamp(((x, y, w, h), p.kind, (ink.r, ink.g, ink.b, ink.a)))) is .Some(group) {
+        v.canvas_static("wash", p.size) { mut c => ink_swipe(p.surface, mut c, x, y, w, h, ink) }
+        v.end_memo(move group)
+    }
+}
+
+/// Punched for a ring binder: `n` holes one below the other, and the red line beside them.
+pub fn Page.punched(p: Page, mut v: ui.View<Msg>, x: f32, h: f32, n: u64) {
+    p.draw(mut v, "punched") { mut m =>
+        m.line(x + 23.0, 9.0, x + 23.0, h - 8.0, 1.4, terra().with_alpha(0.34))
+        for i in 0..n { let y = h * (i.to_f32() + 0.5) / n.to_f32(); m.dot(x, y + 1.6, 5.5, ui.Color.from_rgb(0xffffffu32, 1.0)); m.dot(x, y, 4.8, c_ink()) }
+    }
+}
+
+/// Where a place on it is, in points of its own box.
+pub fn Page.at(p: Page, x: f32, y: f32) -> ui.canvas.Pt { ink_at(p.surface, x, y) }
+
+/// A word in highlighter that ends at `end`. Returns where it starts.
+pub fn Page.tag(p: Page, mut v: ui.View<Msg>, key: str, text: str, end: f32, y: f32, size: f32) -> f32 {
+    let (_, _, w) = fitted(mut v, text, 200.0, size, .Marker)
+    let x = end - w - size * 0.4
+    v.canvas_static("$key-swipe", p.size) { mut c => ink_swipe(p.surface, mut c, x - size * 0.4, y - size * 0.22, w + size * 0.7, size * 1.05, c_paper_gold().with_alpha(0.85)) }
+    let _ = p.write(mut v, key, text, x, y, 200.0, size, .Marker, c_ink())
+    x - size * 0.4
+}
+
+/// Draws on it. The body puts down marks with the methods of `Marks`, as many as it likes.
+pub fn Page.draw(p: Page, mut v: ui.View<Msg>, key: str, body: |mut Marks| -> ()) {
+    let m = Marks { all: [] }
+    body(mut m)
+    p.put_marks(mut v, key, m, 0.0, 0.0)
+}
+
+/// Puts a drawing on the page with its top left at `(dx, dy)`.
+pub fn Page.put_marks(p: Page, mut v: ui.View<Msg>, key: str, m: Marks, dx: f32, dy: f32) {
+    // The same marks are not painted twice.
+    let sum: u64 = 17
+    for k in m.all { sum = (sum % 1000003) * 8191 + ui.Stamp.stamp(((k.x, k.y, k.to, k.end), (k.bx, k.by, k.width), (k.ink.r, k.ink.g, k.ink.b, k.ink.a))) % 999983 }
+    if v.begin_memo(key, ui.Stamp.stamp(((sum, m.all.len(), p.kind), (dx, dy)))) is .Some(group) {
+        let s = p.surface
+        let all: Vec<Laid> = []
+        for k in m.all { k.lay(s, dx, dy, mut all) }
+        // One picture holds 128 strokes.
+        for i in 0..(all.len() + 119) / 120 {
+            v.canvas_static("part$i", p.size) { mut c =>
+                for n in i * 120..std.num.min(all.len(), (i + 1) * 120) {
+                    let k = all[n]
+                    if k.curved { c.quad_bezier(k.a, k.by, k.b, pen(k.width, k.ink)) } else { c.line(k.a, k.b, pen(k.width, k.ink)) }
+                }
+            }
+        }
+        v.end_memo(move group)
+    }
+}
+
+/// A drawing. It knows nothing of where it will be put, and every mark follows the material it ends up on.
+pub struct Marks { all: Vec<Stroke> }
+
+@derive(Copy)
+priv struct Stroke { x: f32, y: f32, bx: f32, by: f32, to: f32, end: f32, width: f32, ink: ui.Color, curved: bool }
+
+@derive(Copy)
+priv struct Laid { a: ui.canvas.Pt, b: ui.canvas.Pt, by: ui.canvas.Pt, width: f32, ink: ui.Color, curved: bool }
+
+/// Where a stroke lands. A long straight one is taken in steps, so it bends where the paper does.
+priv fn Stroke.lay(k: Stroke, s: WritingSurface, dx: f32, dy: f32, mut all: Vec<Laid>) {
+    let (x, y, to, end) = (k.x + dx, k.y + dy, k.to + dx, k.end + dy)
+    let width = k.width * s.scale
+    if k.curved {
+        let (bx, by) = (k.bx + dx, k.by + dy)
+        all.push(Laid { a: ink_at(s, x, y), b: ink_at(s, to, end), by: ink_at(s, bx, by), width, ink: ink_on(s, bx, by, k.ink, .Print), curved: true })
+        return
+    }
+    // A pale line on paper is a paler ink, not a thinner one, or its joints would show.
+    let ink = if s.page is .Some(_) { faded(k.ink) } else { k.ink }
+    let far = std.num.max((to - x).abs(), (end - y).abs())
+    let n = if s.page is .Some(_) { 1 + (far / 21.0).to_u64() } else { 1u64 }
+    let a = ink_at(s, x, y)
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let (u, v) = (x + (to - x) * t, y + (end - y) * t)
+        let b = ink_at(s, u, v)
+        all.push(Laid { a, b, by: b, width, ink: ink_on(s, u, v, ink, .Print), curved: false })
+        a = b
+    }
+}
+
+/// A line under a word, drawn in one go.
+pub fn Marks.under(mut m: Marks, x: f32, y: f32, w: f32, width: f32, ink: ui.Color) { m.bow(x, y, x + w * 0.43, y - 4.2, x + w, y - 1.0, width, ink) }
+
+priv fn faded(c: ui.Color) -> ui.Color { ui.Color { r: 1.0 - (1.0 - c.r) * c.a, g: 1.0 - (1.0 - c.g) * c.a, b: 1.0 - (1.0 - c.b) * c.a, a: 1.0 } }
+
+/// A straight line.
+pub fn Marks.line(mut m: Marks, x: f32, y: f32, to: f32, end: f32, width: f32, ink: ui.Color) { m.all.push(Stroke { x, y, bx: to, by: end, to, end, width, ink, curved: false }) }
+
+/// A bow from one point to another, pulled towards `(bx, by)`.
+pub fn Marks.bow(mut m: Marks, x: f32, y: f32, bx: f32, by: f32, to: f32, end: f32, width: f32, ink: ui.Color) { m.all.push(Stroke { x, y, bx, by, to, end, width, ink, curved: true }) }
+
+/// Where such a curve is at `t`, from 0 to 1, and which way it goes there.
+priv fn along(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 { let u = 1.0 - t; u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d }
+priv fn slope(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 { let u = 1.0 - t; 3.0 * (u * u * (b - a) + 2.0 * u * t * (c - b) + t * t * (d - c)) }
+
+/// A curve that is pulled towards two points on its way.
+pub fn Marks.curve(mut m: Marks, x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32, to: f32, end: f32, width: f32, ink: ui.Color) {
+    // Three bows are as good as one curve at this size.
+    for i in 0..3u64 {
+        let (t, n) = (i.to_f32() / 3.0, (i + 1).to_f32() / 3.0)
+        let (px, py) = (along(x, ax, bx, to, t), along(y, ay, by, end, t))
+        m.bow(px, py, px + slope(x, ax, bx, to, t) / 6.0, py + slope(y, ay, by, end, t) / 6.0, along(x, ax, bx, to, n), along(y, ay, by, end, n), width, ink)
+    }
+}
+
+/// The whole drawing `k` times as big, measured from its top left.
+pub fn Marks.grow(mut m: Marks, k: f32) {
+    for s in mut m.all { s.x *= k; s.y *= k; s.bx *= k; s.by *= k; s.to *= k; s.end *= k; s.width *= k }
+}
+
+pub fn Marks.dot(mut m: Marks, x: f32, y: f32, r: f32, ink: ui.Color) { m.line(x - 0.01, y, x + 0.01, y, r * 2.0, ink) }
+
+pub fn Marks.ring(mut m: Marks, x: f32, y: f32, r: f32, width: f32, ink: ui.Color) {
+    // Four bows make a circle near enough at this size.
+    let q = r * 1.0
+    m.bow(x - r, y, x - q, y - q, x, y - r, width, ink); m.bow(x, y - r, x + q, y - q, x + r, y, width, ink)
+    m.bow(x + r, y, x + q, y + q, x, y + r, width, ink); m.bow(x, y + r, x - q, y + q, x - r, y, width, ink)
+}
+
+/// An arrow whose point is at the end.
+pub fn Marks.arrow(mut m: Marks, x: f32, y: f32, to: f32, end: f32, head: f32, width: f32, ink: ui.Color) {
+    let (dx, dy) = (to - x, end - y)
+    let far = std.num.max(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+    let (ux, uy) = (dx / far * head, dy / far * head)
+    m.line(x, y, to, end, width, ink)
+    m.line(to, end, to - ux + uy * 0.75, end - uy - ux * 0.75, width, ink)
+    m.line(to, end, to - ux - uy * 0.75, end - uy + ux * 0.75, width, ink)
+}
+
+/// A stroke of a strum: down, up, muted, a bass note, or nothing.
+pub fn Marks.stroke(mut m: Marks, ch: u8, x: f32, y: f32, r: f32, width: f32, ink: ui.Color) {
+    match ch {
+        '-' => m.dot(x, y, width, ink)
+        'X' => { m.line(x - r * 0.6, y - r, x + r * 0.6, y + r, width, ink); m.line(x + r * 0.6, y - r, x - r * 0.6, y + r, width, ink) }
+        'b' => { m.dot(x, y + r * 0.5, r * 0.45, ink); m.line(x + r * 0.35, y + r * 0.5, x + r * 0.35, y - r, width, ink) }
+        _ => { let d: f32 = if ch == 'D' { r } else { -r }; m.arrow(x, y - d, x, y + d, r * 0.8, width, ink) }
+    }
+}
+
+/// A star still to earn.
+pub fn Marks.goal(mut m: Marks, x: f32, y: f32, r: f32) {
+    for i in 0..10u64 { let (a, b) = (star_tip(x, y, r, i), star_tip(x, y, r, (i + 1) % 10)); m.line(a.x, a.y, b.x, b.y, 1.5, c_ink_dim().with_alpha(0.55)) }
+}
+
+/// A star that was earned.
+pub fn Marks.star(mut m: Marks, x: f32, y: f32, r: f32) {
+    for i in 0..5u64 { let t = star_tip(x, y, r, i * 2); m.line(x, y, (x + t.x) * 0.5, (y + t.y) * 0.5, r * 0.72, c_paper_gold()) }
+    for i in 0..10u64 { let (a, b) = (star_tip(x, y, r, i), star_tip(x, y, r, (i + 1) % 10)); m.line(a.x, a.y, b.x, b.y, 1.5, c_ink()) }
+}
+
+/// Freehand graphite underline (HelpingHand / Sousa-Buchanan style): uneven
+/// pressure, tapered ends, gentle hand wobble and subtle grain breaks.
+pub fn Marks.pencil_line(mut m: Marks, x0: f32, y0: f32, x1: f32, y1: f32, seed: u64, ink: ui.Color) {
+    let segs: u64 = 10
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let len = std.num.max(std.f32.sqrt(dx * dx + dy * dy), 1.0)
+    let (nx, ny) = (-dy / len, dx / len)
+    let px = x0
+    let py = y0
+    for i in 1..segs + 1 {
+        let t = i.to_f32() / segs.to_f32()
+        let wob = (paper_wave(seed, t * 2.4) * 1.45 + (fibre_sample(seed + 5, i) - 0.5) * 0.65) * std.f32.sin(t * 3.14159265)
+        let qx = x0 + dx * t + nx * wob
+        let qy = y0 + dy * t + ny * wob
+        // Lighter touch-down and lift-off, heavier middle stroke with grain variation.
+        let env = 0.52 + 0.48 * std.f32.sin(t * 3.14159265)
+        let grain = 0.76 + 0.24 * fibre_sample(seed + 13, i)
+        m.line(px, py, qx, qy, 1.55 * env * grain, ink.with_alpha(ink.a * (0.64 + 0.34 * env * grain)))
+        px = qx
+        py = qy
+    }
+}
+
+/// Hand-drawn graphite loop around a hard bar: starts slightly off-top, wobbles
+/// with downstroke pressure variation, and overshoots its close by ~28 degrees.
+pub fn Marks.pencil_circle(mut m: Marks, cx: f32, cy: f32, rx: f32, ry: f32, seed: u64, ink: ui.Color) {
+    let segs: u64 = 18
+    let start_a = -1.35 + 0.25 * (fibre_sample(seed, 1) - 0.5)
+    let sweep = std.f32.TAU + 0.48
+    let px = 0.0f32
+    let py = 0.0f32
+    for i in 0..segs + 1 {
+        let t = i.to_f32() / segs.to_f32()
+        let a = start_a + sweep * t
+        // Spirals slightly inward at the overshoot tail like a natural wrist close.
+        let spiral = 1.0 + 0.045 * (0.5 - t)
+        let wob_r = 1.0 + 0.055 * paper_wave(seed + 3, t * 3.2) + 0.025 * (fibre_sample(seed + 7, i) - 0.5)
+        let qx = cx + std.f32.cos(a) * rx * spiral * wob_r
+        let qy = cy + std.f32.sin(a) * ry * spiral * wob_r
+        if i > 0 {
+            let down = std.num.clamp((qy - py) / std.num.max(1.0, std.f32.sqrt((qx - px) * (qx - px) + (qy - py) * (qy - py))), -1.0, 1.0)
+            let tail = 1.0 - 0.42 * std.num.max(0.0, (t - 0.82) / 0.18)
+            let grain = 0.78 + 0.22 * fibre_sample(seed + 19, i)
+            let w = (1.45 + 0.35 * down) * tail * grain
+            m.line(px, py, qx, qy, w, ink.with_alpha(ink.a * (0.58 + 0.38 * tail * grain)))
+        }
+        px = qx
+        py = qy
+    }
+}
+
+/// Quick uneven-pressure graphite check mark with a crisp elbow and light tail flick.
+pub fn Marks.pencil_tick(mut m: Marks, x: f32, y: f32, size: f32, seed: u64, ink: ui.Color) {
+    let j = (fibre_sample(seed, 2) - 0.5) * size * 0.12
+    let mx = x + size * 0.34 + j
+    let my = y + size * 0.72
+    m.line(x, y + size * 0.38, mx, my, 1.9, ink.with_alpha(ink.a * 0.88))
+    m.line(mx, my, x + size * 0.72, y + size * 0.22 - j, 1.65, ink.with_alpha(ink.a * 0.82))
+    m.line(x + size * 0.72, y + size * 0.22 - j, x + size * 1.05, y - size * 0.10, 1.05, ink.with_alpha(ink.a * 0.52))
+}
+
+/// How to hold a chord, with its middle at `x`: low E on the left, and a number on each finger.
+pub fn Page.chord(p: Page, mut v: ui.View<Msg>, c: Chord, x: f32, y: f32, w: f32) {
+    let gap = w / 5.6
+    let left = x - gap * 2.5
+    let top = y + gap
+    let fret_h = gap * 1.12
+    // A little number says where the picture starts when that isn't the first fret.
+    let from = c.from_fret(3)
+    p.draw(mut v, "frets") { mut m =>
+        m.line(left, top, left + gap * 5.0, top, if from == 1 { gap * 0.16 } else { 1.0 }, c_ink())
+        for f in 1..4u64 { let fy = top + fret_h * f.to_f32(); m.line(left, fy, left + gap * 5.0, fy, 1.0, c_ink_dim().with_alpha(0.7)) }
+        for s in 0..6u64 {
+            let sx = left + gap * s.to_f32()
+            let my = top - gap * 0.5
+            let r = gap * 0.2
+            m.line(sx, top, sx, top + fret_h * 3.2, 1.4, c_ink_dim())
+            if c.frets[s] < 0 { m.line(sx - r, my - r, sx + r, my + r, 1.4, c_ink_dim()); m.line(sx - r, my + r, sx + r, my - r, 1.4, c_ink_dim()) }
+            else if c.frets[s] == 0 { m.ring(sx, my, r, 1.4, c_ink_dim()) }
+            else { m.dot(sx, top + fret_h * ((c.frets[s] - from).to_f32() + 0.5), gap * 0.47, club_blue()) }
+        }
+    }
+    if from > 1 { p.write_mid(mut v, "from", "$from", left - gap * 0.75, top + fret_h * 0.3, 30.0, gap * 0.95, .Marker, c_ink()) }
+    for s in 0..6u64 { if c.frets[s] > 0 { p.write_mid(mut v, "f$s", "${c.fingers[s]}", left + gap * s.to_f32(), top + fret_h * ((c.frets[s] - from).to_f32() + 0.5) - gap * 0.24, 30.0, gap * 0.76, .Marker, c_paper()) } }
+}
+
+/// Writes in a row or a column, over as many lines as it takes in `room`. The paper below lies flat.
+pub fn written(mut v: ui.View<Msg>, key: str, text: str, room: f32, size: f32, hand: Hand, ink: ui.Color) {
+    let lines = wrapped(mut v, text, room, size, hand)
+    v.col(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        for i in 0..lines.len() { written_line(mut v, i, lines[i], room, size, hand, ink) }
+    }
+}
+
+/// How tall that is, for paper that has to be cut to size first.
+pub fn written_height(mut v: ui.View<Msg>, text: str, room: f32, size: f32, hand: Hand) -> f32 { wrapped(mut v, text, room, size, hand).len().to_f32() * size * LINE }
+
+/// Something written that can be pressed.
+pub fn written_btn(mut v: ui.View<Msg>, key: str, text: str, size: f32, hand: Hand, ink: ui.Color, move msg: Msg) {
+    let (_, _, w) = fitted(mut v, text, 1000.0, size, hand)
+    let (wide, tall) = (w + size * 0.92, size * 1.38)
+    v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: tall } }) { mut v =>
+        v.on_click(msg)
+        hover_swipe(mut v, wide, tall, 0.0)
+        v.col("words", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(size * 0.4, size * 0.08) }) { mut v => written_line(mut v, 0, text, 1000.0, size, hand, ink) }
+    }
+}
+
+/// What the pointer does to a chalk word on the greenboard: a hand-drawn yellow
+/// chalk underline tilted with the board.
+priv fn hover_chalk_underline(mut v: ui.View<Msg>, text_w: f32, w: f32, h: f32, lean: f32) {
+    let st = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(0.92), pressed_opacity: .Some(1.0), inherit_hover: true })
+    v.col("chalk-ul", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+        v.decorative()
+        v.canvas_static("ul", ui.Size { w, h }) { mut c =>
+            let pad = (w - text_w) * 0.5
+            let x0 = std.num.max(2.0, pad - 2.0)
+            let x1 = std.num.min(w - 2.0, pad + text_w + 2.0)
+            let span = x1 - x0
+            let half = span * 0.5 * lean * 0.0174533
+            let y = h * 0.84
+            let u = c_chalk_yellow()
+            c.cubic_bezier(pt(x0, y - half + 0.5), pt(x0 + span * 0.34, y - half * 0.32 - 0.9), pt(x0 + span * 0.70, y + half * 0.40 + 1.0), pt(x1, y + half - 0.3), pen(2.1, u.with_alpha(0.90)))
+            c.cubic_bezier(pt(x0 + 4.0, y - half + 1.1), pt(x0 + span * 0.42, y - half * 0.16), pt(x0 + span * 0.74, y + half * 0.48 + 1.4), pt(x1 - 3.0, y + half + 0.4), pen(1.0, u.with_alpha(0.38)))
+        }
+    }
+}
+
+/// What the pointer does to a word that can be pressed: it goes over it with a highlighter.
+priv fn hover_swipe(mut v: ui.View<Msg>, w: f32, h: f32, lean: f32) {
+    let st = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(0.55), pressed_opacity: .Some(0.82), inherit_hover: true })
+    v.col("swipe", ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+        v.decorative()
+        v.canvas_static("hi", ui.Size { w, h }) { mut c =>
+            let mark = ui.Color.from_rgb(0xffc333u32, 0.88)
+            let half = w * 0.5 * lean * 0.0174533
+            let (a, b, d, e) = (pt(3.0, h * 0.18 - half), pt(w - 1.0, h * 0.14 + half), pt(w - 3.5, h * 0.84 + half), pt(0.5, h * 0.88 - half))
+            c.tri(a, b, e, mark, mark, mark, 0u32)
+            c.tri(b, d, e, mark, mark, mark, 0u32)
+        }
+    }
+}
+
+/// Capitals are this much of the size of the text, and lines are this far apart.
+const CAP: f32 = 0.64
+const LINE: f32 = 1.22
+
+priv fn written_line(mut v: ui.View<Msg>, i: u64, text: str, room: f32, size: f32, hand: Hand, ink: ui.Color) {
+    let (line, size, w) = fitted(mut v, text, room, size, hand)
+    let box = ui.Size { w: w + size * 0.12, h: size * LINE }
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: box.w }, h: .Fixed { pt: box.h } }) { mut v =>
+        if !can_write(line) || hand == .Print { say(mut v, "type", line, size, hand.face(), ink); return }
+        told(mut v, text, 0.0, 0.0, w, size)
+        strokes(mut v, WritingSurface { scale: 1.0 }, box, 0, line, size * 0.04, size * 0.26, size * CAP, hand, ink)
+    }
+}
+
+/// The same words as real text that can't be seen, for whoever has the screen read to them.
+priv fn told(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, size: f32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size * 0.8, MARKER_FACE), color: .Some(c_ink().with_alpha(0.0)) })
+    v.col("told", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.max(x, 0.0), top: std.num.max(y, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("t", text, .Fixed { pt: std.num.max(w, 1.0) }, .Fixed { pt: size }, st)
+    }
+}
+
+/// A line that fits: as it is, or smaller, or at last cut short. With its size and width.
+priv fn fitted(mut v: ui.View<Msg>, text: str, room: f32, size: f32, hand: Hand) -> (str, f32, f32) {
+    let w = line_width(mut v, text, size, hand)
+    if w <= room { return (text.clone(), size, w) }
+    let small = size * std.num.max(room / w, 0.72)
+    let w = line_width(mut v, text, small, hand)
+    if w <= room + 0.5 { return (text.clone(), small, w) }
+    let end = text.len()
+    while end > 0 {
+        end -= 1
+        while end > 0 && follows(text.byte(end)) { end -= 1 }
+        let cut = "${text[0..end].trim()}..."
+        let w = line_width(mut v, cut, small, hand)
+        if w <= room { return (cut, small, w) }
+    }
+    ("", small, 0.0)
+}
+
+/// Broken between words. A word too long for a line gets one to itself, and is made to fit there.
+priv fn wrapped(mut v: ui.View<Msg>, text: str, room: f32, size: f32, hand: Hand) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        let more = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && line_width(mut v, more, size, hand) > room { out.push(line); line = word.clone() } else { line = more }
+    }
+    if !line.is_empty() { out.push(line) }
+    out
+}
+
+priv fn line_width(mut v: ui.View<Msg>, text: str, size: f32, hand: Hand) -> f32 {
+    if !can_write(text) || hand == .Print { return v.measure_text(text, ui.Font.sized(size, hand.face())) }
+    let (w, i) = (0.0f32, 0u64)
+    while i < text.len() { let k = letter_at(text, i); w += k.advance.to_f32() * hand.aspect() + 0.5; i += k.bytes }
+    w * size * CAP * 0.1
+}
+
+priv fn Hand.aspect(h: Hand) -> f32 { match h { .Marker => 0.83, .Pencil => 0.85, .Chalk => 0.86, .Print => 0.88 } }
+
+/// The pen can write it if it knows every letter. Otherwise the whole line is set in type, so a word never changes hands
+/// halfway, and other scripts keep their shapes.
+priv fn can_write(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() { let k = letter_at(text, i); if k.advance == 0 { return false }; i += k.bytes }
+    true
+}
+
+/// One picture holds about 128 strokes, so a line is drawn a few letters at a time.
+const RUN: u64 = 10
+
+priv fn strokes(mut v: ui.View<Msg>, s: WritingSurface, size: ui.Size, kind: u64, text: str, x: f32, y: f32, cap: f32, hand: Hand, ink: ui.Color) {
+    let hand_id: u64 = match hand { .Marker => 0, .Pencil => 1, .Chalk => 2, .Print => 3 }
+    if v.begin_memo("ink", ui.Stamp.stamp((text.clone(), (x, y, cap, s.scale), (size.w, size.h, kind, hand_id), (ink.r, ink.g, ink.b, ink.a)))) is .Some(group) {
+        let (at, i, run) = (x, 0u64, 0u64)
+        while i < text.len() {
+            v.canvas_static("run$run", size) { mut c =>
+                for n in 0..RUN {
+                    if i >= text.len() { break }
+                    let k = letter_at(text, i)
+                    at = one_letter(s, mut c, k, at, y, cap, hand, ink, run * RUN + n)
+                    i += k.bytes
+                }
+            }
+            run += 1
+        }
+        v.end_memo(move group)
+    }
+}
+
+/// Draws a letter and returns where the next one starts. No two are quite alike, but the same one always is.
+priv fn one_letter(s: WritingSurface, mut c: ui.canvas.Ctx, k: Letter, x: f32, y: f32, cap: f32, hand: Hand, ink: ui.Color, nth: u64) -> f32 {
+    let (lean, weight, drift): (f32, f32, f32) = match hand { .Marker => (0.045, 0.145, 0.052), .Pencil => (0.18, 0.10, 0.089), .Chalk => (0.025, 0.158, 0.042), .Print => (0.0, 0.113, 0.0) }
+    let jitter = drift * (fibre_sample(32, nth) - 0.5)
+    let p = LetterPen { surface: s, x, y: y + cap * jitter, unit: cap * 0.1 * (1.0 - jitter * 0.7), lean: lean + jitter, aspect: hand.aspect() }
+    let width = std.num.max(cap * s.scale * weight * (1.0 + jitter * 3.0), 1.05)
+    trace_letter(p, mut c, k.path, width, ink, hand.nib())
+    if !k.mark.is_empty() {
+        let up: f32 = if k.tall { 3.0 } else { 0.0 }
+        trace_letter(LetterPen { surface: s, x: p.x + p.unit * up * 0.4, y: p.y - p.unit * up, unit: p.unit, lean: p.lean, aspect: p.aspect }, mut c, k.mark, width, ink, hand.nib())
+    }
+    x + (k.advance.to_f32() * hand.aspect() + 0.5) * cap * 0.1
+}
+
+/// A letter as the pen draws it: how much of the text it is, its room, its strokes, and an accent over it.
+priv struct Letter { bytes: u64, advance: u64, path: str, mark: str = "", tall: bool = false }
+
+priv fn follows(b: u8) -> bool { b >= 0x80u8 && b < 0xc0u8 }
+
+/// Letters with an accent are the plain letter with a mark. Codes 0xc380 to 0xc39f, capitals first.
+const PLAIN: str = "AAAAAA?CEEEEIIII?NOOOOO?OUUUUY??"
+const MARKS: str = "gactur?,gacugacu?tgactu?/gacua??"
+
+priv fn letter_at(text: str, i: u64) -> Letter {
+    let b = text.byte(i)
+    if b < 0x80u8 {
+        let (advance, path) = ink_letter(b)
+        if advance > 0 { return Letter { bytes: 1, advance, path } }
+        let (advance, path) = ink_sign(b)
+        return Letter { bytes: 1, advance, path }
+    }
+    let n: u64 = if b >= 0xf0u8 { 4 } else if b >= 0xe0u8 { 3 } else { 2 }
+    let unknown = Letter { bytes: std.num.min(n, text.len() - i), advance: 0, path: "" }
+    if i + n > text.len() { return unknown }
+    let d = text.byte(i + 1)
+    if b == 0xc3u8 && d == 0x97u8 { return Letter { bytes: 2, advance: 8, path: "1569 6519" } }
+    if b == 0xc3u8 {
+        let at = (d & 0x1fu8).to_u64()
+        let small = d >= 0xa0u8
+        if PLAIN.byte(at) == '?' { return unknown }
+        return accented(if small { PLAIN.byte(at) + 32u8 } else { PLAIN.byte(at) }, MARKS.byte(at), !small)
+    }
+    if b == 0xc5u8 && d == 0xa0u8 { return accented('S', 'v', true) }
+    if b == 0xc5u8 && d == 0xa1u8 { return accented('s', 'v', false) }
+    if b == 0xc5u8 && d == 0xbdu8 { return accented('Z', 'v', true) }
+    if b == 0xc5u8 && d == 0xbeu8 { return accented('z', 'v', false) }
+    if b == 0xc2u8 && d == 0xb7u8 { return Letter { bytes: 2, advance: 4, path: "1516" } }
+    if n != 3 || b != 0xe2u8 { return unknown }
+    let e = text.byte(i + 2)
+    let (advance, path): (u64, str) = match (d, e) {
+        (0x80u8, 0x98u8) => (3, "1012"), (0x80u8, 0x99u8) => (3, "1012")
+        (0x80u8, 0x9cu8) => (5, "1012 3032"), (0x80u8, 0x9du8) => (5, "1012 3032")
+        (0x80u8, 0x93u8) => (8, "0666"), (0x80u8, 0x94u8) => (11, "0696")
+        (0x80u8, 0xa6u8) => (10, "191A 494A 797A")
+        (0x86u8, 0x92u8) => (12, "0696 639669"), (0x86u8, 0x90u8) => (12, "9606 330639")
+        (0x9cu8, 0x93u8) => (10, "063A80")
+        (0x86u8, 0x97u8) => (10, "0A82 328287")
+        (0x96u8, 0xb6u8) => (8, "02650A02")
+        (0x96u8, 0xbeu8) => (8, "05396505")
+        (0x97u8, 0x8fu8) => (8, "1454 1555 1656 1757 1353 2747")
+        (0x80u8, 0xb9u8) => (6, "42064A"), (0x80u8, 0xbau8) => (6, "02460A")
+        (0x99u8, 0xafu8) => ink_letter('#')
+        (0x99u8, 0xadu8) => (7, "000A 06Q2434Q54560A")
+        _ => (0, "")
+    }
+    Letter { bytes: 3, advance, path }
+}
+
+priv fn accented(base: u8, mark: u8, tall: bool) -> Letter {
+    let (advance, path) = ink_letter(base)
+    Letter { bytes: 2, advance, path: if base == 'i' { "131A" } else { path }, tall: tall && mark != ',' && mark != '/', mark: match mark {
+        'g' => "2042", 'a' => "2240", 'c' => "123052", 't' => "12Q2031Q4250", 'u' => "2021 4041"
+        'r' => "30Q1011Q1232Q5251Q5030", 'v' => "103250", ',' => "3A3BQ5C2D", '/' => if tall { "0B80" } else { "0A63" }, _ => ""
+    } }
+}
+
+/// Signs the alphabet in materials.blood leaves out.
+priv fn ink_sign(ch: u8) -> (u64, str) {
+    match ch {
+        '\'' => (3, "1012"), '"' => (5, "1012 3032"), ';' => (4, "1415 291B")
+        '&' => (10, "8A13Q0030Q605316Q0A3AQ7A86")
+        '(' => (5, "40Q053B"), ')' => (5, "10Q551B"), '[' => (5, "30101B3B"), ']' => (5, "10303B1B")
+        '%' => (10, "800A 20Q0002Q0424Q4442Q4020 66Q4648Q4A6AQ8A88Q8666")
+        '+' => (8, "3339 0666"), '=' => (8, "0565 0868")
+        _ => (0, "")
+    }
+}

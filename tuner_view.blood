@@ -1,0 +1,153 @@
+/// Tuning: the headstock fills the window, and the board says which string this is and how far off.
+namespace blunder
+
+/// Chalk for what is right.
+priv fn c_chalk_green() -> ui.Color { ui.Color.from_rgb(0xb4e39cu32, 1.0) }
+
+pub fn draw_tuner(a: App, mut v: ui.View<Msg>) {
+    let (x, _, k) = board_place(v.width(), v.height())
+    let t = a.ear.tuner
+    let all = a.tuner.all_tuned()
+    let now: Option<(u64, f32)> = if t.pitch is .Some(p) { .Some(nearest_string(p)) } else { .None }
+    v.stack("tuner", ui.Box { h: .Fill }) { mut v =>
+        v.row("picture", ui.Box { h: .Fill, pad: ui.Insets { left: x + 372.0 * k, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.surface("headstock", NECK_SLOT, .Fill, .Fill) }
+        paper_foot(mut v, a.lands(0), .End) { mut v =>
+            let (word, ink, more) = tuner_words(a, now, all)
+            note(mut v, "note", 440.0, -0.5) { mut n =>
+                n.line(word, 28.0, .Marker, ink)
+                if !more.is_empty() { n.line(more, 17.0, .Pencil, c_ink_dim()) }
+            }
+            v.space()
+            if all { paper_btn(mut v, "next", if a.daily.active { "Next →" } else { "Done →" }, true, 0.8, .NextStep) }
+            else if a.daily.active { paper_btn(mut v, "leave", "It's in tune already →", false, 0.8, .NextStep) }
+        }
+        paper_corner(mut v, a.lands(1)) { mut v => mic_slip(a, mut v) }
+        on_board(mut v) { mut v =>
+            v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v =>
+                chalk_btn(mut v, "back", "← studio", 19.0, c_chalk(), .Go(.Home))
+                if a.daily.active { say(mut v, "part", "before you start", 15.0, MARKER_FACE, c_chalk_yellow()) }
+            }
+            let title = if t.poly() { "All six" } else if now is .Some((s, _)) { STRING_NAMES[s] } else if all { "All in tune" } else { "Tune up" }
+            v.row("title", ui.Box { h: .Fixed { pt: 92.0 }, align: .Center }) { mut v => chalk(mut v, "t", title, 66.0, c_chalk()) }
+            if t.poly() { chalk_strings(mut v, a.ear.poly_cents) } else { chalk_trace(a, mut v, if now is .Some(_) { a.tuner.trace_at } else { .None }, t.missed >= 4) }
+            v.spacer("air", .Hug, .Fixed { pt: 16.0 })
+            chalk_rule(mut v, "r", 344.0, c_chalk().with_alpha(0.55))
+            v.spacer("air2", .Hug, .Fixed { pt: 14.0 })
+            v.row("strings", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                for s in 0..6u64 { v.stack_ix(s, ui.Box { w: .Hug, h: .Hug }) { mut v => string_ring(mut v, s, a.tuner.tuned[s], if now is .Some((n, _)) { n == s } else { a.pluck.string == .Some(s) }) } }
+            }
+            v.spacer("air3", .Hug, .Fixed { pt: 8.0 })
+            chalk(mut v, "hint", "click a string to hear it", 17.0, c_chalk_dim())
+        }
+    }
+}
+
+/// What to do next, in one line, and a second one for how.
+priv fn tuner_words(a: App, now: Option<(u64, f32)>, all: bool) -> (str, ui.Color, str) {
+    let t = a.ear.tuner
+    if a.mic == .Muted { return ("The microphone is muted", c_ink_red(), "Unmute it to tune. You can still hear each string.") }
+    if a.mic == .Denied || a.mic == .Missing { return ("Blunder can't hear the guitar", c_ink_red(), if a.mic == .Denied { "Allow the microphone in System Settings, then try again." } else { "Connect a microphone, then try again." }) }
+    if t.poly() { return ("Six strings at once", c_ink(), "On the line is in tune. Pluck the others one by one.") }
+    if now is .Some((s, cents)) {
+        if t.missed >= 4 { return ("Pluck it again", c_ink(), "Let it ring while you turn the peg.") }
+        if cents.abs() <= 10.0 { return if a.tuner.tuned[s] { ("That's it!", c_ink_green(), if all { "That was the last one." } else { "Now the next string." }) } else { ("That's it. Let it ring.", c_ink_green(), "") } }
+        if cents < 0.0 { return ("Too low. Tighten the yellow peg.", c_ink(), "Turn slowly. If it sounds lower, turn the other way.") }
+        return ("Too high. Loosen the yellow peg.", c_ink(), "Turn slowly. If it sounds higher, turn the other way.")
+    }
+    if all { return ("Ready to play", c_ink_green(), "Pluck any string if you want to check it again.") }
+    for s in 0..6u64 { if a.tuner.tuned[s] { return ("Pluck the next string", c_ink(), "Any one that isn't ticked yet.") } }
+    ("Pluck the thickest string", c_ink(), "That's low E, the one nearest your chin.")
+}
+
+/// The string's pitch over the last few seconds, drawn as it goes. Turning the peg steers the line to the middle.
+priv fn chalk_trace(a: App, mut v: ui.View<Msg>, cents: Option<f32>, old: bool) {
+    v.stack("trace", ui.Box { w: .Fixed { pt: 344.0 }, h: .Fixed { pt: 200.0 } }) { mut v =>
+        v.canvas("c", ui.Size { w: 344.0, h: 200.0 }) { mut c, _ =>
+            let head: f32 = 280.0
+            for i in 0..4u64 {
+                let y = 88.0 + i.to_f32() * 8.0
+                let wob = std.f32.sin(i.to_f32() * 2.3) * 5.0
+                c.line(pt(12.0 + wob, y + 0.8), pt(332.0 + wob * 0.7, y - 0.8), pen(11.0, c_chalk_green().with_alpha(0.13)))
+            }
+            c.cubic_bezier(pt(2.0, 101.0), pt(110.0, 98.5), pt(230.0, 101.5), pt(342.0, 99.5), pen(2.6, c_chalk_green()))
+            let step = head / TRACE_LEN.to_f32()
+            let slid = std.num.min(a.tuner.trace_wait / TRACE_EVERY, 1.0)
+            let n = a.tuner.pitch_trace.len()
+            let last: Option<(f32, f32)> = .None
+            for i in 0..n {
+                let x = head - ((n - 1 - i).to_f32() + slid) * step
+                if a.tuner.pitch_trace[i] is .Some(p) {
+                    if last is .Some((x0, y0)) { trail(mut c, x0, y0, x, trace_y(p), p, x / head) }
+                    last = .Some((x, trace_y(p)))
+                } else { last = .None }
+            }
+            if cents is .Some(p) {
+                if last is .Some((x0, y0)) { trail(mut c, x0, y0, head, trace_y(p), p, 1.0) }
+                disc(mut c, head, trace_y(p), 10.0, (if p.abs() <= 10.0 { c_chalk_green() } else { c_chalk_yellow() }).with_alpha(if old { 0.45 } else { 1.0 }))
+            } else { c.arc(pt(head, 100.0), 9.0, 0.0, std.f32.TAU, pen(2.2, c_chalk_dim())) }
+        }
+        pin(mut v, "hi", 0, "high", 322.0, 16.0, 18.0, CHALK_FACE, c_chalk_dim())
+        pin(mut v, "lo", 0, "low", 324.0, 186.0, 18.0, CHALK_FACE, c_chalk_dim())
+    }
+}
+
+/// Higher sounds are higher on the board, and the middle is right.
+priv fn trace_y(cents: f32) -> f32 { 100.0 - std.num.clamp(cents, -50.0, 50.0) * 1.8 }
+
+/// One stroke of the line. It fades where it is old, as if wiped.
+priv fn trail(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, cents: f32, age: f32) {
+    let ink = if cents.abs() <= 10.0 { c_chalk_green() } else { c_chalk_yellow() }
+    let strong = 0.12 + 0.88 * std.num.clamp(age, 0.0, 1.0)
+    c.line(pt(x0, y0), pt(x1, y1), pen(6.0, ink.with_alpha(strong)))
+}
+
+/// Whether the microphone hears anything, and the way to change it.
+priv fn mic_slip(a: App, mut v: ui.View<Msg>) {
+    let lit = if a.mic.active() { std.num.min(1.0, a.ear.level * 14.0) } else { 0.0 }
+    note(mut v, "slip", 0.0, 0.5) { mut n =>
+        if !a.mic.active() { let (status, _) = mic_line(a.mic); n.line(status, 16.0, .Marker, c_ink_red()); n.beside() }
+        n.level(lit)
+        mic_ways(a, mut n, true)
+    }
+}
+
+/// All six at once: on the line is right.
+priv fn chalk_strings(mut v: ui.View<Msg>, poly: [Option<f32>; 6]) {
+    v.canvas("six", ui.Size { w: 344.0, h: 200.0 }) { mut c, _ =>
+        c.line(pt(4.0, 93.0), pt(338.0, 91.5), pen(4.0, c_chalk_green()))
+        for s in 0..6u64 {
+            let x = 29.0 + s.to_f32() * 56.0
+            c.line(pt(x, 20.0), pt(x + 0.8, 166.0), pen(1.8, c_chalk().with_alpha(0.45)))
+            if poly[s] is .Some(cents) {
+                let y = 92.0 - std.num.clamp(cents, -50.0, 50.0) / 50.0 * 70.0
+                disc(mut c, x, y, 10.0, if cents.abs() <= 12.0 { c_chalk_green() } else { c_chalk_yellow() })
+            }
+        }
+    }
+}
+
+/// A string to click and hear, ringed in chalk, and ticked once it's in tune.
+priv fn string_ring(mut v: ui.View<Msg>, s: u64, done: bool, now: bool) {
+    let ink = if done { c_chalk_green() } else if now { c_chalk_yellow() } else { c_chalk() }
+    v.canvas("ring", ui.Size { w: 50.0, h: 58.0 }) { mut c, _ =>
+        c.arc(pt(24.0, 32.0), 20.0, 0.2, std.f32.TAU + 0.05, pen(if now { 3.4 } else { 2.2 }, ink))
+        if done {
+            c.line(pt(32.0, 11.0), pt(37.0, 17.0), pen(3.6, ink))
+            c.line(pt(37.0, 17.0), pt(47.0, 2.0), pen(3.6, ink))
+        }
+    }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(22.0, CHALK_FACE, .Center), color: .Some(ink), hover_color: .Some(c_chalk_yellow()), pressed_color: .Some(c_chalk_yellow())
+        bg: .Some(c_clear()), hover_bg: .Some(c_clear()), pressed_bg: .Some(c_clear()), pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 }
+    })
+    v.button_box("b", STRING_SHORT[s], .Fixed { pt: 48.0 }, .Fixed { pt: 54.0 }, st, .PluckString(s))
+}
+
+/// Which microphone, and whether it is on. `beside` is for the row that is already there.
+priv fn mic_ways(a: App, mut n: Note, beside: bool) {
+    if a.mic == .Pretend { return }
+    n.beside_if(beside)
+    n.press("mic ▾", 16.0, .PickMic)
+    n.beside()
+    if a.mic == .Denied || a.mic == .Missing { n.press("try again", 16.0, .RetryMic) } else { n.press(if a.mic == .Muted { "unmute" } else { "mute" }, 16.0, .ToggleMute) }
+}

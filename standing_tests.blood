@@ -1,0 +1,269 @@
+/// Where the player stands, what older recordings add to that, and the diary.
+namespace blunder
+
+const EVEN: str = "title: Even\nbpm: 120\n[V]\nEm | D | Am | Am\nEm | D | Am | Am\n"
+
+priv fn heard(chord: u64, verdict: Verdict, string: u64, found: Evidence) -> Judgement {
+    let t = Assessment { strings: [.Present; 6], recognized: verdict == .Clean || verdict == .Partial }
+    if found != .Unknown { t.strings[string] = found }
+    Judgement { chord, verdict, assessment: t }
+}
+
+priv fn add(mut p: Progress, name: str, clean: u64, low: u64, other: u64, day: i64) {
+    let c = chord_index(name) ?? 0
+    for _ in 0..clean { p.remember_strum(heard(c, .Clean, 0, .Unknown), day) }
+    for _ in 0..low { p.remember_strum(heard(c, .Partial, 1, .Extra), day) }
+    for _ in 0..other { p.remember_strum(heard(c, .Wrong, 0, .Unknown), day) }
+}
+
+priv fn even_app() -> App fails { BadSong } {
+    let a = App.new("/h", [Entry { slug: "even", path: "", song: parse_song(EVEN)?, text: "" }], Progress { done: [], best: [] }, .Pretend)
+    a.easy = false
+    a.daily.today = 20815
+    a
+}
+
+test "a chord is judged by what was heard of it lately" {
+    let p = Progress {}
+    assert p.lately("D", false).standing() == .New
+    add(mut p, "D", 3, 0, 0, 200)
+    assert p.lately("D", false).standing() == .New
+    add(mut p, "D", 2, 0, 0, 200)
+    assert p.lately("D", false).standing() == .Coming
+    // Right nearly every time, with a low string: that's the shape.
+    add(mut p, "D", 1, 14, 0, 201)
+    assert p.lately("D", false).standing() == .Shape && p.lately("D", false).first_fix() == "start your strum on the D string"
+    // What counts is lately, not a bad start.
+    add(mut p, "D", 12, 1, 0, 202)
+    assert p.lately("D", false).standing() == .Solid
+    // A few today are filled up with yesterday's, and don't drown in them.
+    let q = Progress {}
+    add(mut q, "D", 9, 22, 0, 200)
+    add(mut q, "D", 8, 0, 0, 201)
+    let d = q.lately("D", false)
+    assert d.strums + d.other == 12 && d.clean == 9 && d.standing() == .Solid
+    add(mut p, "C", 3, 0, 9, 202)
+    assert p.lately("C", false).standing() == .Coming
+    assert p.lately("D", true).standing() == .New
+}
+
+test "a song says which bars are yours, what to clean up, and which change is too slow" {
+    let a = even_app()?
+    assert !a.heard_of(a.songs[0].song) && a.bars_yours(a.songs[0].song) == (0, 8)
+    a.progress.done.push("learn:Em")
+    assert a.bars_yours(a.songs[0].song) == (2, 8)
+    add(mut a.progress, "Em", 12, 0, 0, 20814)
+    add(mut a.progress, "D", 2, 10, 0, 20814)
+    add(mut a.progress, "Am", 2, 0, 9, 20814)
+    let song = a.songs[0].song.clone()
+    assert a.heard_of(song) && a.bars_yours(song) == (4, 8)
+    assert a.chords_words(song, true) == "Em is solid. You have the D shape: start your strum on the D string."
+    assert a.chords_words(song, false) == "Em is solid. You have the D shape."
+    // What was heard counts for more than a finished lesson.
+    a.progress.done.push("learn:Am")
+    assert !a.holds(AM) && a.bars_yours(song) == (4, 8)
+    assert a.pace_words(song) == ""
+    let d = chord_index("D") ?? 0
+    for _ in 0..5u64 { a.progress.remember_change(d, AM, false, true, 4.3, 20814) }
+    assert a.pace_words(song) == "D to Am takes you 4.3 seconds. The song gives you 2.0."
+    for (x, y) in [(d, AM), (0u64, d), (AM, 0u64)] { for _ in 0..5u64 { a.progress.remember_change(x, y, false, true, 1.4, 20815) } }
+    assert a.pace_words(song) == "Your changes are fast enough for this song."
+}
+
+test "small steps add up to the first day" {
+    let p = Progress {}
+    add(mut p, "D", 2, 8, 0, 200)
+    add(mut p, "D", 6, 4, 0, 201)
+    add(mut p, "D", 9, 1, 0, 202)
+    assert p.better_chord("D", false, 202).starts_with("Yesterday")
+    add(mut p, "D", 7, 3, 0, 203)
+    // Nothing new since yesterday, and still a long way from the start.
+    assert p.better_chord("D", false, 203) == "" && p.better_today(false, 203).is_empty()
+    let (said, _) = p.better_from("D", false, 203, true)
+    assert said.starts_with("3 days ago you caught a low string in 8 of 10")
+}
+
+test "changes in a song are timed too" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let a = even_app()?
+        a.open_song(0, false)
+        for _ in 0..900u64 { a.update(.Tick, 1.0 / 60.0) }
+        let n: u64 = 0
+        for d in a.progress.change_days { n += d.tries; assert d.typical() >= 6 && d.typical() <= 16 }
+        assert n >= 4
+    }
+}
+
+test "dates come out right" {
+    assert day_of(1970, 1, 1) == 0 && day_of(2026, 12, 27) == 20814 && date_of(20814) == (2026, 12, 27)
+    for d in [0i64, 59, 60, 11016, 11017, 20512, 20513, 20814, 25000] { let (y, m, n) = date_of(d); assert day_of(y, m, n) == d }
+    assert date_of(day_of(2028, 2, 29)) == (2028, 2, 29)
+    assert long_date(20814) == "Sunday 27 December" && weekday(20815) == 0
+    assert played_on("2026-12-27 20:11:31") == .Some(20814) && played_on("2026-12-28 01:30:00") == .Some(20814) && played_on("recording") is .None
+}
+
+test "an old recording gives its day what was heard, once for each strum" {
+    let p = Progress {}
+    let d = chord_index("D") ?? 0
+    let strums: Vec<TakeStrum> = []
+    for (at_ms, c) in [(1000u64, "Em"), (4000, "D"), (6000, "D"), (7000, "Em"), (8000, "Em"), (9000, "D"), (12000, "D")] { strums.push(TakeStrum { at_ms, chord: c.clone(), good: true, note: "" }) }
+    let t = Take { file: "a", title: "Em to D", when: "2026-12-27 20:11:31", strums }
+    assert t.unheard(p)
+    let got: Vec<(u64, Judgement)> = [
+        (0, heard(0, .Clean, 0, .Unknown)),
+        (1, heard(d, .Partial, 1, .Extra)),
+        (1, heard(d, .Clean, 0, .Unknown)),
+        (2, heard(d, .Clean, 0, .Unknown)),
+        (3, heard(0, .Wrong, 0, .Unknown)),
+        (4, heard(0, .Clean, 0, .Unknown)),
+        (5, heard(d, .Unsure, 0, .Unknown)),
+        (6, heard(d, .Clean, 0, .Unknown))
+    ]
+    p.remember_take(t, got, 20814)
+    assert p.examples.len() == 1 && p.examples[0].chord == "D" && p.examples[0].at_ms == 4000 && p.examples[0].slip.kind == .LowString
+    assert !t.unheard(p) && p.chord_days.len() == 2 && p.chord_days[1].strums == 3 && p.chord_days[1].clean == 2 && p.chord_days[1].unsure == 1
+    // A partial keeps the clock running. The uncertain strum leaves the next first try intact.
+    assert p.change_days[0].from == "Em" && p.change_days[0].tenths == [50, 40] && p.change_days[0].first == 1
+    assert p.change_days[1].from == "D" && p.change_days[1].tenths == [20] && p.change_days[1].first == 0
+    let song = t.clone()
+    song.auto = true
+    assert !song.unheard(Progress {})
+}
+
+test "what the other Blunder heard is taken in, and days that are known stay" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        let a = even_app()?
+        add(mut a.progress, "Em", 1, 0, 0, 20813)
+        let p = Progress {}
+        add(mut p, "Em", 9, 0, 0, 20813)
+        add(mut p, "D", 5, 0, 0, 20814)
+        a.relistening = true
+        a.tick_relisten(0.1)
+        assert a.relistening
+        std.sys.write_text(relistened_path("/h"), std.json.encode(p))?
+        a.tick_relisten(2.0)
+        assert !a.relistening && a.progress.relistened && a.progress.chord_days.len() == 2 && a.progress.chord_days[0].clean == 1
+        assert !std.sys.Fs.exists(relistened_path("/h"))? && load_progress("/h").relistened
+    }
+}
+
+test "the diary counts playing, not sitting there" {
+    let a = even_app()?
+    a.screen = .Song
+    for _ in 0..600u64 { a.tick_played(0.1) }
+    assert a.progress.played(20815) == 0
+    for i in 0..300u64 { if i % 20 == 0 { a.ear.strums += 1 }; a.tick_played(0.1) }
+    assert a.progress.played(20815) >= 28 && a.progress.played(20815) <= 30
+    // It goes on for a moment, and then it was a break.
+    for _ in 0..600u64 { a.tick_played(0.1) }
+    assert a.progress.played(20815) >= 36 && a.progress.played(20815) <= 39
+    a.screen = .Home
+    a.ear.strums += 1
+    for _ in 0..60u64 { a.tick_played(0.1) }
+    assert a.progress.played(20815) <= 39
+    assert time_words(0) == "" && time_words(20) == "less than a minute" && time_words(70) == "1 minute" && time_words(1500) == "25 minutes" && time_words(4000) == "1 h 7 min"
+}
+
+test "the diary opens on a day that is pressed, and turns with it" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = even_app()?
+        add(mut a.progress, "Em", 10, 0, 0, 20814)
+        a.home_tab = .Diary
+        assert a.station() == .Table && a.progress.was_there(20814) && !a.progress.was_there(20813)
+        a.update(.DiaryDay(20814), 0.0)
+        assert a.diary.day == 20814 && a.diary.back == 0
+        a.update(.DiaryDay(20815 - 60), 0.0)
+        assert a.diary.back > 0
+        a.update(.DiaryDay(99999), 0.0)
+        assert a.diary.day == 20815 && a.diary.back == 0
+        a.update(.DiaryTurn(1), 0.0)
+        a.update(.DiaryTurn(-1), 0.0)
+        a.update(.DiaryTurn(-1), 0.0)
+        assert a.diary.back == 0
+    }
+}
+
+test "a clear example is that very slip from another day, and a clean one from today" {
+    let a = even_app()?
+    let d = chord_index("D") ?? 0
+    let low = Slip { string: 1, kind: .LowString, times: 1, sure: true }
+    let open = Slip { string: 3, kind: .RangOpen, times: 1, sure: true }
+    let bad = TakeStrum { at_ms: 2000, chord: "D", good: false, note: "I hear the A too. Start on the D string.", almost: true, slip: .Some(low) }
+    let good = TakeStrum { at_ms: 3000, chord: "D", good: true, note: "" }
+    let old = Take { file: "old", when: "2026-12-20 20:00:00", secs: 9, strums: [bad.clone()], auto: true, song: "even" }
+    let new = Take { file: "new", when: "2026-12-28 20:00:00", secs: 9, strums: [good.clone()], auto: true, song: "even" }
+    a.play.tapes = [new.clone(), old.clone()]
+    assert a.then_and_now(d, low) == .Some((("old", 2000), ("new", 3000)))
+    assert a.then_and_now(d, open) is .None && a.then_and_now(AM, low) is .None
+    a.play.tapes = [new.clone()]
+    assert a.then_and_now(d, low) is .None
+    // Another low string is the same slip.
+    a.play.examples = [Example { chord: "D", easy: false, slip: Slip { string: 0, kind: .LowString, times: 1, sure: true }, file: "drill", at_ms: 500 }]
+    assert a.then_and_now(d, low) == .Some((("drill", 500), ("new", 3000)))
+    a.play.examples = []
+    old.when = "2026-12-28 09:00:00"
+    a.play.tapes = [new.clone(), old.clone()]
+    assert a.then_and_now(d, low) is .None
+    // Yesterday's recording is not now.
+    a.daily.today += 1
+    assert a.then_and_now(d, low) is .None
+}
+
+test "both strums are read from their recordings and played one after the other" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, Sound, Network } {
+        let a = even_app()?
+        std.sys.Fs.make_dir_all(takes_dir("/h"))?
+        add(mut a.progress, "D", 2, 10, 0, 20814)
+        add(mut a.progress, "D", 12, 0, 0, 20815)
+        let (said, about) = a.better_in(a.songs[0].song)
+        assert said.starts_with("Yesterday you caught a low string") && about is .Some(_)
+        let pcm: Vec<u8> = []
+        for i in 0..48000u64 * 6 { pcm.push((i % 200).to_u8()); pcm.push((i % 20).to_u8()) }
+        for f in ["old", "new"] { std.sys.Fs.write(std.path.join(takes_dir("/h"), "$f.wav"), wav_bytes(pcm))? }
+        a.play.tapes = [Take { file: "new", when: "2026-12-28 20:00:00", secs: 6, strums: [TakeStrum { at_ms: 3000, chord: "D", good: true, note: "" }], auto: true, song: "even" }]
+        a.play.examples = [Example { chord: "D", easy: false, slip: Slip { string: 1, kind: .LowString, times: 1, sure: true }, file: "old", at_ms: 500 }]
+        a.update(.PlayDifference, 0.0)
+        assert a.band.comparing && a.band.busy > 48000 * 3 && a.note == ""
+        a.play.examples[0].file = "gone"
+        a.update(.PlayDifference, 0.0)
+        assert a.note != ""
+    }
+}
+
+priv struct OpenDiary { a: App }
+impl ui.App<Msg> for OpenDiary {
+    fn draw(s: Self, mut v: ui.View<Msg>) { draw(s.a, mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .DiaryDay(d) => { s.a.diary.day = d }
+            .DiaryTurn(n) => { s.a.diary.back += n }
+            .Go(_) => { s.a.home_tab = .Studio }
+            _ => {}
+        }
+    }
+}
+
+test "the days of the diary can be pressed, and so can the ways back" {
+    let a = even_app()?
+    for d in 20790..20816i64 { add(mut a.progress, "Em", 10, 2, 1, d); add(mut a.progress, "D", 4, 9, 1, d); a.progress.keep_play_day(d, 900) }
+    a.home_tab = .Diary
+    a.arrive()
+    let app = OpenDiary { a: move a }
+    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    // Monday the 28th is today, so Tuesday the 22nd is the second in the row above.
+    for (x, y) in [(278.0f32, 392.0f32), (438.0, 189.0), (232.0, 116.0)] {
+        w.input(mut app, .Move { x, y })
+        let _ = w.step(app, mut sh, text)
+        w.input(mut app, .Down { x, y })
+        let _ = w.step(app, mut sh, text)
+        w.input(mut app, .Up { x, y })
+        let _ = w.step(app, mut sh, text)
+        if y > 300.0 { assert app.a.diary.day == 20809 }
+        if x > 400.0 { assert app.a.diary.back == 1 }
+    }
+    assert app.a.home_tab == .Studio
+}

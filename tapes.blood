@@ -1,0 +1,259 @@
+/// Songs record themselves. The tape only rolls while the player is heard playing, so what is said in between, or
+/// before the first chord, isn't kept. A few recordings of each song stay: the first, the best and the latest, to
+/// hear how it was then and how it is now.
+namespace blunder
+
+/// How much sound from before a strum belongs to it: a second.
+const TAPE_LEAD: u64 = BYTES_A_SEC
+/// Seconds without the right chord after which the tape stops rolling.
+const TAPE_TAIL: f32 = 6.0
+/// Seconds in which a strum has to turn out to be one.
+const TAPE_DOUBT: f32 = 3.0
+/// Seconds that the last chord may ring on.
+const TAPE_RING: f32 = 2.5
+/// Fewer strums or notes than this isn't a go at a song.
+const TAPE_WORTH: u64 = 4
+/// How many of the latest recordings of a song stay, besides the first and the best.
+const TAPES_LATEST: u64 = 3
+
+/// Whether there is enough playing in it to keep.
+pub fn Recorder.worth(r: Recorder) -> bool {
+    let n: u64 = 0
+    for s in r.strums { if s.good || s.almost { n += 1 } }
+    n >= TAPE_WORTH
+}
+
+/// Whether this is a song that is being recorded right now, for the player to see.
+pub fn Recorder.rolling(r: Recorder) -> bool { r.on || (r.title != "" && r.open && r.sure) }
+
+/// Takes in sound. A song's tape runs only around the playing.
+pub fn Recorder.hear(mut r: Recorder, samples: [f32]) {
+    if !r.about.auto { push_pcm16(mut r.pcm, samples); return }
+    if r.paused { r.lead = []; return }
+    if !r.open {
+        push_pcm16(mut r.lead, samples)
+        if r.lead.len() > TAPE_LEAD { r.lead = r.lead.slice(r.lead.len() - TAPE_LEAD, r.lead.len()) }
+        return
+    }
+    push_pcm16(mut r.pcm, samples)
+    r.quiet += samples.len.to_f32() / 48000.0
+    if !r.sure { if r.quiet > TAPE_DOUBT { r.back_out() } }
+    else if r.quiet > TAPE_TAIL && !r.patient { r.open = false }
+}
+
+/// Starts the tape, from a second ago.
+pub fn Recorder.roll(mut r: Recorder) {
+    if r.open { return }
+    r.open = true
+    r.sure = false
+    r.quiet = 0.0
+    r.from_pcm = r.pcm.len()
+    r.from_strum = r.strums.len()
+    r.pcm.append_copy(r.lead)
+    r.lead = []
+}
+
+/// It was no strum after all.
+priv fn Recorder.back_out(mut r: Recorder) {
+    r.pcm.truncate(r.from_pcm)
+    r.strums.truncate(r.from_strum)
+    r.open = false
+}
+
+priv fn Recorder.believe(mut r: Recorder) { r.sure = true; r.quiet = 0.0 }
+
+/// The chords of a song: a strum starts the tape, and what it turns out to be decides whether it goes on.
+pub fn Recorder.tape_chords(mut r: Recorder, ear: Ear, want: Option<u64>, judged: Option<Judgement>) {
+    if ear.strums != r.seen_strums && want is .Some(_) { r.roll() }
+    r.follow(ear, want)
+    if judged is .Some(j) {
+        // Without the tape there is nothing to write it next to.
+        if !r.open || r.seen_strums != j.strum { return }
+        r.take(j)
+        // Talking can sound like a wrong chord, but hardly ever like the right one.
+        if j.matches() { r.believe() } else if !r.sure { r.back_out() }
+    }
+}
+
+/// The notes of a tune, as the song marks them.
+priv fn Recorder.tape_notes(mut r: Recorder, s: Session) {
+    while r.marks.len() < s.marks.len() { r.marks.push(.Open) }
+    for i in 0..s.marks.len() {
+        if s.marks[i] == r.marks[i] { continue }
+        r.marks[i] = s.marks[i]
+        let .Some(n) = s.targets[i].note else { continue }
+        if s.marks[i] == .Good { r.roll(); r.believe() }
+        if s.marks[i] != .Open {
+            r.strums.push(TakeStrum { at_ms: r.pcm.len() * 1000 / BYTES_A_SEC, chord: note_name(n), good: s.marks[i] == .Good, note: if s.marks[i] == .Good { "" } else { MISSED } })
+        }
+    }
+}
+
+/// What is being played, or nothing when it isn't to be recorded. Anything else is another recording.
+priv fn App.tape_of_what(a: App) -> str {
+    let s = a.play.session
+    if a.screen != .Song || s.mode == .Listen || s.targets.is_empty() || a.progress.tapes_off || !a.mic.active() { return "" }
+    // Pretend playing isn't worth keeping, except to try this out.
+    if a.mic == .Pretend && !a.recorder.pretend { return "" }
+    "${a.songs[a.play.song].slug}|${a.play.melody}|${s.mode == .Play}|${s.speed}|${s.loop_start ?? 9999}|${s.loop_end ?? 9999}|${s.once}|${a.easy}"
+}
+
+priv fn App.tape_title(a: App) -> str {
+    let song = a.songs[a.play.song].song
+    let s = a.play.session
+    let out = song.title.clone()
+    for (name, from, to) in sections_of(song) { if s.loop_start == .Some(from) && s.loop_end == .Some(to) { out = "$out, $name"; break } }
+    if a.play.melody { "$out, the tune" } else { out }
+}
+
+/// Records the song that is being played.
+pub fn App.tick_tape(mut a: App, judged: Option<Judgement>, dt: f32) needs { std.sys.Fs, std.sys.Clock } {
+    if a.screen == .Song && a.play.tapes_for != a.songs[a.play.song].slug { a.load_tapes() }
+    let what = a.tape_of_what()
+    let going = a.recorder.title != ""
+    if going && what != a.recorder.what { a.keep_take(); going = false }
+    if what == "" { return }
+    let s = a.play.session.clone()
+    let marked: u64 = 0
+    for m in s.marks { if m != .Open { marked += 1 } }
+    let looping = s.loop_start is .Some(_) && !s.once
+    // Back at the start is another go.
+    if going && ((marked < a.recorder.marked && !looping) || a.recorder.full()) { a.keep_take(); going = false }
+    if !going {
+        if s.done || !s.running { return }
+        a.recorder.start(a.tape_title(), a.ear)
+        a.recorder.what = what
+        a.recorder.about = Take { auto: true, song: a.songs[a.play.song].slug.clone(), tune: a.play.melody, timed: s.mode == .Play, speed: (s.speed * 100.0 + 0.5).to_u64() }
+    }
+    a.recorder.marked = marked
+    a.recorder.patient = s.mode == .Play
+    a.recorder.paused = !s.running && !s.done
+    if !looping { a.recorder.about.got = s.count(.Good); a.recorder.about.asked = s.asked() }
+    if a.play.melody { a.recorder.tape_notes(s) }
+    else { a.recorder.tape_chords(a.ear, a.judge.hearing.want, judged) }
+    if s.done {
+        a.recorder.ended += dt
+        if a.recorder.ended > TAPE_RING { a.keep_take(); return }
+    }
+    if a.recorder.due() { a.recorder.keep(a.home, stamp_now()) catch { _ => {} } }
+}
+
+/// The recordings of the song that is open, newest first.
+pub fn App.load_tapes(mut a: App) needs { std.sys.Fs } {
+    let slug = a.songs[a.play.song].slug.clone()
+    a.play.tapes = []
+    a.play.examples = []
+    for t in load_takes(a.home) {
+        if t.auto && t.song == slug { a.play.tapes.push(t.clone()) }
+        for e in a.progress.examples { if e.file == t.file { a.play.examples.push(e.clone()) } }
+    }
+    a.play.tapes_for = move slug
+}
+
+/// Whether two recordings are of the same thing, played the same way.
+pub fn Take.like(t: Take, o: Take) -> bool { t.auto && o.auto && t.song == o.song && t.title == o.title && t.tune == o.tune && t.timed == o.timed && t.easy == o.easy }
+
+/// How much came out, of how much. Finding a tune's notes at your own pace has no score: every note is found.
+pub fn Take.score(t: Take) -> (u64, u64) {
+    if t.tune && !t.timed { return (0, 0) }
+    if t.timed && t.asked > 0 { (t.got, t.asked) } else { (t.good(), t.strums.len()) }
+}
+
+pub fn Take.score_words(t: Take) -> str {
+    let (got, all) = t.score()
+    if all == 0 { return "${t.good()} notes" }
+    if t.timed && t.asked > 0 { return if t.speed == 100 { "$got of $all in time" } else { "$got of $all in time, at ${t.speed}%" } }
+    "$got of $all clean"
+}
+
+priv fn Take.share(t: Take) -> u64 { let (got, all) = t.score(); if all == 0 { 0 } else { got * 100 / all } }
+
+/// The first recording like `t` that there still is, if that isn't `t` itself. `takes` has the newest first.
+pub fn first_like(takes: Vec<Take>, t: Take) -> Option<Take> {
+    let out: Option<Take> = .None
+    for o in takes { if o.like(t) { out = .Some(o.clone()) } }
+    if out is .Some(o) { if o.file == t.file { return .None } }
+    out
+}
+
+/// Whether `now` is clearly better than `then`. A few lucky strums don't count, and neither does playing it slower.
+pub fn Take.beats(now: Take, then: Take) -> bool {
+    let (_, a) = now.score()
+    let (_, b) = then.score()
+    a >= 8 && b >= 8 && now.speed >= then.speed && now.share() >= then.share() + 15
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// "27 December", from "2026-12-27 20:11:31".
+pub fn day_words(when: str) -> str {
+    if when.len() < 10 { return when.clone() }
+    let m = std.num.parse_u64(part(when, 5, 7)) ?? 0
+    let d = std.num.parse_u64(part(when, 8, 10)) ?? 0
+    if m == 0 || m > 12 || d == 0 { when.clone() } else { "$d ${MONTHS[m - 1]}" }
+}
+
+/// Which recordings can go. Only songs that recorded themselves are ever cleared away, and none the player keeps.
+pub fn spare_takes(takes: Vec<Take>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..takes.len() {
+        let t = takes[i]
+        if !t.auto || t.kept { continue }
+        let newer: u64 = 0
+        let older = false
+        let best = true
+        for k in 0..takes.len() {
+            if k == i || !takes[k].like(t) { continue }
+            if k < i { newer += 1 } else { older = true }
+            // Of two that are as good, the newer one stays.
+            if takes[k].share() > t.share() || (takes[k].share() == t.share() && k < i) { best = false }
+        }
+        if newer >= TAPES_LATEST && older && !best { out.push(t.file.clone()) }
+    }
+    out
+}
+
+pub fn remove_take(home: str, file: str) needs { std.sys.Fs } {
+    // The name comes from a file, and nothing outside the folder is ours to remove.
+    if file == "" || file.contains("/") || file.contains("..") { return }
+    let base = std.path.join(takes_dir(home), file)
+    std.sys.Fs.remove("$base.json") catch { _ => {} }
+    std.sys.Fs.remove("$base.wav") catch { _ => {} }
+}
+
+/// Once a song's recording is saved: makes room, and has the new one ready to listen to.
+pub fn App.after_tape(mut a: App) needs { std.sys.Fs } {
+    for file in spare_takes(load_takes(a.home)) { remove_take(a.home, file) }
+    if a.screen == .Song { a.load_tapes() }
+}
+
+/// Opens a recording by name and plays it.
+pub fn App.open_tape(mut a: App, file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Sound, Network } {
+    a.update(.SetTab(.Takes), 0.0)
+    for i in 0..a.review.takes.len() {
+        if a.review.takes[i].file == file {
+            a.update(.OpenTake(i), 0.0)
+            if !a.review.sound.is_empty() { a.update(.TapeKey(.Play), 0.0) }
+            return
+        }
+    }
+    a.note = "That recording isn't there any more."
+}
+
+/// Throws the opened recording away, when asked twice.
+pub fn App.drop_tape(mut a: App) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Sound, Network } {
+    if a.screen != .Review { return }
+    if !a.review.sure { a.review.sure = true; return }
+    remove_take(a.home, a.review.takes[a.review.take].file)
+    a.play.tapes_for = ""
+    a.update(.ShowList, 0.0)
+}
+
+/// Keeps the opened recording for good, or lets it be cleared away again.
+pub fn App.hold_tape(mut a: App) needs { std.sys.Fs } {
+    if a.screen != .Review { return }
+    let t = a.review.takes[a.review.take].clone()
+    t.kept = !t.kept
+    let ok = try { std.sys.write_text(std.path.join(takes_dir(a.home), "${t.file}.json"), std.json.encode(t))?; true } catch { _ => false }
+    if ok { a.review.takes[a.review.take] = move t } else { a.note = "I couldn't change this recording." }
+}

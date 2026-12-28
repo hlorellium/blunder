@@ -1,0 +1,259 @@
+/// Compares the recognition engines on labelled recordings (see `./validate.sh --engines`).
+///
+/// A recording is named `<easy|full>-<chord>_<what>_<take>.wav`. When `what` starts with `wrong` the
+/// chord must be refused; when it starts with `hard` it is reported but not scored; otherwise the
+/// chord must be accepted, and no other chord may be.
+namespace blunder
+
+struct Tally { what: str, files: u64, accepted: u64, confused: u64 }
+
+/// Whether `ear` holds chord `ix` long enough for a lesson to count it, for every chord.
+pub fn accepts(engine: Engine, easy: bool, sound: [f32]) -> [bool; 9] needs { Network } {
+    let e = Ear.new()
+    e.engine = engine
+    e.easy = easy
+    let run: [u64; 9] = [0; 9]
+    let out: [bool; 9] = [false; 9]
+    let at: u64 = 0
+    while at + 1024 <= sound.len {
+        let _ = e.feed(sound[at..at + 1024])
+        e.ask_network()
+        at += 1024
+        for ix in 0..BASICS {
+            run[ix] = if e.is_chord(ix) { run[ix] + 1 } else { 0 }
+            if run[ix] >= SURE { out[ix] = true }
+        }
+    }
+    out
+}
+
+/// Prints one line per engine and kind of recording: `engine what files accepted confused`.
+pub fn run_bench(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Network } fails { std.sys.IoError } {
+    for engine in ENGINES {
+        if engine == .Neural && Network.ready() == 0i32 { std.sys.Stdio.write_out("skipped neural: its model is missing\n")?; continue }
+        let tallies: Vec<Tally> = []
+        for path in paths {
+            let parts: Vec<str> = []
+            let file = ""
+            for w in path.split("/") { file = w.clone() }
+            for w in file.split("_") { parts.push(w.clone()) }
+            if parts.len() < 3 { std.sys.Stdio.write_out("skipped $path: the name has no label\n")?; continue }
+            let easy = parts[0].starts_with("easy-")
+            let .Some(ix) = chord_index(part(parts[0], 5, parts[0].len())) else { continue }
+            let got = accepts(engine, easy, read_wav_pcm16(path)?.view_of())
+            let other = false
+            for i in 0..BASICS { if i != ix && got[i] { other = true } }
+            let at = tallies.len()
+            for i in 0..tallies.len() { if tallies[i].what == parts[1] { at = i } }
+            if at == tallies.len() { tallies.push(Tally { what: parts[1].clone(), files: 0, accepted: 0, confused: 0 }) }
+            tallies[at].files += 1
+            if got[ix] { tallies[at].accepted += 1 }
+            if other { tallies[at].confused += 1 }
+        }
+        for t in tallies { std.sys.Stdio.write_out("${engine.name()} ${t.what} ${t.files} ${t.accepted} ${t.confused}\n")? }
+    }
+    0u8
+}
+
+/// Replay the first settled judgement, including its confidence gates.
+/// Labels such as full-C_hard-muted_0_s3.wav use string indices from low E.
+/// Never reward silence on a mistake or guess a string for an unlabelled take.
+struct AdviceScore {
+    kind: str
+    clips: u64 = 0
+    right: u64 = 0
+    wrong: u64 = 0
+    quiet: u64 = 0
+    unheard: u64 = 0
+}
+
+pub fn bench_coach(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Network } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("engine condition clips correct-cue incorrect-cue no-cue no-decision\n")?
+    for engine in [Engine.Strings, Engine.Neural] {
+        if engine == .Neural && Network.ready() == 0i32 { std.sys.Stdio.eprintln("Skipped neural coaching, model unavailable"); continue }
+        let rows: Vec<AdviceScore> = []
+        for path in paths {
+            let file = ""
+            for w in path.split("/") { file = w.clone() }
+            let parts = file.split("_")
+            if parts.len() < 3 || parts[0].len() <= 5 { continue }
+            let .Some(ix) = chord_index(part(parts[0], 5, parts[0].len())) else { continue }
+            let easy = parts[0].starts_with("easy-")
+            let kind = parts[1]
+            if kind == "wrong-buzz" || kind == "wrong-open" { continue }
+            let faulty = kind.starts_with("wrong") || kind.starts_with("hard")
+            if faulty && (parts.len() < 4 || !parts[3].starts_with("s")) { continue }
+            let sound = read_wav_pcm16(path)?
+            let decision = first_advice(engine, easy, ix, sound.view_of())
+            let i = rows.len()
+            for j in 0..rows.len() { if rows[j].kind == kind { i = j } }
+            if i == rows.len() { rows.push(AdviceScore { kind: kind.clone() }) }
+            rows[i].clips += 1
+            let .Some(a) = decision else { rows[i].unheard += 1; continue }
+            let .Some(s) = a.focus else { rows[i].quiet += 1; continue }
+            let expected = a.matches_label(kind)
+            // Count an overshoot only if every highlighted bass string
+            // matches the label, including nonadjacent pairs.
+            if expected && kind == "hard-extra" {
+                for t in 0..6u64 {
+                    if (a.strings[t] == .Extra) != parts[3].contains("$t") { expected = false }
+                }
+            }
+            if faulty && expected && parts[3].contains("$s") { rows[i].right += 1 }
+            else {
+                rows[i].wrong += 1
+                std.sys.Stdio.eprintln("${engine.name()} $file: ${a.hint(shape(ix, easy))}")
+            }
+        }
+        for r in rows {
+            std.sys.Stdio.write_out("${engine.name()} ${r.kind} ${r.clips} ${r.right} ${r.wrong} ${r.quiet} ${r.unheard}\n")?
+        }
+    }
+    0u8
+}
+
+pub fn Attempt.matches_label(a: Attempt, kind: str) -> bool {
+    match a.issue() {
+        .Extra => kind == "hard-extra"
+        .Faint => kind == "hard-muted"
+        .Open => kind == "wrong-lifted"
+        .Off(_) => kind == "wrong-fret"
+        _ => false
+    }
+}
+
+pub fn first_advice(engine: Engine, easy: bool, ix: u64, sound: [f32]) -> Option<Attempt> needs { Network } {
+    if first_judgement(engine, easy, ix, sound) is .Some(j) { .Some(j.advice()) } else { .None }
+}
+
+pub fn first_judgement(engine: Engine, easy: bool, ix: u64, sound: [f32]) -> Option<Judgement> needs { Network } {
+    if first_heard(engine, easy, ix, sound) is .Some(h) { .Some(h.judgement()) } else { .None }
+}
+
+pub fn first_heard(engine: Engine, easy: bool, ix: u64, sound: [f32]) -> Option<Heard> needs { Network } {
+    let e = Ear.new()
+    e.engine = engine
+    e.easy = easy
+    let j = Judge {}
+    let at: u64 = 0
+    while at + HOP <= sound.len {
+        let readings = e.feed(sound[at..at + HOP])
+        e.ask_network()
+        if j.observed is .Some(h) && h.strum != e.strums { break }
+        let _ = j.follow(e, readings, .Some(ix))
+        let _ = j.refine(e)
+        if j.observed is .Some(_) && e.since_strum >= 34 { break }
+        at += HOP
+    }
+    j.observed
+}
+
+/// Plays a saved recording back through the ear and the judge. Returns each judgement with the strum of the
+/// recording's list that it belongs to.
+pub fn replay(take: Take, easy: bool, engine: Engine, sound: [f32]) -> Vec<(u64, Judgement)> needs { Network } {
+    let out: Vec<(u64, Judgement)> = []
+    for (mine, h) in replay_heard(take, easy, engine, sound) { out.push((mine, h.judgement())) }
+    out
+}
+
+/// Stop at the same boundary as live hearing. Diagnostics can now show the
+/// actual inputs to the grader, including a target that has since moved on.
+priv fn replay_heard(take: Take, easy: bool, engine: Engine, sound: [f32]) -> Vec<(u64, Heard)> needs { Network } {
+    let out: Vec<(u64, Heard)> = []
+    let e = Ear.new()
+    e.engine = engine
+    e.easy = easy
+    e.capo = take.capo
+    for s in take.strums { if chord_index(s.chord) is .Some(ix) { if ix >= BASICS && !e.also.contains(ix) { e.also.push(ix) } } }
+    let judge = Judge {}
+    let next: u64 = 0
+    let mine: u64 = 0
+    let at: u64 = 0
+    while at + HOP <= sound.len {
+        let readings = e.feed(sound[at..at + HOP])
+        e.ask_network()
+        at += HOP
+        // The chord that was asked for around now.
+        let ms = at / 48
+        while next + 1 < take.strums.len() && take.strums[next].at_ms + 200 < ms { next += 1 }
+        if next >= take.strums.len() { break }
+        // A strum keeps its place in the list, however long it takes to judge.
+        if e.strums != judge.hearing.strum { mine = next }
+        let fresh = judge.follow(e, readings, chord_index(take.strums[next].chord)) is .Some(_)
+        let updated = judge.refine(e)
+        if fresh || updated {
+            if judge.observed is .Some(h) {
+                if fresh { out.push((mine, h)) } else { out[out.len() - 1] = (mine, h) }
+            }
+        }
+    }
+    out
+}
+
+pub fn Verdict.word(v: Verdict) -> str { match v { .Clean => "clean", .Partial => "partial", .Wrong => "wrong", .Unsure => "unsure" } }
+
+/// Says how each strum of saved recordings is judged now, next to how it was judged then.
+pub fn replay_takes(paths: Vec<str>, easy: bool, engine: Engine, explain: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, Network } fails { std.sys.IoError } {
+    if engine == .Neural && Network.ready() == 0i32 { std.sys.Stdio.eprintln("The neural model is unavailable"); return 1u8 }
+    for path in paths {
+        let take = std.json.decode<Take>(std.sys.Fs.read_text(path)?) catch { _ => continue }
+        if take.tune || take.mixed { continue }
+        let sound = read_wav_pcm16(path.replace(".json", ".wav"))?
+        let counts: [u64; 4] = [0; 4]
+        for (mine, h) in replay_heard(take, easy || take.easy, engine, sound.view_of()) {
+            if explain {
+                let report = h.trace(take.file, take.strums[mine].at_ms)
+                std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+                continue
+            }
+            let got = h.judgement()
+            counts[match got.verdict { .Clean => 0u64, .Partial => 1u64, .Wrong => 2u64, .Unsure => 3u64 }] += 1
+            let s = take.strums[mine]
+            std.sys.Stdio.write_out("${clock_time(s.at_ms / 1000)} ${s.chord} ${if s.good { "good" } else { "missed" }} -> ${got.verdict.word()}  ${got.say()}\n")?
+        }
+        if explain { continue }
+        std.sys.Stdio.write_out("${take.title}: ${counts[0]} clean, ${counts[1]} partial, ${counts[2]} wrong, ${counts[3]} unsure\n")?
+    }
+    0u8
+}
+
+/// One line for every strum the player has saved: which it is, its verdict and what is said about it, with tabs in
+/// between. `./validate.sh --compare` holds two versions of these against each other. Takes recordings and known
+/// strums as `.json`, and test strums as `.wav`.
+pub fn list_judgements(paths: Vec<str>, engine: Engine) -> u8 needs { std.sys.Fs, std.sys.Stdio, Network } fails { std.sys.IoError } {
+    if engine == .Neural && Network.ready() == 0i32 { std.sys.Stdio.eprintln("The neural model is unavailable"); return 1u8 }
+    for path in paths {
+        let file = ""
+        for w in path.split("/") { file = w.clone() }
+        let one: Option<(u64, bool, str)> = .None
+        if path.ends_with(".wav") {
+            let label = file.split("_")[0]
+            if label.len() > 5 { if chord_index(part(label, 5, label.len())) is .Some(ix) { one = .Some((ix, label.starts_with("easy-"), path.clone())) } }
+        } else {
+            let text = std.sys.Fs.read_text(path) ?? ""
+            if read_as<Take>(text) is .Some(take) {
+                // Single notes are judged elsewhere, and Blunder's own chords are not the player's.
+                if take.tune || take.mixed { continue }
+                let sound = read_wav_pcm16(path.replace(".json", ".wav"))?
+                let last = take.strums.len()
+                let again: u64 = 0
+                for (mine, got) in replay(take, take.easy, engine, sound.view_of()) {
+                    // A second attack during the same strum gets a line of its own.
+                    again = if mine == last { again + 1 } else { 0 }
+                    last = mine
+                    let s = take.strums[mine]
+                    let which = if again > 0 { " (${again + 1})" } else { "" }
+                    std.sys.Stdio.write_out("${engine.name()}\t${take.title} ${take.when} at ${clock_time(s.at_ms / 1000)}.${s.at_ms % 1000 / 100} ${s.chord}$which\t${got.verdict.word()}\t${got.say()}\n")?
+                }
+            } else if read_as<KnownStrum>(text) is .Some(k) {
+                if chord_index(k.chord) is .Some(ix) { one = .Some((ix, false, path.replace(".json", "_strum.wav"))) }
+            }
+        }
+        if one is .Some((ix, easy, wav)) {
+            let sound = read_wav_pcm16(wav)?
+            let (word, said) = if first_judgement(engine, easy, ix, sound.view_of()) is .Some(got) { (got.verdict.word(), got.say()) } else { ("not judged", "") }
+            std.sys.Stdio.write_out("${engine.name()}\t$file\t$word\t$said\n")?
+        }
+    }
+    0u8
+}

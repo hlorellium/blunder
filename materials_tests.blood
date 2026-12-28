@@ -1,0 +1,295 @@
+namespace blunder
+
+test "lifting a sheet moves and softens its shadow continuously within the hand range" {
+    let (near, sharp) = sheet_shadow(0.0)
+    let (far, soft) = sheet_shadow(1.0)
+    assert sheet_shadow(-0.2) == (near, sharp)
+    assert sheet_shadow(1.2) == (far, soft)
+    let (middle, blur) = sheet_shadow(0.5)
+    assert near < middle && middle < far
+    assert sharp < blur && blur < soft
+}
+
+test "paper grain stays on the same sheet and varies between sheets" {
+    for i in 0..337u64 {
+        let sample = fibre_sample(7,i)
+        assert sample >= 0.0 && sample < 1.0
+        assert sample == fibre_sample(7,i)
+    }
+    assert fibre_sample(7,0) != fibre_sample(29,0)
+}
+
+test "the same paper holds its shape and lifting keeps its corner" {
+    for seed in 0..64u64 {
+        let a = cut_leaf(270.0,196.0,0.0,seed,1.0)
+        let b = cut_leaf(270.0,196.0,1.0,seed,1.0)
+        assert a.stock.left == b.stock.left && a.stock.top == b.stock.top
+        let u = if a.stock.left { 0.0f32 } else { 1.0f32 }
+        let v = if a.stock.top { 0.0f32 } else { 1.0f32 }
+        assert paper_point(b,u,v).z > paper_point(a,u,v).z
+        assert paper_point(a,u,v).z == paper_point(cut_leaf(270.0,196.0,0.0,seed,1.0),u,v).z
+        for i in 1..13u64 {
+            assert leaf_at(b,CUT_X[i],v).x > leaf_at(b,CUT_X[i-1],v).x
+        }
+        for j in 1..11u64 {
+            assert leaf_at(b,u,CUT_Y[j]).y > leaf_at(b,u,CUT_Y[j-1]).y
+        }
+    }
+}
+
+test "workshop papers curl in different directions" {
+    let note = cut_leaf(220.0,120.0,0.0,7,1.0)
+    let sheet = cut_leaf(270.0,196.0,0.38,29,1.0)
+    let page = cut_leaf(505.0,552.0,1.0,43,1.0)
+    assert note.stock.top && !sheet.stock.top && !page.stock.top
+    assert sheet.stock.left && !page.stock.left
+}
+
+/// Three columns of ten sheets with a written phrase, notation and a hit target.
+priv struct PaperShelf { picked: u64 = 99 }
+impl ui.App<Msg> for PaperShelf {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.scroll("pile",ui.Box { h: .Fill, gap: 24.0 }) { mut v =>
+            for row in 0..10u64 {
+                v.row_ix(row,ui.Box { h: .Fixed { pt: 196.0 }, gap: 24.0 }) { mut v =>
+                    for col in 0..3u64 {
+                        let i = row*3+col
+                        v.stack_ix(i,ui.Box { w: .Fixed { pt: 270.0 }, h: .Fixed { pt: 196.0 } }) { mut v =>
+                            let size = ui.Size { w: 270.0,h: 196.0 }
+                            let page = writing_sheet(mut v,size,0.0,i,1.0,1.0,0.0,.None)
+                            if v.begin_memo("sample",ui.Stamp.stamp((size,i))) is .Some(group) {
+                                v.canvas_static("words",size) { mut c => short_study(page,mut c) }
+                                v.canvas_static("notes",size) { mut c => short_music(page,mut c) }
+                                v.end_memo(move group)
+                            }
+                            v.button("number","Sheet $i",.Open(.Learn(i)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if msg is .Open(.Learn(i)) { s.picked = i }
+    }
+}
+
+test "thirty cut sheets scroll through the headless scene" {
+    provide { std.sys.Host } {
+        let w = ui.Scene.open<Msg>(8192,1180.0,780.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        let shelf = PaperShelf {}
+        let timer = std.time.Timer.start()
+        let _ = w.step(shelf,mut sh,text)
+        let cold = timer.elapsed_ns()
+        let times: Vec<u64> = []
+        for i in 0..120u64 {
+            let start = timer.elapsed_ns()
+            w.input(mut shelf,.Wheel { x: 100.0,y: 100.0,dy: 11.0,precise: true })
+            w.input(mut shelf,.Tick { now_ns: (i+1)*16666667 })
+            let _ = w.step(shelf,mut sh,text)
+            times.push(timer.elapsed_ns()-start)
+        }
+        let mean = (timer.elapsed_ns()-cold)/120
+        times.sort()
+        std.sys.Stdio.eprintln("30 sheets, cold ${cold/1000} us, mean wheel and step ${mean/1000} us, p95 ${times[113]/1000} us")
+        for i in 120..180u64 {
+            w.input(mut shelf,.Tick { now_ns: (i+1)*16666667 })
+            let _ = w.step(shelf,mut sh,text)
+        }
+        w.input(mut shelf,.Down { x: 16.0,y: 12.0 })
+        let _ = w.step(shelf,mut sh,text)
+        w.input(mut shelf,.Up { x: 16.0,y: 12.0 })
+        let _ = w.step(shelf,mut sh,text)
+        assert shelf.picked == 18
+    }
+}
+
+/// Chord length between two nearby points in the unprojected sheet.
+priv fn paper_distance(a: PaperPoint, b: PaperPoint) -> f32 {
+    let (x,y,z) = (a.x-b.x,a.y-b.y,a.z-b.z)
+    std.f32.sqrt(x*x+y*y+z*z)
+}
+
+test "cylinders and cones preserve paper length along the cut and across the corner" {
+    for seed in [1u64,7,10,29,43] {
+        let k = cut_leaf(270.0,196.0,0.8,seed,1.0)
+        let x = if k.stock.left { 0.0f32 } else { 1.0f32 }
+        let y = if k.stock.top { 0.0f32 } else { 1.0f32 }
+        for (u,v) in [(1.0-x,y),(x,1.0-y),(1.0-x,1.0-y)] {
+            let dx = (u-x)*k.w
+            let dy = (v-y)*k.h
+            let length = std.f32.sqrt(dx*dx+dy*dy)
+            let measured = 0.0f32
+            let prev = paper_point(k,x,y)
+            for i in 1..129u64 {
+                let t = i.to_f32()/128.0
+                let p = paper_point(k,x+t*(u-x),y+t*(v-y))
+                measured += paper_distance(prev,p)
+                prev = p
+            }
+            assert (length-measured).abs() < 0.03
+        }
+    }
+}
+
+test "the workshop mesh faces the reader at all three bend strengths" {
+    for seed in 0..64u64 {
+        for strength in [0.35f32,1.0,1.65] {
+            let k = cut_leaf(215.0,137.0,1.0,seed,strength)
+            for i in 1..13u64 {
+                for j in 1..11u64 {
+                    let a = leaf_at(k,CUT_X[i-1],CUT_Y[j-1])
+                    let b = leaf_at(k,CUT_X[i],CUT_Y[j-1])
+                    let c = leaf_at(k,CUT_X[i-1],CUT_Y[j])
+                    let d = leaf_at(k,CUT_X[i],CUT_Y[j])
+                    // Check both possible diagonals. The renderer picks one
+                    // according to which way the free corner turns.
+                    assert (b.x-a.x)*(d.y-a.y) > (b.y-a.y)*(d.x-a.x)
+                    assert (d.x-a.x)*(c.y-a.y) > (d.y-a.y)*(c.x-a.x)
+                    assert (b.x-a.x)*(c.y-a.y) > (b.y-a.y)*(c.x-a.x)
+                    assert (d.x-c.x)*(d.y-b.y) > (d.y-c.y)*(d.x-b.x)
+                }
+            }
+        }
+    }
+}
+
+/// A painter for the same sheet at the three poses shown in the collection.
+priv fn writing_pose(i: u64) -> WritingSurface {
+    let (lift,strength) = study_pose(i)
+    WritingSurface { scale: 1.0,page: .Some(cut_leaf(252.0,137.0,lift,11,strength)) }
+}
+
+test "all pen paths are complete and fit a twelve letter canvas" {
+    let s = writing_pose(2)
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,252.0,137.0),0)
+    assert can_letter("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+    assert !can_letter("Café")
+    assert !can_letter("歌")
+    for ch in 32..127u64 {
+        let (advance,path) = ink_letter(ch.to_u8())
+        if advance == 0 || ch == 32 { continue }
+        let i: u64 = 0
+        while i < path.len() {
+            if path.byte(i) == ' ' { i += 1; continue }
+            let count = if path.byte(i) == 'Q' { 4u64 } else { 2u64 }
+            if count == 4 { i += 1 }
+            assert i+count <= path.len()
+            for j in i..i+count {
+                let b = path.byte(j)
+                assert (b >= '0' && b <= '9') || (b >= 'A' && b <= 'D')
+            }
+            i += count
+        }
+        let p = LetterPen { surface: s, x: 16.0,y: 16.0,unit: 1.5,lean: 0.0,aspect: 1.0 }
+        c.begin()
+        trace_letter(p,mut c,path,1.0,c_ink(),.Marker)
+        assert c.len() > 0 && c.len()*12 <= 128
+    }
+}
+
+test "writing follows the sheet and retains its advances across canvas batches" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,252.0,137.0),0)
+    let flat = WritingSurface { scale: 1.0 }
+    let sample = "Music room, 4 pm"
+    let width = pen_words(flat,mut c,sample,17.0,40.0,15.0,.Pencil,graphite(),0)
+    for i in 0..3u64 {
+        let s = writing_pose(i)
+        let .Some(k) = s.page else { assert false; return }
+        let edge = ink_at(s,14.0,106.0)
+        assert edge == leaf_at(k,14.0/252.0,106.0/137.0)
+        if i == 2 { assert (edge.y-106.0).abs() > 1.0 }
+        c.begin()
+        let x = pen_words(s,mut c,sample[0..12],17.0,40.0,15.0,.Pencil,graphite(),0)
+        let end = pen_words(s,mut c,sample[12..sample.len()],x,40.0,15.0,.Pencil,graphite(),12)
+        assert (end-width).abs() < 0.01
+        c.begin()
+        short_study(s,mut c)
+        assert c.dropped() == 0 && c.len() <= 128 && c.tri_len() <= 128
+        c.begin()
+        short_music(s,mut c)
+        assert c.dropped() == 0 && c.len() <= 128 && c.tri_len() <= 128
+    }
+}
+
+test "music and chord diagrams stay within each drawing budget" {
+    let s = writing_pose(1)
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,505.0,552.0),0)
+    reminder(s,mut c)
+    assert c.dropped() == 0 && c.len() <= 128
+    c.begin()
+    sample_chord(s,mut c,22.0,"G",[3,2,0,0,0,3])
+    sample_chord(s,mut c,84.0,"D",[-1,-1,0,2,3,2])
+    assert c.dropped() == 0 && c.len() <= 128
+    c.begin()
+    let page = WritingSurface { scale: 1.0,page: .Some(cut_leaf(505.0,552.0,1.0,43,1.0)) }
+    stave(page,mut c,365.0,true)
+    assert c.dropped() == 0 && c.len() <= 128
+    c.begin()
+    melody(page,mut c,191.0,[2,4,6,4,3,6,5,3],true)
+    assert c.dropped() == 0 && c.len() <= 110
+}
+
+test "torn paper edges stay bounded, repeatable and distinct across seeds" {
+    for seed in [3u64, 11, 61, 73, 89] {
+        let k = cut_leaf(298.0, 118.0, 0.2, seed, 0.72)
+        let inset = 13.5f32
+        for i in 0..80u64 {
+            let x = i.to_f32() * 3.8
+            let pull = tear_pull(seed, x)
+            let bev = tear_bevel(seed, x)
+            assert pull >= -7.2 && pull <= 7.2
+            assert bev >= 0.25 && bev <= 5.6
+            assert pull == tear_pull(seed, x)
+            assert bev == tear_bevel(seed, x)
+            assert torn_ply_y(k, true, seed, x, 1.0, inset) < inset
+            assert torn_ply_y(k, false, seed, x, 1.0, inset) > k.h - inset
+        }
+    }
+    assert tear_pull(61, 42.0) != tear_pull(73, 42.0)
+    assert tear_bevel(61, 42.0) != tear_bevel(89, 42.0)
+}
+
+test "torn edge chunks, fibres and strum writing stay within canvas limits" {
+    let k = cut_leaf(298.0, 118.0, 0.2, 61, 0.72)
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 298.0, 118.0), 0)
+    torn_body_backing(k, mut c, 11.0)
+    assert c.dropped() == 0 && c.tri_len() <= 128
+    c.begin()
+    torn_body_face(k, mut c, 11.0, 0)
+    assert c.dropped() == 0 && c.tri_len() <= 128
+    c.begin()
+    torn_edge_chunk(k, mut c, true, 61, 1.0, 11.0, 0, 24, 78)
+    assert c.dropped() == 0 && c.tri_len() <= 128 && c.len() <= 128
+    c.begin()
+    torn_contact_edge(k, mut c, 73, 1.0, 0, 24, 78)
+    assert c.dropped() == 0 && c.tri_len() <= 128
+    c.begin()
+    torn_edge_fibres(k, mut c, false, 73, 1.0, 11.0, 0, 52, 54)
+    assert c.dropped() == 0 && c.len() <= 128
+    c.begin()
+    let s = WritingSurface { scale: 1.0, page: .Some(k) }
+    strum_marks(s, mut c, 298.0, "D.DU.UD.", 58.0)
+    assert c.dropped() == 0 && c.len() <= 128 && c.tri_len() <= 128
+    c.begin()
+    strum_words(s, mut c, "Island", "keep wrist loose")
+    assert c.dropped() == 0 && c.len() <= 128 && c.tri_len() <= 128
+}
+
+test "cardstock stays stiffer than thin paper and within canvas limits" {
+    let thin = cut_leaf(190.0, 214.0, 0.25, 101, 1.0)
+    let card = cut_leaf(190.0, 214.0, 0.25, 101, 0.24)
+    card.card = true
+    card.dye = .Some(ui.Color.from_rgb(0xf8edd4u32, 1.0))
+    let u = if thin.stock.left { 0.0f32 } else { 1.0f32 }
+    let v = if thin.stock.top { 0.0f32 } else { 1.0f32 }
+    assert paper_point(card, u, v).z < paper_point(thin, u, v).z * 0.4
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 190.0, 214.0), 0)
+    paper_fibres(card, mut c)
+    assert c.dropped() == 0 && c.len() <= 128
+    c.begin()
+    lay_tape(mut c, pt(20.0, 0.0), pt(84.0, 2.0), 18.0, 1.0, 101)
+    assert c.dropped() == 0 && c.len() <= 128 && c.tri_len() <= 128
+}

@@ -1,0 +1,79 @@
+namespace blunder
+
+const GOOD: str = "{\"done\":[\"tune\",\"learn:Em\"],\"best\":[{\"song\":\"a\",\"percent\":70}],\"best_changes\":[],\"full\":true,\"log\":[{\"id\":\"learn:Em\",\"day\":20000,\"well\":true},{\"id\":\"learn:Am\",\"day\":20001,\"well\":false}],\"song\":\"a\",\"plan\":{\"day\":20001,\"tuned\":true,\"parts\":[]}}"
+
+priv fn put(text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/h")?
+    std.sys.write_text("/h/progress.json", text)?
+}
+
+test "a file that can be read is backed up, and nothing is said" {
+    provide { std.sys.MemFs } {
+        assert recover_progress("/h").1 == "" && !std.sys.Fs.exists("/h/progress-backup.json")?
+        put(GOOD)?
+        let (p, said) = recover_progress("/h")
+        assert said == "" && p.has("learn:Em") && p.log.len() == 2
+        assert std.sys.Fs.read_text("/h/progress-backup.json")? == GOOD
+        assert !std.sys.Fs.exists("/h/progress-damaged-1.json")?
+    }
+}
+
+test "one bad record costs only that record, and the damaged file is kept" {
+    provide { std.sys.MemFs } {
+        let bad = GOOD.replace(",\"well\":true", "")
+        put(bad)?
+        let (p, said) = recover_progress("/h")
+        assert said.contains("damaged") && said.contains("kept")
+        assert p.has("tune") && p.has("learn:Em") && p.best_of("a") == 70 && p.full && p.song == "a" && p.plan.tuned
+        assert p.log.len() == 1 && p.log[0].id == "learn:Am"
+        assert std.sys.Fs.read_text("/h/progress-damaged-1.json")? == bad
+        // What was got back is on disk at once, and the next start has nothing to say.
+        let (q, again) = recover_progress("/h")
+        assert again == "" && q.has("learn:Em") && q.best_of("a") == 70
+        // A second accident doesn't write over the first.
+        put("{")?
+        let _ = recover_progress("/h")
+        assert std.sys.Fs.read_text("/h/progress-damaged-1.json")? == bad && std.sys.Fs.read_text("/h/progress-damaged-2.json")? == "{"
+    }
+}
+
+test "what is missing comes from the backup, and what is newer stays" {
+    provide { std.sys.MemFs } {
+        put(GOOD)?
+        let _ = recover_progress("/h")
+        // A day later the file stops in the middle of a word.
+        put("{\"done\":[\"tune\",\"learn:Em\",\"learn:D\",\"lea")?
+        let (p, said) = recover_progress("/h")
+        assert said != "" && p.has("learn:D") && p.done.len() == 3
+        assert p.best_of("a") == 70 && p.log.len() == 2 && p.full && p.song == "a"
+    }
+}
+
+test "a file of anything at all never stops Blunder from starting, and the backup still counts" {
+    provide { std.sys.MemFs } {
+        put(GOOD)?
+        let _ = recover_progress("/h")
+        for text in ["", "null", "[]", "{}x", "{\"done\":", "{\"done\":5,\"log\":{}}", "{\"done\":[[[[", "\"", "}}}}", "{\"done\":[\"\\"] {
+            put(text)?
+            assert recover_progress("/h").0.has("learn:Em")
+        }
+        let zeros: Vec<u8> = Vec.filled(300, 0u8)
+        std.sys.Fs.write_atomic("/h/progress.json", zeros.view_of())?
+        assert recover_progress("/h").0.has("learn:Em")
+        // Cut off after every possible byte.
+        for n in 0..GOOD.len() {
+            std.sys.write_text("/h/progress.json", GOOD[0..n].clone())?
+            let (p, _) = recover_progress("/h")
+            assert p.has("tune") && p.log.len() == 2 && p.best_of("a") == 70
+        }
+    }
+}
+
+test "without a backup, a file with nothing in it starts over and says so" {
+    provide { std.sys.MemFs } {
+        put("oops")?
+        let (p, said) = recover_progress("/h")
+        assert p.done.is_empty() && said.starts_with("I couldn't read your progress.")
+        assert std.sys.Fs.read_text("/h/progress-damaged-1.json")? == "oops"
+    }
+}

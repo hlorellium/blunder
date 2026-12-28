@@ -1,0 +1,163 @@
+/// What the club next door is practising. Written by hand, in the same format as the player's own songs (docs/songs.md),
+/// so either could be learned here one day.
+///
+/// "After Class" is made of one idea: three notes going up, a long one, and a step back. It comes on C, then lower on Bm,
+/// then lower again on Am, and only at the very end does it fall the last half step (Eb, D) to where it wanted to go. The
+/// middle leaves the three high strings open and walks the bass down under them: E, D#, D, C#, C.
+///
+/// "Rain on the Windows" is a waltz made of a long note and a short one. Its rests are part of the tune.
+///
+/// "Ten to Four" is the quick one, for the minutes before the bell. Its idea climbs in steps that come early, skips back
+/// down, and has its shadow in the middle: F, then F minor.
+namespace blunder
+
+pub struct Tune {
+    song: Song
+    /// How the picking hand goes in each section, one place for each eighth note: `p` the thumb on the lowest string,
+    /// `q` the thumb on the next, `i` `m` `a` the third, second and first string from the top of the chord, `M` two of
+    /// them at once, `-` nothing.
+    picks: Vec<(str, str)>
+}
+
+const AFTER_CLASS: str = r#"title: After Class
+key: G
+bpm: 86
+swing: 0.10
+chord: Cmaj7 x32000
+chord: D xx0232
+chord: Bm7 x24232
+chord: Em7 022030
+chord: Am7 x02010
+chord: D7sus4 xx0213
+chord: D7 xx0212
+chord: Gadd9 3x0203
+chord: Em 022000
+chord: Em/D# xx1000
+chord: Em/D xx0000
+chord: Em/C# x42000
+chord: Cm6 x31213 031214
+[A]
+Cmaj7 | D | Bm7 | Em7
+* Re G4e B4e D5d B4 | A4d F#4e A4h | Re F#4e A4e D5d A4 | G4d E4e G4h
+Am7 | Bm7 | Cmaj7 | D7sus4
+* Re E4e G4e C5e B4 A4 | B4d A4e D5h | E5 D5e B4e G4 A4 | A4h Rh
+[A2]
+Cmaj7 | D | Bm7 | Em7
+* Re G4e B4e D5d B4 | A4d F#4e A4h | Re F#4e A4e D5d E5 | D5d B4e G4h
+Am7 | D7 | Gadd9 | G
+* Re E4e G4e C5e E5 D5 | C5d B4e A4 F#4 | G4 A4e B4d R | Rw
+[B]
+Em | Em/D# | Em/D | Em/C#
+* B4h A4 G4 | B4h R B4e C5e | D5h B4h | G4h A4e B4e R
+Cmaj7 | Bm7 | Am7 | D7sus4
+* E5h D5e B4e G4 | D5d A4e B4h | C5h B4e A4e G4 | A4h Rh
+[End]
+Cmaj7 | D | Bm7 | Em7
+* Re G4e B4e D5d B4 | A4d F#4e A4h | Re F#4e A4e D5d E5 | G5d E5e D5h
+Am7 | Cm6 | Gadd9 | Gadd9~
+* Re E4e G4e C5e E5 D5 | Eb5d D5e C5 A4 | Re A4e B4h R | Rw
+"#
+
+const RAIN: str = r#"title: Rain on the Windows
+key: D
+time: 3/4
+bpm: 104
+chord: Gmaj7 320002
+chord: A/G 3x222x
+chord: F#m7 2x222x
+chord: Bm7 x24232
+chord: Em7 022030
+chord: A7sus4 x02030
+chord: A7 x02020
+chord: Dmaj7 xx0222
+chord: D xx0232
+chord: Bm x24432 013421
+chord: F#m/A x04222 003111
+chord: D/F# 2x0232
+chord: Gm6 3x233x
+chord: D/A x00232
+[A]
+Gmaj7 | A/G | F#m7 | Bm7
+* D5h B4 | C#5h A4 | A4 C#5 E5 | D5h R
+Em7 | A7sus4 | Dmaj7 | Dmaj7
+* G4 B4 D5 | E5h D5 | C#5e D5e A4h | R R R
+[A2]
+Gmaj7 | A/G | F#m7 | Bm7
+* D5h B4 | C#5h A4 | A4 C#5 E5 | F#5h D5
+Em7 | A7 | D | D
+* G4 B4 E5 | G5 F#5e E5e C#5 | D5h R | R R R
+[B]
+Bm | F#m/A | Gmaj7 | D/F#
+* F#5h R | E5h C#5 | D5h B4 | A4h R
+Em7 | Gm6 | D/A | A7sus4
+* G4 B4 E5 | D5 Bb4h | A4h F#4 | E4 A4h
+[End]
+Gmaj7 | A/G | F#m7 | Bm7
+* D5h B4 | C#5h A4 | A4 C#5 E5 | F#5h D5
+Em7 | Gm6 | Dmaj7 | Dmaj7~
+* G4 B4 E5 | D5d Bb4e G4 | A4h R | R R R
+"#
+
+const TEN_TO_FOUR: str = r#"title: Ten to Four
+key: C
+bpm: 104
+swing: 0.12
+chord: C x32010
+chord: G/B x20003
+chord: Am7 x02010
+chord: Em7 022030
+chord: Fmaj7 xx3210
+chord: F xx3211
+chord: C/E 032010
+chord: Dm7 xx0211
+chord: G7sus4 3x0011
+chord: G7 320001
+chord: Fm6 1x0111
+chord: D7/F# 2x0212
+chord: Cadd9 x32030
+[A]
+C | G/B | Am7 | Em7
+* G4e C5e E5 D5e C5 G4e | D5d B4e G4h | A4e C5e E5 D5e C5 A4e | B4d G4e E4h
+Fmaj7 | C/E | Dm7 | G7sus4
+* F4e A4e C5 E5e D5 C5e | E5d D5e C5 G4 | A4 D5 F5 E5 | D5h Rh
+[A2]
+C | G/B | Am7 | Em7
+* G4e C5e E5 D5e C5 G4e | D5d B4e G4h | A4e C5e E5 D5e C5 A4e | E5d D5e B4h
+F | G7 | C | C
+* A4e C5e F5 E5e D5 C5e | B4d D5e G5h | E5e D5e C5h R | Rw
+[B]
+Fmaj7 | Fm6 | C/E | Am7
+* A4h C5 E5 | D5h C5 Ab4 | G4h C5 D5 | E5h R C5e D5e
+Dm7 | D7/F# | G7sus4 | G7
+* F5 E5e D5e A4h | C5d B4e A4 F#4 | G4 C5 D5 F5 | D5h Rh
+[End]
+C | G/B | Am7 | Em7
+* G4e C5e E5 D5e C5 G4e | D5d B4e G4h | A4e C5e E5 D5e C5 A4e | E5d D5e B4h
+F | Fm6 | Cadd9 | Cadd9~
+* A4e C5e F5 E5e D5 C5e | Ab4d C5e D5h | E5e D5e C5h R | Rw
+"#
+
+/// Every tune the club knows. Another one is another line here.
+pub fn club_tunes() -> Vec<Tune> {
+    let out: Vec<Tune> = []
+    let written: [(str, str, str); 3] = [(AFTER_CLASS, "p-imaimi", "p-ima-m-"), (RAIN, "p-M-M-", "pimami"), (TEN_TO_FOUR, "p-qm-iq-", "p-imaim-")]
+    for (text, plain, middle) in written {
+        let song = parse_song(text) catch { BadSong { .. } => continue }
+        out.push(Tune { song: move song, picks: [("", plain.clone()), ("B", middle.clone())] })
+    }
+    out
+}
+
+pub fn Tune.pick(t: Tune, section: str) -> str {
+    let out = ""
+    for (name, hand) in t.picks { if name == section || (name == "" && out == "") { out = hand.clone() } }
+    out
+}
+
+/// The bars of a section, from and up to.
+pub fn Tune.bars(t: Tune, section: str) -> (u64, u64) {
+    let from = t.song.bars.len()
+    let to: u64 = 0
+    for i in 0..t.song.bars.len() { if t.song.bars[i].section == section { from = std.num.min(from, i); to = i + 1 } }
+    (std.num.min(from, to), to)
+}

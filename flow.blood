@@ -1,0 +1,216 @@
+/// How the playing is going, and the light that shows it. A good run carries the room from late morning
+/// to a summer night. Nothing here runs on a clock: waiting never costs anything.
+namespace blunder
+
+/// The two directions have different finger movements. Compare first tries
+/// and typical time separately, leaving long pauses out of the pace estimate.
+pub struct Direction {
+    tries: u64 = 0
+    clean: u64 = 0
+    timed: u64 = 0
+    seconds: f32 = 0.0
+}
+
+pub fn Direction.add(mut d: Direction, first: bool, elapsed: f32) {
+    d.tries += 1
+    if first { d.clean += 1 }
+    if elapsed > 0.0 && elapsed < 8.0 { d.timed += 1; d.seconds += elapsed }
+}
+
+pub fn Direction.harder(d: Direction, other: Direction) -> bool {
+    if d.tries < 3 || other.tries < 3 { return false }
+    let accuracy = d.clean.to_f32() / d.tries.to_f32()
+    let back = other.clean.to_f32() / other.tries.to_f32()
+    if (accuracy - back).abs() >= 0.25 { return accuracy < back }
+    if d.timed < 3 || other.timed < 3 { return false }
+    let typical = other.seconds / other.timed.to_f32()
+    d.seconds / d.timed.to_f32() > typical * 1.35 + 0.15
+}
+
+pub struct Flow {
+    forward: Direction = Direction {}
+    reverse: Direction = Direction {}
+    /// 0 to 1. Clean changes heat it; a muddy strum cools it a little and never empties it.
+    heat: f32 = 0.0
+    /// Seconds since each thing last happened.
+    hit_age: f32 = 60.0
+    muddy_age: f32 = 60.0
+    done_age: f32 = 60.0
+    /// Clean changes since the last muddy strum.
+    run: u64 = 0
+    /// This set of changes: how many came right first try, and the longest run.
+    first_try: u64 = 0
+    longest: u64 = 0
+    stumbled: bool = false
+    /// The set just finished, for its card.
+    last_first: u64 = 0
+    last_longest: u64 = 0
+    /// The strum that is up now. A new one takes the correction of the last down.
+    judged: u64 = 0
+    /// Which strings let that strum down, and what to fix in words. Both stay up until the next strum.
+    wrong: [bool; 6] = [false; 6]
+    fix: str = ""
+    /// How that strum was judged.
+    verdict: Verdict = .Clean
+}
+
+/// A run is worth mentioning from here.
+pub const RUN_SHOWN: u64 = 3
+
+/// A chord came out clean. The first one of a drill doesn't count: nothing has changed yet.
+pub fn Flow.land(mut f: Flow, counts: bool, set_done: bool) {
+    f.hit_age = 0.0
+    f.forgive()
+    let clean = !f.stumbled
+    f.stumbled = false
+    if !counts { return }
+    f.heat = std.num.min(1.0, f.heat + 0.085)
+    f.run += 1
+    if clean { f.first_try += 1 }
+    f.longest = std.num.max(f.longest, f.run)
+    if !set_done { f.done_age = 60.0; return }
+    f.done_age = 0.0
+    f.last_first = f.first_try
+    f.last_longest = f.longest
+    f.first_try = 0
+    f.longest = f.run
+}
+
+/// A strum didn't come out. It ends the run and nothing else.
+pub fn Flow.fluff(mut f: Flow) {
+    f.muddy_age = 0.0
+    f.heat = std.num.max(0.0, f.heat - 0.1)
+    f.run = 0
+    f.stumbled = true
+}
+
+/// The chord was there, with a slip. That is no clean change, and no reason for the light to cool either.
+pub fn Flow.almost(mut f: Flow) {
+    f.run = 0
+    f.stumbled = true
+}
+
+/// Takes the last correction down.
+priv fn Flow.forgive(mut f: Flow) {
+    f.fix = ""
+    f.wrong = [false; 6]
+}
+
+/// Whether the card of a finished set is still up.
+pub fn Flow.set_shown(f: Flow) -> bool { f.done_age < 9.0 }
+
+/// Starts a drill of these two chords from nothing.
+pub fn App.start_drill(mut a: App, x: u64, y: u64) {
+    a.drill = Drill { a: x, b: y, seen_strums: a.ear.strums }
+    a.neck.options = false
+    a.judge.skip(a.ear)
+    a.flow = Flow { judged: a.ear.strums }
+}
+
+/// Switches between easy and full shapes. A drill keeps its count, but the last strum was meant for
+/// the other shape, so neither it nor its correction is held against the new one.
+pub fn App.set_easy(mut a: App, easy: bool) {
+    if a.easy == easy { return }
+    a.easy = easy
+    a.judge.skip(a.ear)
+    a.flow.forgive()
+    a.flow.forward = Direction {}
+    a.flow.reverse = Direction {}
+    a.flow.judged = a.ear.strums
+    if a.screen == .Learn {
+        if a.band.comparing { a.band.silence() }
+        a.lesson = Lesson.new(a.lesson.chord, easy, a.ear)
+    }
+}
+
+/// Follows a chord-change drill. `judged` is a strum whose judgement has just settled, already taken in by the drill.
+pub fn App.tick_flow(mut a: App, judged: Option<Judgement>, set_done: bool) {
+    if a.ear.strums != a.flow.judged { a.flow.judged = a.ear.strums; a.flow.forgive() }
+    let .Some(j) = judged else { return }
+    a.flow.verdict = j.verdict
+    if j.earns_credit() {
+        if a.drill.changes > 1 {
+            // The drill has moved on, so the chord to play now is the one this change came from.
+            a.progress.remember_change(a.drill.now(), j.chord, j.easy, !a.flow.stumbled, a.flow.hit_age, a.daily.today)
+            if a.drill.next() == a.drill.b { a.flow.forward.add(!a.flow.stumbled, a.flow.hit_age) }
+            else { a.flow.reverse.add(!a.flow.stumbled, a.flow.hit_age) }
+        }
+        a.flow.land(a.drill.changes > 1, set_done)
+        return
+    }
+    if j.advice().focus is .Some(s) { a.flow.wrong[s] = true }
+    if j.assessment.supported() {
+        for s in 0..6u64 { if j.assessment.strings[s] == .Extra { a.flow.wrong[s] = true } }
+    }
+    a.flow.fix = j.say()
+    // Warming up on the first chord isn't a mistake, but a hint still helps.
+    if a.drill.changes == 0 { return }
+    match j.verdict { .Partial => a.flow.almost(), .Wrong => a.flow.fluff(), _ => {} }
+}
+
+/// Clean changes in the current set. A finished set stays whole until the next change.
+pub fn Drill.in_set(d: Drill) -> u64 {
+    let n = d.clean()
+    if n > 0 && n % CHANGES_TO_PASS == 0 { CHANGES_TO_PASS } else { n % CHANGES_TO_PASS }
+}
+
+/// The light in the room. `tick_light` eases it.
+pub struct Light {
+    /// 0 late morning, 1/3 after school, 2/3 low sun, 1 night.
+    hour: f32 = 0.34
+    /// How much of the window's light and the lamp's lies on the paper. See `paper_light`.
+    paper: f32 = 0.0
+    /// A time of day to stay at, for comparing pictures.
+    fixed: Option<f32> = .None
+}
+
+/// The lessons where the hand fills the window and the words fit around it.
+pub fn App.close_up(a: App) -> bool { a.screen == .Learn || a.screen == .Change || a.screen == .Check || a.screen == .Reading }
+
+/// How far along the day is: as far as the player has come in what they're doing.
+priv fn App.hour(a: App) -> f32 {
+    // A finished day looks out on the night it earned.
+    if a.screen == .Home && a.daily.day_over { return 1.0 }
+    match a.screen {
+        .Learn => {
+            if a.lesson.done { return 1.0 }
+            let c = shape(a.lesson.chord, a.easy)
+            let rang: f32 = 0.0
+            let all: f32 = 0.0
+            for s in 0..6u64 { if c.frets[s] >= 0 { all += 1.0; if a.lesson.rang[s] { rang += 1.0 } } }
+            0.5 * rang / std.num.max(all, 1.0) + 0.5 * a.lesson.strums.to_f32() / STRUMS_TO_PASS.to_f32()
+        }
+        .Change => if a.neck.watching { 0.0 } else { a.flow.heat }
+        .Rhythm => std.num.min(1.0, a.rhythm.good.to_f32() / RHYTHM_GOAL.to_f32())
+        .Song => a.play.session.count(.Good).to_f32() / std.num.max(a.play.session.asked(), 1).to_f32()
+        .Reading => 0.5 * a.reading.at.to_f32() / std.num.max(a.reading.bits.len(), 1).to_f32()
+        .Tuner => {
+            let n: f32 = 0.0
+            for t in a.tuner.tuned { if t { n += 1.0 } }
+            n / 6.0 * 0.34
+        }
+        _ => 0.34
+    }
+}
+
+pub fn App.tick_light(mut a: App, dt: f32) {
+    a.flow.hit_age += dt
+    a.flow.muddy_age += dt
+    a.flow.done_age += dt
+    let slow = std.num.min(1.0, dt * 3.5)
+    let fast = std.num.min(1.0, dt * 9.0)
+    a.light.hour += (std.num.clamp(a.hour(), 0.0, 1.0) - a.light.hour) * slow
+    if a.light.fixed is .Some(h) { a.light.hour = h }
+    let was = a.at_board()
+    a.eye.walk(a.station(), dt)
+    // Sheets of paper land there.
+    if was && !a.at_board() && a.eye.corner.no_guitar() { a.moved(.Sheets) }
+    // The light is already there when the eye cuts to it.
+    if a.at_board() { a.light.paper = a.paper_light() } else { a.light.paper += (a.paper_light() - a.light.paper) * fast }
+}
+
+/// What `BLLight` holds this frame.
+pub fn App.light_now(a: App) -> [f32; 4] {
+    let muddy = if a.screen == .Song { if a.play.session.cue == .Missed { a.play.session.cue_age } else { 60.0 } } else { a.flow.muddy_age }
+    [a.light.hour, a.flow.hit_age, muddy, a.light.paper]
+}

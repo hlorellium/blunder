@@ -1,0 +1,70 @@
+/// A settled strum has one assessment and one grade. Coaching and progression
+/// consume that result independently. Live songs can also act on early matches.
+namespace blunder
+
+/// Clean: the chord, and nothing that surely shouldn't be there. Partial: the chord, with a mistake that was
+/// heard clearly. Wrong: clearly something else. Unsure: too little to go by, which earns nothing and costs nothing.
+@derive(Copy, Eq)
+pub enum Verdict { Clean, Partial, Wrong, Unsure }
+
+@derive(std.Json, Copy, Eq)
+pub enum Reason { Recognized, StringFault, OtherChord, OpenStrings, Unclear }
+
+@derive(Copy)
+pub struct Judgement {
+    /// Which of the ear's strums this is, and the chord that was asked for when it began.
+    strum: u64 = 0
+    chord: u64 = 0
+    easy: bool = false
+    verdict: Verdict = .Unsure
+    assessment: Assessment = Assessment {}
+    reason: Reason = .Unclear
+}
+
+/// The judgement of the latest strum.
+pub struct Judge { observed: Option<Heard> = .None, late: u64 = 0, hearing: Hearing = Hearing {}, last: Judgement = Judgement {} }
+
+pub fn Judge.skip(mut j: Judge, ear: Ear) { j.hearing.skip(ear); j.observed = .None }
+
+/// Takes a strum through hearing, comparing and judging. Returns its judgement once.
+pub fn Judge.follow(mut j: Judge, ear: Ear, readings: u64, want: Option<u64>) -> Option<Judgement> {
+    if j.hearing.strum != ear.strums { j.observed = .None; j.late = 0 }
+    let .Some(h) = j.hearing.follow(ear, readings, want) else { return .None }
+    j.observed = .Some(h)
+    j.last = h.judgement()
+    .Some(j.last)
+}
+
+/// Update evidence in place. Never deliver a second scoring event.
+pub fn Judge.refine(mut j: Judge, ear: Ear) -> bool {
+    if ear.stroke.late <= j.late { return false }
+    let .Some(h) = j.observed else { return false }
+    if h.strum != ear.strums { return false }
+    j.late = ear.stroke.late
+    let updated = h
+    updated.extend(ear)
+    j.observed = .Some(updated)
+    j.last = updated.judgement()
+    true
+}
+
+/// Judge the entire assessment. A teacher can change or suppress the tip
+/// without changing the grade. A weak string remains advisory.
+pub fn Heard.judgement(h: Heard) -> Judgement {
+    let a = h.compare(shape(h.chord, h.easy))
+    let (verdict, reason) = a.grade()
+    Judgement { strum: h.strum, chord: h.chord, easy: h.easy, assessment: a, verdict, reason }
+}
+
+pub fn Assessment.grade(a: Assessment) -> (Verdict, Reason) {
+    if a.recognized && !a.enough { return (.Unsure, .Unclear) }
+    if a.has_fault() && a.supported() {
+        return (if a.recognized { Verdict.Partial } else { Verdict.Wrong }, Reason.StringFault)
+    }
+    if a.recognized {
+        // Conflicting evidence with too few anchors should not grant a star.
+        if !a.has_fault() { return (.Clean, .Recognized) }
+    } else if a.other is .Some(_) { return (.Wrong, .OtherChord) }
+    else if a.open { return (.Wrong, .OpenStrings) }
+    (.Unsure, .Unclear)
+}

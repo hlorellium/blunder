@@ -1,0 +1,311 @@
+namespace blunder
+
+/// Made-up songs, with five chords and with four.
+const FIVE: str = """
+title: Five chords
+bpm: 88
+strum: D-D-D-D-
+[Intro]
+Am | C D | Am | C D
+[Verse]
+Am | C D | Am | C D
+Am | C D | Am | C D
+Am | C D | Am | C D
+Am | C D | Am | G
+[Chorus]
+Am | F | C | G
+Am | F | C | G
+Am | F | C | G
+Am | F | G | G
+"""
+const FOUR: str = """
+title: Four chords
+bpm: 85
+strum: D-D-DUD-
+[Intro]
+Em | D | Am | Am
+Em | D | Am | Am
+[Verse]
+Em | D | Am | Am
+Em | D | Am | Am
+Em | D | Am | Am
+Em | D | Am | Am
+[Chorus]
+Em | D | Bm | Bm
+Em | D | Bm | Bm
+Em | D | Bm | Bm
+Em | D | Bm | Bm
+"""
+
+priv fn entry(slug: str, text: str) -> Entry fails { BadSong } { Entry { slug: slug.clone(), path: "", song: parse_song(text)?, text: "" } }
+
+/// Someone who learned Em, Am and a strum before days were kept, and tried Em to Am.
+priv fn player() -> App fails { BadSong } {
+    let p = Progress { done: ["tune", "learn:Em", "learn:Am", "rhythm:0"], best: [], best_changes: [Best { song: "change:Em-Am", percent: 12 }] }
+    p.start_log()
+    let a = App.new("/h", [entry("1-five", FIVE)?, entry("2-four", FOUR)?], move p, .Listening)
+    a.see_day(100)
+    a
+}
+
+priv fn ids(parts: Vec<Part>) -> str {
+    let out = ""
+    for p in parts { if out != "" { out.push(" | ") }; out.push(p.id) }
+    out
+}
+
+/// Plays the whole day, with everything going well or nothing.
+priv fn play_day(mut a: App, day: i64, well: bool) -> str {
+    a.see_day(day)
+    let plan = ids(a.progress.plan.parts)
+    a.go_on()
+    a.leave_part()
+    a.go_on()
+    while a.daily.part is .Some(i) {
+        a.ear.strums += 5
+        if well { let id = a.progress.plan.parts[i].id.clone(); a.went_well(id) }
+        a.leave_part()
+        a.go_on()
+    }
+    plan
+}
+
+test "a day is something again, one thing to work on and a piece of the song" {
+    let a = player()?
+    assert ids(a.progress.plan.parts) == "change:Em-Am | learn:D | play:2-four:Verse"
+    assert a.progress.day_number(100) == 1
+}
+
+test "one thing is worked on until it has gone well on two days" {
+    let a = player()?
+    let _ = play_day(mut a, 100, true)
+    a.see_day(101)
+    assert a.progress.plan.parts[1].id == "learn:D"
+    let _ = play_day(mut a, 101, false)
+    a.see_day(102)
+    assert a.progress.plan.parts[1].id == "learn:D"
+    let _ = play_day(mut a, 102, true)
+    a.see_day(103)
+    assert a.progress.plan.parts[1].id == "change:Em-D"
+    assert a.progress.day_number(103) == 4
+}
+
+test "a day can always be finished, and then it's over" {
+    let a = player()?
+    let _ = play_day(mut a, 100, false)
+    assert a.daily.day_over && !a.daily.active && a.screen == .Home && a.part_left() is .None
+    // Asking again shows the end again, not another batch.
+    a.go_on()
+    assert a.daily.day_over && a.screen == .Home
+    assert a.progress.good_days("learn:D") == 0
+    a.see_day(101)
+    assert !a.daily.day_over && a.part_left() is .Some(0)
+}
+
+test "leaving a part without a strum says nothing about it" {
+    let a = player()?
+    a.go_on()
+    a.leave_part()
+    a.go_on()
+    a.leave_part()
+    for w in a.progress.log { assert w.day != 100 }
+}
+
+test "after a long break the first day has nothing new" {
+    let a = player()?
+    let _ = play_day(mut a, 100, true)
+    a.see_day(110)
+    assert a.progress.plan.parts.len() == 3
+    for p in a.progress.plan.parts { assert p.kind != .Work }
+    // No streak: it is simply the second day.
+    assert a.progress.day_number(110) == 2
+}
+
+test "every day leads to the whole song" {
+    let a = player()?
+    let day: i64 = 100
+    while !a.song_learned() {
+        let plan = play_day(mut a, day, true)
+        let seen: Vec<str> = []
+        for p in a.progress.plan.parts { assert !seen.contains(p.id); seen.push(p.id.clone()) }
+        assert plan != ""
+        day += 1
+        assert day < 130
+    }
+    for c in a.songs[1].song.chords() { assert a.progress.good_days(Step.Learn(c).id()) >= DAYS_TO_MOVE_ON }
+    a.see_day(day)
+    assert a.progress.plan.parts[a.progress.plan.parts.len() - 1].id == "play:2-four:"
+}
+
+test "a song asks for each change once, whichever way round" {
+    let ids: Vec<str> = []
+    for s in road(parse_song(FOUR)?) { ids.push(s.skill()) }
+    assert ids == ["learn:Em", "learn:D", "change:Em-D", "learn:Am", "change:Am-D", "change:Em-Am", "rhythm:1", "learn:Bm", "change:D-Bm", "change:Em-Bm"]
+}
+
+test "choosing another song keeps what is done today" {
+    let a = player()?
+    a.went_well("change:Em-Am")
+    a.progress.song = "1-five"
+    a.plan_day()
+    assert ids(a.progress.plan.parts) == "change:Em-Am | learn:C | play:1-five:Verse"
+    assert a.progress.plan.parts[0].well && a.part_left() == .Some(1)
+}
+
+test "playing for fun counts, and so do both chords of a change" {
+    let a = player()?
+    a.went_well("change:Em-D")
+    assert a.knows(D_MAJOR_IX) && a.progress.good_days("learn:D") == 1
+    a.went_well("learn:D")
+    assert a.progress.good_days("learn:D") == 1 && a.progress.plan.parts[1].well
+}
+
+const D_MAJOR_IX: u64 = 2
+
+test "Blunder takes the chords the player doesn't know" {
+    let a = player()?
+    a.open_piece("play:2-four:Verse", false)
+    let s = a.play.session
+    assert s.once
+    assert s.at == 8
+    assert s.asked() == 12
+    // Em D Am Am
+    assert !s.is_theirs(8) && s.is_theirs(9) && !s.is_theirs(10) && !s.is_theirs(11)
+    a.progress.note("learn:D", 100, true)
+    a.open_piece("play:2-four:Verse", false)
+    assert !a.play.session.has_theirs() && a.play.session.asked() == 16
+}
+
+test "Blunder's chords pass by themselves, and the piece ends where it should" {
+    let a = player()?
+    a.open_piece("play:2-four:Verse", false)
+    let em = Ear.new()
+    let am = Ear.new()
+    let _ = em.feed(strum(shape(0, false), 0.5, 1))
+    let _ = am.feed(strum(shape(1, false), 0.5, 2))
+    let theirs_seen: u64 = 0
+    for _ in 0..4000u64 {
+        if a.play.session.done { break }
+        let at = a.play.session.at
+        assert at <= 24
+        // Someone who strums their own chords as soon as they are asked for.
+        if at < 24 && a.play.session.is_theirs(at) { theirs_seen += 1 }
+        em.strums = a.play.session.seen_strums + 1
+        am.strums = a.play.session.seen_strums + 1
+        if at < 24 && a.play.session.targets[at].chord == 0 { a.play.session.tick(em, 3, 0.05) } else { a.play.session.tick(am, 3, 0.05) }
+    }
+    // Four bars of D at 85 a minute take about eleven seconds.
+    assert a.play.session.done
+    assert a.play.session.percent() == 100
+    assert theirs_seen > 200 && theirs_seen < 400
+}
+
+test "in time, only the player's chords are scored" {
+    let a = player()?
+    a.open_piece("play:2-four:Verse", true)
+    // The count-in already shows the verse.
+    assert a.play.session.beat == 28.0 && !a.play.session.running && a.play.session.bar_now(40) == 8
+    a.play.session.restart(a.ear)
+    let ear = Ear.new()
+    for _ in 0..4000u64 { if a.play.session.done { break }; a.play.session.tick(ear, 1, 0.05) }
+    assert a.play.session.done && a.play.session.count(.Missed) == 12 && a.play.session.percent() == 0
+}
+
+test "Blunder strums its bars and is quiet before the player's turn" {
+    let a = player()?
+    a.open_piece("play:2-four:Verse", false)
+    a.play.session.at = 9
+    a.play.session.beat = 36.0
+    assert a.play.session.mine_next() == .Some(10)
+    a.play_theirs()
+    assert a.band.busy > 0
+    a.play.session.beat = 39.5
+    a.play_theirs()
+    assert a.band.busy == 0
+}
+
+test "days survive a restart, and older progress gets a place in them" {
+    let old = "{\"done\":[\"tune\",\"learn:Em\",\"learn:Am\",\"rhythm:0\"],\"best\":[],\"best_changes\":[{\"song\":\"change:Em-Am\",\"percent\":12}]}"
+    provide { std.sys.MemFs } {
+        load_songs("/h")?
+        std.sys.write_text("/h/songs/2-four.song", FOUR)?
+        std.sys.write_text("/h/progress.json", old)?
+        let a = App.new("/h", load_songs("/h")?, load_progress("/h"), .Listening)
+        a.progress.song = "2-four"
+        a.see_day(100)
+        assert ids(a.progress.plan.parts) == "change:Em-Am | learn:D | play:2-four:Verse"
+        a.went_well("change:Em-Am")
+        save_progress("/h", a.progress)?
+        let b = App.new("/h", load_songs("/h")?, load_progress("/h"), .Listening)
+        b.see_day(100)
+        assert b.progress.has("rhythm:0") && b.progress.plan.parts[0].well && b.part_left() == .Some(1)
+        assert b.progress.good_days("change:Em-Am") == 1
+    }
+}
+
+test "a new player starts with the song's first chord" {
+    let a = App.new("/h", [entry("2-four", FOUR)?], Progress { done: [], best: [] }, .Listening)
+    a.see_day(100)
+    assert ids(a.progress.plan.parts) == "learn:Em | play:2-four:Verse"
+}
+
+priv fn path_ids(a: App) -> str {
+    let out = ""
+    for s in a.path() { out.push(s.id()); out.push(" ") }
+    out.trim()
+}
+
+test "the path is made of the player's own songs, the one they are learning first" {
+    let a = App.new("/h", [entry("a", "G | C\n")?, entry("b", "strum: --------\nEm | D\n")?], Progress { done: [], best: [] }, .Listening)
+    assert path_ids(a) == "tune learn:Em learn:D change:Em-D song:b time:b learn:G learn:C change:G-C rhythm:0 song:a time:a"
+    a.progress.song = "a"
+    assert path_ids(a).starts_with("tune learn:G learn:C change:G-C rhythm:0 song:a time:a learn:Em")
+    // A change that was practised the other way round is done.
+    a.progress.done = ["tune", "learn:G", "learn:C", "change:C-G", "rhythm:0"]
+    assert a.next_step() is .Some(s) && s.id() == "song:a"
+}
+
+test "with no songs there is still a way to begin" {
+    let a = App.new("/h", [], Progress { done: [], best: [] }, .Listening)
+    assert path_ids(a).starts_with("tune learn:Em learn:Am change:Em-Am")
+    a.see_day(100)
+    assert !a.progress.plan.parts.is_empty()
+}
+
+test "a song's own chord is learned, planned and remembered like any other" {
+    let a = App.new("/h", [entry("own", "chord: Em 022033 012034\nEm | G\n")?], Progress { done: [], best: [] }, .Listening)
+    a.see_day(100)
+    let id = "learn:Em@022033012034"
+    assert a.progress.plan.parts[0].id == id
+    assert skill_of(id) is .Some(s) && s.id() == id
+    // It isn't the Em everyone knows.
+    a.progress.note("learn:Em", 100, true)
+    assert !a.knows(a.songs[0].song.chords()[0])
+    assert step_of("song:own") is .Some(_) && step_of("time:own") is .Some(_) && step_of("nonsense") is .None && skill_of("learn:nonsense") is .None
+}
+
+test "the song being played stays the same when its file changes" {
+    provide { std.sys.MemFs } {
+        load_songs("/h")?
+        let a = App.new("/h", load_songs("/h")?, Progress { done: [], best: [] }, .Listening)
+        a.play.song = 1
+        a.screen = .Song
+        let bars = a.songs[1].song.bars.len()
+        std.sys.write_text("/h/songs/2-when-the-saints.song", "Em\n")?
+        std.sys.write_text("/h/songs/0-new.song", "Em\n")?
+        a.refresh_songs()
+        assert a.songs.len() == 4 && a.songs[a.play.song].slug == "2-when-the-saints" && a.songs[a.play.song].song.bars.len() == bars
+        std.sys.Fs.remove("/h/songs/2-when-the-saints.song")?
+        a.refresh_songs()
+        assert a.songs[a.play.song].slug == "2-when-the-saints" && a.songs[a.play.song].song.bars.len() == bars
+        a.screen = .Home
+        a.refresh_songs()
+        assert a.songs.len() == 3
+    }
+}
+
+test "the path teaches each strum a song uses" {
+    let ids: Vec<str> = []
+    for s in road(parse_song("strum: D-D-D-D-\n[Verse]\nEm | Am\n[Chorus]\nstrum: D-D-DUD-\nEm\n")?) { ids.push(s.id()) }
+    assert ids.contains("rhythm:0") && ids.contains("rhythm:1")
+}

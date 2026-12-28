@@ -1,0 +1,62 @@
+/// Tests for the Discovery Index, deterministic Capo Optimizer, and "next chord unlock" recommender.
+namespace blunder
+
+test "every song in the built-in Discovery Index has valid chords in CHORDS and valid metadata" {
+    let songs = builtin_discovery()
+    assert songs.len() >= 30
+    for d in songs {
+        assert !d.title.is_empty() && !d.artist.is_empty()
+        assert d.capo >= 0 && d.capo <= 7
+        assert d.meter == "4/4" || d.meter == "3/4" || d.meter == "6/8"
+        assert !d.chords.is_empty()
+        for ch in d.chords {
+            assert chord_index(ch) is .Some(_)
+        }
+    }
+}
+
+test "deterministic Capo Optimizer maps barre-heavy keys to open shapes and keeps capo 0 on ties" {
+    // Bb, Eb, F, Gm -> Capo 3 with G, C, D, Em!
+    let (capo, shapes) = best_capo(["Bb", "Eb", "F", "Gm"], 7)
+    assert capo == 3
+    assert shapes == ["G", "C", "D", "Em"]
+
+    // Already open basics: tie-breaker prefers capo 0.
+    let (c0, s0) = best_capo(["G", "C", "D", "Em"], 7)
+    assert c0 == 0 && s0 == ["G", "C", "D", "Em"]
+
+    // Slash chord transposition works cleanly.
+    assert transpose_chord_name("E/G#", -2) == .Some("D/F#")
+}
+
+test "discover ranks built-in songs by known chords and best_next_chords finds top unlocks" {
+    provide { std.sys.MemFs } {
+        let p = Progress { done: ["learn:Em", "learn:Am", "learn:C", "learn:G", "learn:D"], best: [] }
+        let a = App.new("/h", [], move p, .Muted)
+
+        let ready = a.discover("", .Some(.Ready))
+        assert ready.len() >= 10
+        for r in ready { assert r.fit.fit == .Ready }
+
+        // Filter by meter tag ("6/8")
+        let six_eight = a.discover("6/8", .None)
+        assert six_eight.len() >= 3
+
+        // Next chord unlocks: learning F should immediately unlock multiple classics (Hurt, Let It Be, No Woman No Cry).
+        let unlocks = a.best_next_chords()
+        assert !unlocks.is_empty()
+        let found_f = false
+        for u in unlocks {
+            if u.chord == "F" { found_f = true; assert u.count >= 3 }
+        }
+        assert found_f
+    }
+}
+
+test "scaffold_song_stub produces a valid .song file that parses cleanly" {
+    let d = DiscoverySong { title: "Stand By Me", artist: "Ben E. King", chords: ["G", "Em", "C", "D"], capo: 2, meter: "4/4", bpm: 118 }
+    let stub = scaffold_song_stub(d)
+    let parsed = parse_song(stub)?
+    assert parsed.title == "Stand By Me" && parsed.artist == "Ben E. King" && parsed.capo == 2 && parsed.bpm == 118.0
+    assert parsed.chords().len() == 4
+}

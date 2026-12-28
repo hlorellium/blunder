@@ -1,0 +1,57 @@
+namespace blunder
+
+test "every shape contains only its own chord's notes" {
+    // Root pitch class and whether the third is minor, in CHORDS order.
+    let roots: [i64; 9] = [4, 9, 2, 0, 7, 5, 11, 4, 9]
+    let minor: [bool; 9] = [true, true, false, false, false, false, true, false, false]
+    for i in 0..BASICS {
+        for easy in [false, true] {
+            let c = shape(i, easy)
+            for s in 0..6u64 {
+                if c.note(s) is .Some(n) {
+                    let step = (n - roots[i] + 120) % 12
+                    let third: i64 = if minor[i] { 3 } else { 4 }
+                    assert step == 0 || step == third || step == 7
+                }
+            }
+        }
+    }
+}
+
+test "A4 is 440 Hz" {
+    assert (midi_hz(69.0) - 440.0).abs() < 0.01
+    assert (hz_midi(82.41) - 40.0).abs() < 0.01
+}
+
+test "anchor fingers are detected for Am and C" {
+    let am = shape(1, false)
+    let c = shape(3, false)
+    let a = anchor_strings(am, c)
+    assert a[2] && a[4] && !a[0] && !a[1] && !a[3] && !a[5]
+    assert !anchor_tip(am, c).is_empty()
+}
+
+test "a chord says which version it is and what the other one takes" {
+    assert version_name(3, true) == "Easy C · 1 finger" && other_version(3, true) == "Full C uses 3"
+    assert version_name(3, false) == "Full C · 3 fingers" && other_version(3, false) == "Easy C uses 1"
+    // Easy Am takes the same fingers, on fewer strings.
+    assert version_name(1, true) == "Easy Am · 3 fingers" && other_version(1, true) == "Full Am uses 5 strings"
+}
+
+test "only Em and D have a single version" {
+    for i in 0..BASICS { assert has_easy(i) == (chord_name(i) != "Em" && chord_name(i) != "D") }
+}
+
+test "a finger across two strings counts once" {
+    assert shape(5, false).fingers_used() == 3 && shape(6, false).fingers_used() == 4
+}
+
+test "the tip for a change says which fingers stay and which go" {
+    let am = shape(1, false)
+    assert move_tip(am, shape(3, false)) == "Keep 1 and 2 down. Only 3 moves."
+    assert move_tip(shape(3, false), am) == "Keep 1 and 2 down. Only 3 moves."
+    assert move_tip(am, shape(3, true)) == "Keep 1 down. Lift 2 and 3."
+    assert move_tip(shape(3, true), am) == "Keep 1 down. Add 2 and 3."
+    // Nothing can stay between these.
+    assert move_tip(shape(2, false), am) == ""
+}

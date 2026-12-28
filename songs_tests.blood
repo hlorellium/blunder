@@ -1,0 +1,171 @@
+namespace blunder
+
+test "a chord row splits its bars evenly and takes words" {
+    let s = parse_song("title: T\nbpm: 90\n[Verse]\nAm | C D\n> one | two\n")?
+    assert s.title == "T"
+    assert s.bars.len() == 2
+    assert s.bars[1].words == "two"
+    assert s.bars[1].section == "Verse"
+    assert s.hits.len() == 3
+    assert s.hits[2].beat == 6.0
+    assert s.hits[2].beats == 2.0
+}
+
+test "a melody row makes bars and keeps time" {
+    let s = parse_song("* E4 E4 F4 G4 | E4d D4e D4h\n> a | b\n")?
+    assert s.bars.len() == 2
+    assert s.tones.len() == 7
+    assert s.tones[0].note == 64
+    assert s.tones[5].beat == 5.5
+    assert s.bars[1].words == "b"
+}
+
+test "a melody under chords shares their bars" {
+    let s = parse_song("C | G\n* C4w | D4w\n")?
+    assert s.bars.len() == 2
+    assert s.tones[1].bar == 1
+}
+
+test "a mistake names its line" {
+    let why = try { let _ = parse_song("Am\nHm\n")?; "" } catch { BadSong { line, why } => "$line $why" }
+    assert why == "2 I don't know the chord Hm. Add a line above it like chord: Hm x32010"
+}
+
+test "notes" {
+    assert parse_note("A4") == .Some(69)
+    assert parse_note("Bb3") == .Some(58)
+    assert parse_note("H2") == .None
+}
+
+test "header keys with spaces are trimmed" {
+    let s = parse_song("title : Test\nbpm : 96\nAm\n")?
+    assert s.title == "Test" && s.bpm == 96.0
+}
+
+priv fn why_not(text: str) -> str { try { let _ = parse_song(text)?; "" } catch { BadSong { line, why } => "$line $why" } }
+
+test "a song brings its own chords, and its own way to play one from the book" {
+    let s = parse_song("chord: C9 x32333 021344\nchord: Am x02210 001230\nC9 | Am | Em\n")?
+    let c = s.chords()
+    assert chord_name(c[0]) == "C9" && chord_name(c[1]) == "Am" && c[2] == 0
+    assert c[1] != AM && shape(c[1], true).fingers == [0u8, 0, 1, 2, 3, 0]
+    // The book's own shape is the book's chord.
+    assert parse_song("chord: Am x02210\nAm\n")?.chords()[0] == AM
+}
+
+test "a chord that can't be played says why" {
+    assert why_not("chord: C9 x3233\nC9\n") == "1 C9 needs six frets, one for each string, like x32010"
+    assert why_not("chord: C9 x32339\nC9\n").contains("goes past fret 7")
+    assert why_not("chord: C9 171000\nC9\n").contains("more than four frets")
+    assert why_not("chord: C9 x32333 111111\nC9\n").contains("two different frets") || why_not("chord: C9 x32333 111111\nC9\n").contains("none on the others")
+    assert why_not("chord: Wow x32010\nWow\n") == "1 \"Wow\" isn't a chord name I can read"
+    assert why_not("chord: C9\nC9\n").contains("needs its name and frets")
+}
+
+test "a dot holds the chord before it" {
+    let s = parse_song("Am . . G | C D\n")?
+    assert s.bars.len() == 2 && s.hits.len() == 4
+    assert s.hits[0].beats == 3.0 && s.hits[1].beat == 3.0 && s.hits[1].beats == 1.0
+    assert s.hits[2].beat == 4.0 && s.hits[2].beats == 2.0
+    assert why_not("Am | . G\n").contains("a bar starts with a chord")
+}
+
+test "a waltz has three beats in a bar, and 6/8 two taps" {
+    let w = parse_song("time: 3/4\nbpm: 90\nG . D | C\n* G4 A4 B4 | C5\n")?
+    assert w.beats() == 6.0 && w.bpm == 90.0 && w.strum == "D-D-D-"
+    assert w.hits[1].beat == 2.0 && w.hits[2].beat == 3.0 && w.hits[2].beats == 3.0 && w.tones[3].beat == 3.0
+    let s = parse_song("bpm: 60\nstrum: D-DU-U\ntime: 6/8\nAm | C . . . . G\n")?
+    // A tap is three eighths, so the eighths go by at 180 a minute.
+    assert s.bpm == 90.0 && s.beats() == 6.0 && s.hits[2].beat == 5.5
+    assert s.meter.count_in() == 6.0 && s.meter.taps(6.0) == 4 && w.meter.taps(w.meter.count_in()) == 3
+}
+
+test "a time or strum that doesn't fit says why" {
+    assert why_not("Am\ntime: 3/4\nC\n") == "2 time has to come before the first bar"
+    assert why_not("time: 7/8\nAm\n") == "1 I can count 4/4, 3/4 and 6/8, but not 7/8"
+    assert why_not("strum: D-D-D-\nAm\n") == "1 strum needs 8 characters"
+    assert why_not("strum: D-D-D-D-\ntime: 3/4\nAm\n").starts_with("1 strum needs 6 characters")
+}
+
+test "each section has its own strum, wherever it comes back" {
+    let s = parse_song("strum: D-D-D-D-\n[Verse]\nAm\n[Chorus]\nstrum: D-DU-UDU\nC\n[Verse]\nAm\n[Chorus]\nC\n")?
+    assert s.strum == "D-D-D-D-"
+    assert s.bars[0].strum == "D-D-D-D-" && s.bars[1].strum == "D-DU-UDU" && s.bars[2].strum == "D-D-D-D-" && s.bars[3].strum == "D-DU-UDU"
+    assert s.stroke(3) == '-' && s.stroke(11) == 'U'
+}
+
+test "a chord is strummed where it starts, even where the strum rests" {
+    let s = parse_song("strum: D---D---\nAm . . G\n")?
+    assert s.stroke(2) == '-' && s.stroke(6) == 'D' && s.stroke(99) == '-'
+}
+
+test "capo, key, tuning, and swing headers parse and validate" {
+    let s = parse_song("title: Folk\nkey: A\ncapo: 2\ntuning: drop-d\nswing: 0.16\nbpm: 90\nG | D\n")?
+    assert s.key == "A" && s.capo == 2 && s.tuning[0] == 38 && s.tuning[5] == 64
+    assert (s.swing - 0.16).abs() < 0.001
+    assert (s.swung_beat(1) - 0.66).abs() < 0.001 && s.swung_beat(2) == 1.0
+    assert parse_song("tuning: D2 A2 D3 G3 B3 E4\nG\n")?.tuning[0] == 38
+    assert why_not("capo: 15\nG\n").contains("capo must be from 0 to 12")
+    assert why_not("swing: 0.9\nG\n").contains("swing must be from 0 to 0.35")
+}
+
+test "N.C. rests, held chords (~), explicit durations, and X/b strums work" {
+    let s = parse_song("strum: b-DUX-DU\nN.C. | Am:2.5 G:1.5 | C~\n")?
+    assert s.bars.len() == 3 && s.hits.len() == 3
+    // Bar 0 is N.C.: no hit, strokes are silent.
+    assert s.hit_at(0.0) is .None && s.stroke(0) == '-'
+    // Bar 1 has syncopated push: Am for 2.5 beats, G on the & of 3 for 1.5 beats.
+    assert s.hits[0].beat == 4.0 && s.hits[0].beats == 2.5
+    assert s.hits[1].beat == 6.5 && s.hits[1].beats == 1.5
+    assert s.stroke(8) == 'b' && s.stroke(12) == 'X'
+    // Bar 2 is held C~: downstroke on attack (slot 16), then silent.
+    assert s.hits[2].hold && s.stroke(16) == 'D' && s.stroke(18) == '-' && s.stroke(20) == '-'
+}
+
+test "Beat Map anchors map seconds to beats piecewise with zero drift" {
+    let s = parse_song("bpm: 60\n[Verse] @ 0:04.0\nAm | C\n[Chorus] @ 0:13.0\nG | D\n")?
+    assert s.sync.len() == 2
+    // Verse is 8 beats across 9 seconds (slight rubato): midpoint 8.5s = beat 4.0.
+    assert (s.beat_of_secs(4.0) - 0.0).abs() < 0.01
+    assert (s.beat_of_secs(8.5) - 4.0).abs() < 0.01
+    assert (s.beat_of_secs(13.0) - 8.0).abs() < 0.01
+    // Round-trip inverse.
+    assert (s.secs_of_beat(4.0) - 8.5).abs() < 0.01
+    assert (s.secs_of_beat(8.0) - 13.0).abs() < 0.01
+}
+
+test "enhanced word-synced LRC populates beat-timed phrases and words via Beat Map" {
+    let s = parse_song("title: Drift\nartist: Band\nbpm: 60\n[Verse] @ 0:10.0\nAm | C\n[Chorus] @ 0:19.0\nG | D\n")?
+    apply_lyrics(mut s, "[ti:Drift]\n[ar:Band]\n[00:10.00]<00:10.00>First <00:11.125>second\n[00:19.00]<00:19.00>Chorus <00:20.00>line\n")
+    assert s.lyrics.len() == 2
+    assert (s.lyrics[0].beat - 0.0).abs() < 0.05
+    assert s.lyrics[0].words.len() == 2 && s.lyrics[0].words[0].text == "First"
+    // Chorus re-locks cleanly at beat 8.0 despite the 9-second Verse!
+    assert (s.lyrics[1].beat - 8.0).abs() < 0.05
+    assert s.lyrics[1].words[1].text == "line" && (s.lyrics[1].words[1].beat - 9.0).abs() < 0.05
+    assert s.phrase_at(8.2) == .Some(1)
+    assert s.word_at(9.2) == .Some((1, 1))
+}
+
+test "capo shifts Ear recognition so open shapes match concert-pitch strums" {
+    let g_ix = chord_index("G") ?? 4
+    let g_shape = shape(g_ix, false)
+    // Simulate strumming G with a real capo on fret 2 (sounds two semitones higher).
+    let b = Band.new()
+    b.strum_capo(g_shape, false, 2)
+    let sound = b.mix(24000)
+
+    let e_capo = Ear.new()
+    e_capo.engine = .Strings
+    e_capo.easy = false
+    e_capo.capo = 2
+    let _ = e_capo.feed(sound.view_of())
+    assert e_capo.is_chord(g_ix)
+
+    let e_plain = Ear.new()
+    e_plain.engine = .Strings
+    e_plain.easy = false
+    e_plain.capo = 0
+    let _ = e_plain.feed(sound.view_of())
+    assert !e_plain.is_chord(g_ix)
+}

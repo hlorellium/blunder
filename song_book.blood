@@ -1,0 +1,481 @@
+/// The open songbook. Browsing and marking a passage never seek the live session.
+/// Ranges, like Session loops, have an exclusive end.
+namespace blunder
+
+const PAGE_BARS: u64 = 8
+
+pub struct SongAids {
+    rhythm: bool = true
+    words: bool = true
+    diagram: bool = true
+    ahead: bool = true
+    open: bool = false
+    single: bool = false
+}
+
+pub struct SongBook {
+    browse: Option<u64> = .None
+    tabs: u64 = 0
+    selection: Option<(u64, u64)> = .None
+    anchor: Option<u64> = .None
+    /// 3Book conical page-turn direction (+1 forward, -1 back) and 0..1 progress.
+    turn_dir: i64 = 0
+    turn_t: f32 = 1.0
+}
+
+@derive(Copy)
+pub enum BookAction {
+    Show, Rhythm, Words, Diagram, Ahead, Single
+    Browse(u64), Follow, Tabs(u64)
+    Section(u64, u64), Drag(u64, ui.DragKind)
+    Clear, Practise
+}
+
+/// A tune is read from the book, so that is open while it plays too.
+pub fn App.in_book(a: App) -> bool {
+    if a.screen != .Song || a.neck.focus || a.songs[a.play.song].song.bars.is_empty() { return false }
+    if !a.play.melody { return a.play.sheet }
+    !a.play.session.done && (a.play.sheet || (a.play.staged && a.play.session.running))
+}
+
+/// Contiguous sections `(name, start_bar, end_bar)` for one-click section looping.
+pub fn sections_of(s: Song) -> Vec<(str, u64, u64)> {
+    let out: Vec<(str, u64, u64)> = []
+    if s.bars.is_empty() { return out }
+    let start: u64 = 0
+    for i in 1..=s.bars.len() {
+        if i == s.bars.len() || s.bars[i].section != s.bars[start].section {
+            let name = if s.bars[start].section.is_empty() { "Part ${out.len() + 1}" } else { s.bars[start].section.clone() }
+            out.push((name, start, i))
+            start = i
+        }
+    }
+    out
+}
+
+priv fn book_first(p: SongPlay, count: u64, pages: u64) -> u64 {
+    let n = std.num.min(p.book.browse ?? p.session.bar_now(count), std.num.max(1, count) - 1)
+    let size = p.page_bars() * pages
+    n / size * size
+}
+
+pub fn App.book_action(mut a: App, action: BookAction) {
+    if a.screen != .Song { return }
+    let count = a.songs[a.play.song].song.bars.len()
+    match action {
+        .Show => a.play.aids.open = !a.play.aids.open
+        .Rhythm => a.play.aids.rhythm = !a.play.aids.rhythm
+        .Words => a.play.aids.words = !a.play.aids.words
+        .Diagram => a.play.aids.diagram = !a.play.aids.diagram
+        .Ahead => a.play.aids.ahead = !a.play.aids.ahead
+        .Single => a.play.aids.single = !a.play.aids.single
+        .Browse(b) => if b < count {
+            let prev = a.play.book.browse ?? a.play.session.bar_now(count)
+            if b != prev {
+                a.play.book.turn_dir = if b > prev { 1 } else { -1 }
+                a.play.book.turn_t = 0.0
+                a.touch(.Page)
+            }
+            a.play.book.browse = .Some(b)
+        }
+        .Follow => a.play.book.browse = .None
+        .Tabs(i) => a.play.book.tabs = i
+        .Clear => {
+            a.play.book.selection = .None
+            a.play.book.anchor = .None
+            if !a.play.session.once && a.play.session.loop_start is .Some(_) {
+                a.play.session.clear_loop(a.ear)
+                a.play.session.running = false
+                a.play.slot = -100
+                a.band.silence()
+            }
+        }
+        .Section(from, to) => if from < to && to <= count {
+            let prev = a.play.book.browse ?? a.play.session.bar_now(count)
+            if from / PAGE_BARS != prev / PAGE_BARS {
+                a.play.book.turn_dir = if from > prev { 1 } else { -1 }
+                a.play.book.turn_t = 0.0
+                a.touch(.Page)
+            }
+            a.play.book.browse = .Some(from)
+            a.play.book.selection = .Some((from, to))
+            a.play.book.anchor = .None
+        }
+        .Drag(b, kind) => {
+            if b >= count { return }
+            if kind is .Cancel { a.play.book.anchor = .None; return }
+            // Pin the spread during selection even if playback crosses a page.
+            if kind is .Start { a.play.book.browse = .Some(b) }
+            let start = a.play.book.anchor ?? b
+            a.play.book.selection = .Some((std.num.min(start, b), std.num.max(start, b) + 1))
+            a.play.book.anchor = if kind is .End && b != start { .None } else { .Some(start) }
+        }
+        .Practise => {
+            if !a.in_book() || a.play.session.once { return }
+            if a.play.book.selection is .Some((from, to)) {
+                if from >= to || to > count { return }
+                if !a.play.session.has_music(from, to) { return }
+                a.play.session.set_loop(from, to, a.ear)
+            } else { a.play.session.restart(a.ear) }
+            a.play.sheet = false
+            a.play.staged = true
+            a.play.book = SongBook {}
+            a.play.loop_anchor = .None
+            a.play.slot = -100
+            a.band.silence()
+        }
+    }
+}
+
+/// Whether a bar is in the passage that was picked, or in the one that is played over and over.
+pub fn App.bar_chosen(a: App, b: u64) -> bool {
+    let s = a.play.session
+    if a.play.book.selection is .Some((from, to)) { b >= from && b < to }
+    else if s.loop_start is .Some(sb) && s.loop_end is .Some(eb) { b >= sb && b < eb } else { false }
+}
+
+pub fn Session.has_music(s: Session, from: u64, to: u64) -> bool {
+    for target in s.targets { if target.bar >= from && target.bar < to { return true } }
+    false
+}
+
+priv fn song_keys(mut v: ui.View<Msg>) {
+    v.key(.Char { ch: 114u32 }, ui.Mods {}, .Book(.Rhythm))
+    v.key(.Char { ch: 108u32 }, ui.Mods {}, .Book(.Words))
+    v.key(.Char { ch: 100u32 }, ui.Mods {}, .Book(.Diagram))
+    v.key(.Char { ch: 110u32 }, ui.Mods {}, .Book(.Ahead))
+}
+
+/// What to show with the music, on the row that is there. `first` when nothing is on it yet.
+priv fn book_aids(a: App, mut n: Note, first: bool) {
+    let g = a.play.aids
+    for (name, on, action) in [("Rhythm", g.rhythm, BookAction.Rhythm), ("Lyrics", g.words, BookAction.Words), ("Shapes", g.diagram, BookAction.Diagram)] {
+        // A tune has only its words to show or not.
+        if a.play.melody && name != "Lyrics" { continue }
+        n.beside_if(!first || name != "Rhythm")
+        n.press(if on { "✓ $name" } else { name.clone() }, 16.5, .Book(action))
+    }
+    if !a.in_book() { n.beside(); n.press(if g.ahead { "✓ Next line" } else { "Next line" }, 16.5, .Book(.Ahead)) }
+}
+
+/// Either a spread or one enlarged leaf. The gesture spans both columns, including the gutter.
+priv fn book_bar(first: u64, pages: u64, count: u64, x: f32, y: f32) -> u64 {
+    let col = if pages == 2 && x >= 0.5 { 1u64 } else { 0u64 }
+    let row = std.num.min(PAGE_BARS - 1, (y * PAGE_BARS.to_f32()).to_u64())
+    std.num.min(count - 1, first + col * PAGE_BARS + row)
+}
+
+priv fn draw_book(a: App, mut v: ui.View<Msg>) {
+    let song = a.songs[a.play.song].song
+    let count = song.bars.len()
+    let width = v.width()
+    let height = v.height()
+    let g = std.num.clamp(std.num.min(width / 1120.0, height / 770.0), 0.68, 2.4)
+    let pages = if a.play.aids.single || width < 820.0 || count <= a.play.page_bars() { 1u64 } else { 2u64 }
+    let first = book_first(a.play, count, pages)
+    let size = a.play.page_bars() * pages
+    let tune = a.play.melody
+    let w = std.num.min(width - 48.0, (if pages == 1 { 690.0f32 } else { 1010.0f32 }) * g)
+    let h = std.num.min(height - 46.0 - 125.0 * g, 552.0 * g)
+    let edge = (width - w) * 0.5
+    let pad = ui.Insets { left: edge, right: edge, top: std.num.max(36.0, (height - h - 108.0 * g) * 0.56), bottom: 0.0 }
+    v.stack("book", ui.Box { h: .Fill }) { mut v =>
+        v.surface("guitar", NECK_SLOT, .Fill, .Fill)
+        v.col("volume", ui.Box { h: .Fill, pad }) { mut v =>
+            book_tabs(a, mut v, song, w, g)
+            v.stack("leaves",ui.Box { h: .Fixed { pt: h } }) { mut v =>
+                v.row("binding",ui.Box { h: .Fill }) { mut v =>
+                    for i in 0..pages { draw_leaf(a,mut v,song,first,pages,i,w/pages.to_f32()/g,h/g,g) }
+                }
+                if pages == 2 && a.play.book.turn_t < 1.0 && a.play.book.turn_dir != 0 {
+                    draw_page_turn(mut v, w, h, g, a.play.book.turn_dir, a.play.book.turn_t)
+                }
+                if !a.play.session.once {
+                    v.col("range",ui.Box { h: .Fill, pad: ui.Insets.xy(0.0,0.0) }) { mut v =>
+                        v.spacer("heading",.Hug,.Fixed { pt: 62.0*g })
+                        v.rect("mark", ui.Box { h: .Fixed { pt: h-102.0*g }, w: .Fill })
+                        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                            let b = if tune { tune_bar(first, pages, count, ev.ratio_x(), ev.ratio_y()) } else { book_bar(first, pages, count, ev.ratio_x(), ev.ratio_y()) }
+                            .Some(.Book(.Drag(b, ev.kind)))
+                        })
+                    }
+                }
+            }
+            v.spacer("air", .Hug, .Fixed { pt: 27.0 * g })
+            book_tools(a, mut v, song, w, std.num.max(g, 0.85))
+        }
+    }
+    if first >= size { v.key(.Left, ui.Mods {}, .Book(.Browse(first - size))) }
+    if first + size < count { v.key(.Right, ui.Mods {}, .Book(.Browse(first + size))) }
+    v.key(.Escape, ui.Mods {}, book_back(a))
+    v.key(.Space, ui.Mods {}, .PlayPause)
+    song_keys(mut v)
+}
+
+/// Card tabs that stick out above the pages, one for each part of the song.
+priv fn book_tabs(a: App, mut v: ui.View<Msg>, song: Song, w: f32, g: f32) {
+    let parts = sections_of(song)
+    let cap = std.num.max(3, (w / (97.0 * g)).to_u64())
+    let start = std.num.min(a.play.book.tabs, (parts.len() - 1) / cap * cap)
+    let end = std.num.min(start + cap, parts.len())
+    let slot = (w - (if parts.len() > cap { 100.0f32 } else { 6.0f32 })) / cap.to_f32()
+    v.row("tabs", ui.Box { h: .Fixed { pt: 37.0 * g }, gap: 3.0, align: .End }) { mut v =>
+        v.space()
+        if start > 0 { book_tab(mut v, "prev", 0, "‹", 34.0, 36.0, g, .Straw, .Book(.Tabs(start - cap))) }
+        for i in start..end {
+            let (_, from, to) = parts[i]
+            let now = a.play.session.bar_now(song.bars.len())
+            let dye: Dye = if a.play.book.selection == .Some((from, to)) { .Gold } else if now >= from && now < to { .Straw } else if i % 2 == 0 { .Sage } else { .Rose }
+            book_tab(mut v, "tab", i, section_name(parts, i), (slot - 3.0) / g, 36.0 + (i % 3).to_f32() * 2.0, g, dye, .Book(.Section(from, to)))
+        }
+        if end < parts.len() { book_tab(mut v, "more", 0, "›", 34.0, 36.0, g, .Straw, .Book(.Tabs(end))) }
+        v.space()
+    }
+}
+
+priv fn book_tab(mut v: ui.View<Msg>, key: str, ix: u64, name: str, w: f32, h: f32, g: f32, dye: Dye, move msg: Msg) {
+    sheet(mut v, key, ix, Sheet { w, h, g, seed: 40 + ix, stock: .Card(dye), bend: 0.0 }, .Some(msg)) { mut v, p => p.write_mid(mut v, "name", name, w * 0.5, 12.0, w - 16.0, 18.0, .Marker, c_ink()) }
+}
+
+/// Shared by the playing strip and both leaves. A pickup or a rest can have words too.
+priv struct SongCell {
+    name: str
+    beat: f32
+    beats: f32
+    target: Option<u64> = .None
+    words: Vec<Word> = []
+}
+
+priv fn song_cells(song: Song, bar: u64, show_words: bool) -> Vec<SongCell> {
+    let start = song.meter.start(bar)
+    let end = start + song.meter.beats
+    let at = start
+    let out: Vec<SongCell> = []
+    for i in 0..song.hits.len() {
+        let h = song.hits[i]
+        if h.bar < bar { continue }
+        if h.bar > bar { break }
+        if h.beat > at + 0.001 { out.push(SongCell { name: "N.C.", beat: at, beats: h.beat - at }) }
+        out.push(SongCell { name: chord_name(h.chord), beat: h.beat, beats: h.beats, target: .Some(i) })
+        at = h.beat + h.beats
+    }
+    if at < end - 0.001 { out.push(SongCell { name: "N.C.", beat: at, beats: end - at }) }
+    if show_words {
+        for p in song.lyrics {
+            for word in p.words {
+                if word.beat < start || word.beat >= end { continue }
+                for cell in mut out {
+                    if word.beat < cell.beat + cell.beats {
+                        cell.words.push(word.clone())
+                        break
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn cell_text(cell: SongCell) -> str {
+    let text = ""
+    for w in cell.words {
+        if !text.is_empty() { text.push(" ") }
+        text.push(w.text)
+    }
+    text
+}
+
+/// One bar on a page, in a row `h` high from `top`.
+priv fn book_row(a: App, mut v: ui.View<Msg>, p: Page, song: Song, b: u64, w: f32, top: f32, h: f32) {
+    let s = a.play.session
+    let now = b == s.bar_now(song.bars.len())
+    let chosen = a.bar_chosen(b)
+    if chosen || now { p.wash(mut v, "here", 10.0, top + h * 0.09, w - 24.0, h * 0.83, if chosen { c_paper_gold().with_alpha(0.52) } else { ui.Color.from_rgb(0x74bd91u32, 0.31) }) }
+    let cells = song_cells(song, b, a.play.aids.words)
+    let left: f32 = 53.0
+    let room = w - left - 12.0
+    let section = song.bars[b].section
+    let titled = !section.is_empty() && (b % PAGE_BARS == 0 || song.bars[b-1].section != section)
+    let worded = false
+    for cell in cells { if !cell.words.is_empty() { worded = true } }
+    let size = if titled && worded { h * 0.30 } else { std.num.min(20.0, h * 0.39) }
+    let big = size * 1.1
+    let line = size * 1.2
+    let tall = (if titled { h * 0.27 } else { 0.0 }) + line * (if worded { 2.0 } else { 1.0 })
+    let y = top + (h - tall) * 0.5
+    p.write_mid(mut v, "n", "${b+1}", 29.0, top + h * 0.5 - 5.0, 44.0, 16.0, .Pencil, if now { c_ink_green() } else { c_ink_dim() })
+    if now { p.draw(mut v, "dot") { mut m => m.dot(15.5, top + h * 0.5, 2.6, c_ink_green()) } }
+    // Persistent graphite memory on the page: circle bars that had a missed chord,
+    // and add a quick pencilled tick beside bars played cleanly.
+    let had_miss = false
+    let had_good = false
+    for cell in cells {
+        if cell.target is .Some(ti) && ti < s.marks.len() {
+            if s.marks[ti] == .Missed { had_miss = true }
+            else if s.marks[ti] == .Good { had_good = true }
+        }
+    }
+    if had_miss {
+        p.draw(mut v, "hard") { mut m => m.pencil_circle(29.0, top + h * 0.5 + 1.0, 16.5, 11.5, 131 + b * 7, ui.Color.from_rgb(0x514950u32, 0.85)) }
+    } else if had_good && !now {
+        p.draw(mut v, "clean") { mut m => m.pencil_tick(10.0, top + h * 0.5 - 5.5, 10.0, 193 + b * 5, ui.Color.from_rgb(0x514950u32, 0.75)) }
+    }
+    let patterns = a.play.aids.rhythm
+    if titled {
+        p.wash(mut v, "tint", left - 5.0, y - 1.0, room * 0.31, h * 0.24, ui.Color.from_rgb(0xe9a64du32, 0.27))
+        let _ = p.write(mut v, "section", section, left, y + h * 0.02, room * 0.29, h * 0.25, .Marker, terra())
+        p.draw(mut v, "rule") { mut m => m.line(left + room * 0.33, y + h * 0.13, left + room * 0.47, y + h * 0.13, 1.0, c_ink_dim().with_alpha(0.4)) }
+        if patterns && worded { book_strum(mut v, p, song, b, left + room * 0.49, y + h * 0.12, room * 0.43, h * 0.085) }
+        y += h * 0.27
+    }
+    let widths: Vec<f32> = []
+    let total: f32 = 0.0
+    for cell in cells {
+        let wide = std.num.max(48.0, std.num.max(line_width(mut v, cell.name, big, .Marker), line_width(mut v, cell_text(cell), size, .Print)) + 18.0)
+        widths.push(wide)
+        total += wide
+    }
+    let x = left
+    for j in 0..cells.len() {
+        let cell = cells[j]
+        let cw = if worded { widths[j] * std.num.min(1.0, room / total) } else { room * cell.beats / song.meter.beats * (if patterns { 0.53 } else { 1.0 }) }
+        let ink = if cell.target is .Some(i) && i < s.marks.len() {
+            match s.marks[i] { .Missed => c_ink_red(), .Good => c_ink_green(), .Open => if now && i == s.at { pine() } else { terra() } }
+        } else { c_ink_dim() }
+        let _ = p.write(mut v, "c$j", cell.name, x, y + size * 0.15, cw - 3.0, big, .Marker, ink)
+        if worded { let _ = p.write(mut v, "w$j", cell_text(cell), x, y + line + size * 0.22, cw - 4.0, size, .Print, c_ink()) }
+        x += cw
+    }
+    if patterns && !worded { book_strum(mut v, p, song, b, left + room * 0.53, y + size * 0.55, room * 0.43, h * 0.13) }
+}
+
+priv fn book_strum(mut v: ui.View<Msg>, p: Page, song: Song, b: u64, x: f32, y: f32, w: f32, r: f32) {
+    p.draw(mut v, "strum") { mut m =>
+        for j in 0..song.meter.slots { m.stroke(song.stroke(b * song.meter.slots + j), x + (j.to_f32() + 0.5) * w / song.meter.slots.to_f32(), y, r, 1.7, c_ink_dim()) }
+    }
+}
+
+/// A sheet goes back to where it was picked up: the table, or the board.
+pub fn book_back(a: App) -> Msg { if a.play.lifted { .SetTab(.Songs) } else { .ToggleSongSheet } }
+
+/// A torn strip below the book, with everything there is to do.
+priv fn book_tools(a: App, mut v: ui.View<Msg>, song: Song, w: f32, g: f32) {
+    let s = a.play.session
+    let k = Sheet { w: w / g, h: 52.0, g, seed: 11, stock: .Torn, bend: 0.2, lands: a.lands(2), low: true }
+    let chosen = a.play.book.selection
+    if chosen is .None && s.loop_start is .Some(sb) && s.loop_end is .Some(eb) { chosen = .Some((sb,eb)) }
+    let empty = if chosen is .Some((from, to)) { !s.has_music(from, to) } else { false }
+    let way = if a.play.aids.open || empty || s.once { "" } else if chosen is .Some(_) { "Practise loop →" } else if s.count(.Good) == 0 { "Play →" } else { "Start over →" }
+    let way_w = if way == "" { 0.0f32 } else { (line_width(mut v, way, 21.0, .Marker) + 36.0) * g }
+    v.stack("tools", ui.Box { h: .Fixed { pt: 52.0 * g } }) { mut v =>
+        sheet(mut v, "strip", 0, k, .None) { mut v, p =>
+            p.rows(mut v, "row", 20.0, 15.0, k.w - 40.0 - way_w / g) { mut n =>
+                n.press(if a.play.lifted { "← Songs" } else { "← Song" }, 16.5, book_back(a))
+                if a.play.aids.open {
+                    book_aids(a, mut n, false)
+                    n.gap()
+                    n.beside()
+                    n.press("Done", 16.5, .Book(.Show))
+                    return
+                }
+                if !a.play.melody || !song.lyrics.is_empty() { n.beside(); n.press("Show", 16.5, .Book(.Show)) }
+                if a.play.lifted { n.beside(); n.press("On the board", 16.5, .ToggleSongSheet) }
+                if a.play.book.browse is .Some(_) { n.beside(); n.press("Follow", 16.5, .Book(.Follow)) }
+                n.gap()
+                n.beside()
+                if chosen is .Some((from,to)) { n.press("Bars ${from+1}–$to  ×", 16.5, .Book(.Clear)) }
+                else {
+                    if k.w > 900.0 { n.line("Tap a section or drag across bars", 16.5, .Pencil, c_ink_dim()); n.beside() }
+                    if a.play.melody && !song.hits.is_empty() { n.press("Chords", 16.5, .SetMelody(false)); n.beside() }
+                    else if !a.play.melody && !song.tones.is_empty() { n.press("Notes", 16.5, .SetMelody(true)); n.beside() }
+                }
+                n.gap()
+                n.beside()
+                // Before the first chord there is one way on, not two.
+                if s.count(.Good) > 0 || chosen is .Some(_) { n.press(if s.running { "Pause" } else { "Play" }, 16.5, .PlayPause); n.beside() }
+                if empty { n.line(if a.play.melody { "Include a note" } else { "Include a chord" }, 16.5, .Pencil, c_ink_dim()) }
+            }
+        }
+        if way != "" {
+            v.col("way-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - way_w - 8.0, top: 3.0 * g, right: 0.0, bottom: 0.0 } }) { mut v => slip(mut v, "practice", way, true, -0.5, g, .Book(.Practise)) }
+        }
+    }
+}
+
+/// One page: its heading, eight bars and what comes next. The gesture surface over the music is in `draw_book`.
+priv fn draw_leaf(a: App, mut v: ui.View<Msg>, song: Song, first: u64, pages: u64, side: u64, w: f32, h: f32, g: f32) {
+    let count = song.bars.len()
+    let per = a.play.page_bars()
+    let tune = a.play.melody
+    let size = per*pages
+    let left = side == 0
+    let single = pages == 1
+    let start = first+side*per
+    let rh = (h-102.0)/PAGE_BARS.to_f32()
+    let bound: Side = if single { .Loose } else if left { .Left } else { .Right }
+    sheet(mut v, if left { "left" } else { "right" }, 0, Sheet { w, h, g, seed: 60 + side, stock: .Leaf(bound), lands: a.lands(side) }, .None) { mut v, p =>
+        // It is the sheet that lay on the table, and grows out of it.
+        if left { v.shared("sheet:${a.songs[a.play.song].slug}") }
+        let end = w - 22.0
+        if left {
+            let title = if song.title.is_empty() { "Whole sheet" } else { song.title.clone() }
+            // A long title gets smaller, all the way up to the meter or the chord.
+            let room = end-21.0-(if single && tune { 420.0f32 } else if single && a.play.aids.diagram { 245.0f32 } else { 112.0f32 })
+            let size = std.num.clamp(37.0*room/std.num.max(1.0,line_width(mut v,title,37.0,.Marker)), 21.0, 37.0)
+            let tw = p.write(mut v, "title", title, 21.0, 41.7-size*CAP, room, size, .Marker, c_ink())
+            p.draw(mut v, "under") { mut m => m.under(21.0, 53.0, tw, 2.8, terra()) }
+        } else if !tune { let _ = p.write(mut v, "bars", "Bars ${first+1}–${std.num.min(first+size,count)}", 21.0, 22.0, w*0.4, 27.0, .Marker, pine()) }
+        if tune && (single || !left) { tune_now(a, mut v, p, if single { w-420.0 } else { 21.0 }, end) }
+        if !tune && !left && count > size {
+            let words = "Spread ${first/size+1} / ${(count+size-1)/size}"
+            let tw = line_width(mut v, words, 18.0, .Pencil)
+            let _ = p.write(mut v, "where", words, end-tw, 25.0, 200.0, 18.0, .Pencil, c_ink_dim())
+            end -= tw + 16.0
+        }
+        if !tune && (single || !left) && a.play.aids.diagram && !a.play.session.targets.is_empty() {
+            let c = shape(a.play.session.targets[a.song_shown()].chord, a.easy)
+            p.chord(mut v, c, end-24.0, 5.0, 50.0)
+            let name = chord_name(a.play.session.targets[a.song_shown()].chord)
+            let tw = line_width(mut v, name, 21.0, .Marker)
+            let _ = p.write(mut v, "chord", name, end-62.0-tw, 24.0, 90.0, 21.0, .Marker, c_ink())
+            end -= 78.0 + tw
+        }
+        if left && !(single && tune) {
+            let meter = if song.meter.pulse == 3 { "6/8" } else if song.meter.slots == 6 { "3/4" } else { "4/4" }
+            let bpm = "${(song.bpm*2.0/song.meter.pulse.to_f32()+0.5).to_u64()}"
+            let tw = line_width(mut v, bpm, 18.0, .Pencil)
+            let _ = p.write(mut v, "bpm", bpm, end-tw, 25.0, 90.0, 18.0, .Pencil, c_ink_dim())
+            // A quarter note, for the beats in a minute.
+            let x = end-tw-11.0
+            p.draw(mut v, "note") { mut m => m.line(x, 34.5, x, 21.5, 1.5, c_ink_dim()); m.line(x-4.6, 35.8, x-2.0, 34.6, 4.6, c_ink_dim()) }
+            let mw = line_width(mut v, meter, 18.0, .Pencil)
+            let _ = p.write(mut v, "meter", meter, x-mw-26.0, 25.0, 60.0, 18.0, .Pencil, c_ink_dim())
+        }
+        if tune { if start < count { tune_page(a, mut v, p, song, start, w, 62.0, h-102.0) } }
+        else { for j in 0..PAGE_BARS {
+            if start+j >= count { break }
+            v.stack_at("bar", start+j, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v => book_row(a, mut v, p, song, start+j, w, 62.0+j.to_f32()*rh, rh) }
+        } }
+        p.draw(mut v, "foot-rule") { mut m => m.line(16.0, h-39.0, w-18.0, h-38.0, 1.2, c_ink_dim().with_alpha(0.4)) }
+        let wide = v.width() >= 820.0
+        p.rows(mut v, "foot", 22.0, h-30.0, w-44.0) { mut n =>
+            if left {
+                if first >= size { n.press("‹  Previous", 16.0, .Book(.Browse(first-size))); n.beside() }
+                n.gap()
+                n.beside()
+                if (single || tune) && count > size { n.line("${if single { "Page" } else { "Spread" }} ${first/size+1} / ${(count+size-1)/size}", 16.0, .Pencil, c_ink_dim()); n.beside() }
+                if count > per && wide { n.press(if single { "Two pages" } else { "One page" }, 16.0, .Book(.Single)); n.beside() }
+            } else {
+                let after = first+size
+                if after < count {
+                    let section = song.bars[after].section
+                    let next = if tune { tune_names(song, after) } else if a.play.aids.words && !song.bars[after].words.is_empty() { song.bars[after].words.clone() } else { bar_chords(song,after,after+1) }
+                    n.line("Up next   $section   $next", 16.0, .Pencil, c_ink_dim())
+                } else { n.line("End of song", 16.0, .Pencil, c_ink_dim()) }
+                n.gap()
+                n.beside()
+            }
+            if (!left || single) && first+size < count { n.press("Next  ›", 16.0, .Book(.Browse(first+size))) }
+        }
+    }
+}

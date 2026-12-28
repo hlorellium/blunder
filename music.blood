@@ -1,0 +1,140 @@
+/// Strings, notes and chord shapes.
+namespace blunder
+
+/// Open strings as MIDI notes, thickest (low E) first.
+pub const TUNING: [i64; 6] = [40, 45, 50, 55, 59, 64]
+pub const STRING_NAMES: [str; 6] = ["low E", "A", "D", "G", "B", "high E"]
+pub const STRING_SHORT: [str; 6] = ["E", "A", "D", "G", "B", "e"]
+const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+/// A strumming pattern for rhythm training.
+pub struct Pattern {
+    name: str
+    strum: str
+    bpm: f32
+    tip: str
+}
+
+/// Progressive beginner strumming patterns.
+pub const PATTERNS: [Pattern; 3] = [
+    Pattern { name: "Steady Quarters", strum: "D-D-D-D-", bpm: 75.0, tip: "Rest your fretting hand lightly on the strings to mute them. Strum down on 1, 2, 3, 4." },
+    Pattern { name: "Pop Groove", strum: "D-D-DUD-", bpm: 80.0, tip: "Keep your wrist swinging down-up on every eighth note, only touching the strings on the arrows." },
+    Pattern { name: "Campfire Strum", strum: "D-DU-UDU", bpm: 82.0, tip: "The most versatile rhythm on guitar: down, down-up, miss, up-down-up." },
+]
+
+/// How many fingers a shape takes. A finger laid across several strings counts once.
+pub fn Chord.fingers_used(c: Chord) -> u64 {
+    let n: u64 = 0
+    for finger in 1..5u8 {
+        let used = false
+        for f in c.fingers { if f == finger { used = true } }
+        if used { n += 1 }
+    }
+    n
+}
+
+pub fn Chord.strings_used(c: Chord) -> u64 {
+    let n: u64 = 0
+    for f in c.frets { if f >= 0 { n += 1 } }
+    n
+}
+
+/// Which version of a chord this is: "Easy C · 1 finger".
+pub fn version_name(ix: u64, easy: bool) -> str {
+    let n = shape(ix, easy).fingers_used()
+    "${if easy { "Easy" } else { "Full" }} ${chord_name(ix)} · $n ${if n == 1 { "finger" } else { "fingers" }}"
+}
+
+/// What the other version takes: "Full C uses 3", or its strings where the fingers are the same.
+pub fn other_version(ix: u64, easy: bool) -> str {
+    let c = shape(ix, !easy)
+    let head = "${if easy { "Full" } else { "Easy" }} ${chord_name(ix)} uses"
+    if c.fingers_used() != shape(ix, easy).fingers_used() { "$head ${c.fingers_used()}" } else { "$head ${c.strings_used()} strings" }
+}
+
+pub fn midi_hz(note: f32) -> f32 { 440.0 * std.f32.exp2((note - 69.0) / 12.0) }
+
+/// Fractional MIDI note of a frequency.
+pub fn hz_midi(hz: f32) -> f32 { 69.0 + 12.0 * std.f32.log2(hz / 440.0) }
+
+pub fn note_name(note: i64) -> str { NOTE_NAMES[(note % 12).to_u64()].clone() }
+
+pub fn note_with_octave(note: i64) -> str {
+    let oct = note / 12 - 1
+    "${NOTE_NAMES[(note % 12).to_u64()]}$oct"
+}
+
+/// The MIDI note string `s` of `c` sounds, or `.None` for a string that isn't played.
+pub fn Chord.note(c: Chord, s: u64) -> Option<i64> {
+    if c.frets[s] < 0 { .None } else { .Some(TUNING[s] + c.frets[s]) }
+}
+
+/// Strings where the exact same finger stays on the exact same fret between chords `a` and `b`.
+pub fn anchor_strings(a: Chord, b: Chord) -> [bool; 6] {
+    let out: [bool; 6] = [false; 6]
+    for s in 0..6u64 {
+        if a.frets[s] > 0 && a.frets[s] == b.frets[s] && a.fingers[s] > 0 && a.fingers[s] == b.fingers[s] {
+            out[s] = true
+        }
+    }
+    out
+}
+
+/// Which fingers stay and which go, from one shape to the next: "Keep 1 and 2 down. Only 3 moves."
+/// Empty when no finger can stay. A barre that only partly stays counts as moving.
+pub fn move_tip(a: Chord, b: Chord) -> str {
+    let fixed = anchor_strings(a, b)
+    let keep: Vec<str> = []
+    let slide: Vec<str> = []
+    let add: Vec<str> = []
+    let lift: Vec<str> = []
+    for f in 1..5u8 {
+        let had = false
+        let has = false
+        let same = true
+        for s in 0..6u64 {
+            if a.fingers[s] == f { had = true }
+            if b.fingers[s] == f { has = true }
+            if (a.fingers[s] == f || b.fingers[s] == f) && !fixed[s] { same = false }
+        }
+        if had && has { if same { keep.push("$f") } else { slide.push("$f") } }
+        else if has { add.push("$f") }
+        else if had { lift.push("$f") }
+    }
+    if keep.is_empty() { return "" }
+    let out = "Keep ${listed(keep)} down."
+    if slide.len() == 1 { out = "$out ${if add.is_empty() && lift.is_empty() { "Only ${slide[0]}" } else { slide[0].clone() }} moves." }
+    if slide.len() > 1 { out = "$out ${listed(slide)} move." }
+    if !lift.is_empty() { out = "$out Lift ${listed(lift)}." }
+    if !add.is_empty() { out = "$out Add ${listed(add)}." }
+    out
+}
+
+/// "1", "1 and 2", "1, 2 and 3".
+priv fn listed(all: Vec<str>) -> str {
+    let out = ""
+    for i in 0..all.len() {
+        out = if i == 0 { all[i].clone() } else if i + 1 == all.len() { "$out and ${all[i]}" } else { "$out, ${all[i]}" }
+    }
+    out
+}
+
+/// Coaching tip naming any anchor finger(s) shared by `a` and `b`, or empty string if none.
+pub fn anchor_tip(a: Chord, b: Chord) -> str {
+    let anchors = anchor_strings(a, b)
+    let first: Option<u64> = .None
+    let count: u64 = 0
+    for s in 0..6u64 {
+        if anchors[s] {
+            if first is .None { first = .Some(s) }
+            count += 1
+        }
+    }
+    if first is .Some(s) {
+        if count == 1 {
+            return "Anchor: keep finger ${a.fingers[s]} planted on the ${STRING_NAMES[s]} string, fret ${a.frets[s]}."
+        }
+        return "Anchor: keep the highlighted fingers planted while the rest move."
+    }
+    ""
+}

@@ -1,0 +1,123 @@
+namespace blunder
+
+/// What each kind of chord in the book is made of, in half steps above its root.
+priv fn steps_of(name: str) -> Vec<i64> {
+    let table: [(str, Vec<i64>); 12] = [
+        ("maj7", [0, 4, 7, 11]), ("add9", [0, 2, 4, 7]), ("sus2", [0, 2, 7]), ("sus4", [0, 5, 7]), ("m7", [0, 3, 7, 10]), ("7", [0, 4, 7, 10]),
+        ("m", [0, 3, 7]), ("/B", [0, 4, 7]), ("/F#", [0, 4, 7]), ("A", [0, 4, 7]), ("", [0, 4, 7]), ("", [0, 4, 7]),
+    ]
+    for (end, steps) in table { if name.ends_with(end) { return steps.clone() } }
+    [0, 4, 7]
+}
+
+test "every line in the book can be read, and has only its own chord's notes" {
+    let wrong = ""
+    for i in 0..CHORDS.len {
+        let k = CHORDS[i]
+        for line in [k.full.clone(), k.easy.clone()] {
+            if line == "" { continue }
+            assert line.len() == 13 && line.byte(6) == ' '
+            let (_, _, why) = read_shape(line[0..6].clone(), line[7..13].clone())
+            if why != "" { wrong.push("${k.name} $why; ") }
+        }
+        assert chord_index(k.name) == .Some(i)
+        let root = chord_root(if chord_index("G/B") == .Some(i) { 4 } else if chord_index("D/F#") == .Some(i) { 2 } else { i })
+        let steps = steps_of(k.name)
+        for easy in [false, true] {
+            let c = shape(i, easy)
+            assert c.tip != ""
+            for s in 0..6u64 { if c.note(s) is .Some(n) { if !steps.contains((n - root + 120) % 12) { wrong.push("${k.name} has ${note_name(n)}; ") } } }
+        }
+    }
+    assert wrong == ""
+}
+
+test "a chord number holds the whole name and shape" {
+    for (name, frets, fingers) in [("Bbm7b5", "x12120", "013240"), ("C#7#9", "x43455", "021344"), ("Ebmaj7/Bb", "x13333", "012222"), ("Em", "022033", "012034")] {
+        let (ix, why) = own_chord(name, frets, fingers)
+        let c = shape(ix, true)
+        if why != "" { assert why == "" }
+        assert chord_name(ix) == name && c.name == name && ix >= CHORDS.len
+        assert chord_of(chord_key(ix)) == .Some(ix)
+        let (f, g, _) = read_shape(frets, fingers)
+        assert c.frets == f && c.fingers == g
+    }
+}
+
+test "the bass plays the root, or the note after the slash" {
+    let want: [i64; 9] = [28, 33, 38, 36, 31, 29, 35, 28, 33]
+    for i in 0..BASICS { assert chord_root(i) == want[i] }
+    assert chord_root(chord_index("G/B") ?? 0) == 35 && chord_root(chord_index("D/F#") ?? 0) == 30
+}
+
+/// What the ear makes of `played` when chord `ix` is asked for. The next tests are in parts so they run side by side.
+priv fn hear_asked(engine: Engine, played: Chord, ix: u64, seed: u64) -> Ear needs { Network } {
+    let e = Ear.new()
+    e.engine = engine
+    e.easy = false
+    if ix >= BASICS { e.also = [ix] }
+    let sound = strum(played, 0.5, seed)
+    let at: u64 = 0
+    while at + 1024 <= sound.len() { let _ = e.feed(sound.view_of()[at..at + 1024]); e.ask_network(); at += 1024 }
+    e
+}
+test "the ear takes every chord in the book when it is asked for, part 1" { provide { Network } {
+    let out = ""
+    for ix in 0..11u64 { for seed in [12u64] { let e = hear_asked(.Neural, shape(ix, false), ix, seed); if !e.is_chord(ix) { out.push("${chord_name(ix)}/$seed ") } } }
+    assert out == ""
+} }
+test "open strings never pass for a chord in the book, part 1" { provide { Network } {
+    let out = ""
+    for ix in 9..17u64 { for from in 0..2u64 {
+        let open = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
+        for s in 0..from { open.frets[s] = -1 }
+        if hear_asked(.Neural, open, ix, 40 + from).is_chord(ix) { out.push("${chord_name(ix)}/$from ") }
+        if hear_asked(.Strings, open, ix, 40 + from).is_chord(ix) { out.push("S${chord_name(ix)}/$from ") }
+    } }
+    assert out == ""
+} }
+test "the ear takes every chord in the book when it is asked for, part 2" { provide { Network } {
+    let out = ""
+    for ix in 11..22u64 { for seed in [12u64] { let e = hear_asked(.Neural, shape(ix, false), ix, seed); if !e.is_chord(ix) { out.push("${chord_name(ix)}/$seed ") } } }
+    assert out == ""
+} }
+test "open strings never pass for a chord in the book, part 2" { provide { Network } {
+    let out = ""
+    for ix in 17..25u64 { for from in 0..2u64 {
+        let open = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
+        for s in 0..from { open.frets[s] = -1 }
+        if hear_asked(.Neural, open, ix, 40 + from).is_chord(ix) { out.push("${chord_name(ix)}/$from ") }
+        if hear_asked(.Strings, open, ix, 40 + from).is_chord(ix) { out.push("S${chord_name(ix)}/$from ") }
+    } }
+    assert out == ""
+} }
+test "the ear takes every chord in the book when it is asked for, part 3" { provide { Network } {
+    let out = ""
+    for ix in 22..33u64 { for seed in [12u64] { let e = hear_asked(.Neural, shape(ix, false), ix, seed); if !e.is_chord(ix) { out.push("${chord_name(ix)}/$seed ") } } }
+    assert out == ""
+} }
+test "open strings never pass for a chord in the book, part 3" { provide { Network } {
+    let out = ""
+    for ix in 25..33u64 { for from in 0..2u64 {
+        let open = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
+        for s in 0..from { open.frets[s] = -1 }
+        if hear_asked(.Neural, open, ix, 40 + from).is_chord(ix) { out.push("${chord_name(ix)}/$from ") }
+        if hear_asked(.Strings, open, ix, 40 + from).is_chord(ix) { out.push("S${chord_name(ix)}/$from ") }
+    } }
+    assert out == ""
+} }
+test "the ear takes every chord in the book when it is asked for, part 4" { provide { Network } {
+    let out = ""
+    for ix in 33..41u64 { for seed in [12u64] { let e = hear_asked(.Neural, shape(ix, false), ix, seed); if !e.is_chord(ix) { out.push("${chord_name(ix)}/$seed ") } } }
+    assert out == ""
+} }
+test "open strings never pass for a chord in the book, part 4" { provide { Network } {
+    let out = ""
+    for ix in 33..41u64 { for from in 0..2u64 {
+        let open = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
+        for s in 0..from { open.frets[s] = -1 }
+        if hear_asked(.Neural, open, ix, 40 + from).is_chord(ix) { out.push("${chord_name(ix)}/$from ") }
+        if hear_asked(.Strings, open, ix, 40 + from).is_chord(ix) { out.push("S${chord_name(ix)}/$from ") }
+    } }
+    assert out == ""
+} }

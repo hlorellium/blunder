@@ -1,0 +1,245 @@
+/// Evidence for the six physical strings, separate from free chord recognition.
+/// Keep the first three windows for recognition and two optional later windows
+/// for sustain. A new attack invalidates all five together.
+namespace blunder
+
+const RANGE_BINS: u64 = 512
+const PARTIALS: u64 = 6
+
+pub struct StrumSpectrum {
+    bins: Vec<f32>
+    frames: u64 = 0
+    late: u64 = 0
+    before: [f32; 128] = [0.0; 128]
+    peak: [f32; 5] = [0.0; 5]
+}
+
+pub fn StrumSpectrum.new() -> StrumSpectrum { StrumSpectrum { bins: Vec.filled(5 * RANGE_BINS, 0.0) } }
+
+pub fn StrumSpectrum.capture(mut r: StrumSpectrum, age: u64, real: Vec<f32>, imag: Vec<f32>) {
+    // The onset hop is at the far end of the Hann window. Its centre
+    // still describes the previous chord. Keep absolute low-frequency energy.
+    if age == 0 {
+        for b in 0..128u64 { r.before[b] = imag[b] }
+        return
+    }
+    let frame = match age { 5 => 0u64, 8 => 1u64, 12 => 2u64, 20 => 3u64, 34 => 4u64, _ => return }
+    if r.frames + r.late != frame { return }
+    // read_spectrum has already replaced the low imaginary bins with magnitudes.
+    let top: f32 = 0.0
+    for b in 12..188u64 { top = std.num.max(top, imag[b]) }
+    if top < 1.0e-5 { return }
+    r.peak[frame] = top
+    for b in 0..RANGE_BINS {
+        let v = if b < BINS { imag[b] } else { std.f32.sqrt(real[b] * real[b] + imag[b] * imag[b]) }
+        r.bins[frame * RANGE_BINS + b] = std.num.min(1.0, v / top)
+    }
+    if frame < 3 { r.frames += 1 } else { r.late += 1 }
+}
+
+priv fn StrumSpectrum.partial(r: StrumSpectrum, frame: u64, bin: f32) -> f32 {
+    let at = (bin + 0.5).to_u64()
+    let radius = 1 + (bin * 0.007).to_u64()
+    if at < radius || at >= RANGE_BINS { return 0.0 }
+    let peak: f32 = 0.0
+    for b in at - radius..std.num.min(at + radius + 1, RANGE_BINS) {
+        peak = std.num.max(peak, r.bins[frame * RANGE_BINS + b])
+    }
+    peak
+}
+
+/// A clear single pluck provides the relative amplitudes of the first six
+/// harmonics. Store one open and one recent fretted template per string.
+@derive(Copy)
+pub struct Timbre {
+    note: i64 = -1
+    partial: [f32; 6] = [0.0; 6]
+    samples: u64 = 0
+}
+
+pub fn Ear.learn_tone(mut e: Ear, s: u64, note: i64) {
+    if e.profile.learned == e.strums || e.stroke.frames == 0 || e.clarity < 0.88 { return }
+    let .Some(pitch) = e.pitch else { return }
+    if (pitch - note.to_f32()).abs() > 0.24 { return }
+    let slot = if note == TUNING[s] { s } else { s + 6 }
+    let old = e.profile.voices[slot]
+    let t = if old.note == note { old } else { Timbre { note } }
+    let frame = e.stroke.frames - 1
+    let bin = midi_hz(pitch) * FFT_N.to_f32() / RATE_F
+    let fund = e.stroke.partial(frame, bin)
+    if fund < 0.25 { return }
+    t.samples = std.num.min(5, t.samples + 1)
+    for h in 0..PARTIALS {
+        let ratio = e.stroke.partial(frame, bin * (h + 1).to_f32()) / fund
+        t.partial[h] += (ratio - t.partial[h]) / t.samples.to_f32()
+    }
+    e.profile.voices[slot] = t
+    e.profile.learned = e.strums
+}
+
+/// One set of weights shared by all six strings. The input is three sets
+/// of six peaks and the possible interference from the other five strings.
+/// This is a relative presence score, not a calibrated probability.
+priv fn presence(peaks: [f32; 24]) -> f32 {
+    let features: [f32; 24] = [0.0; 24]
+    for i in 0..24u64 { features[i] = std.f32.log2(peaks[i] + 0.0125) / 6.0 }
+    let logit = PRESENCE_BIAS
+    for j in 0..12u64 {
+        let row = j * 26
+        let hidden = PRESENCE_UNITS[row + 24]
+        for i in 0..24u64 { hidden += PRESENCE_UNITS[row + i] * features[i] }
+        logit += std.num.max(0.0, hidden) * PRESENCE_UNITS[row + 25]
+    }
+    1.0 / (1.0 + std.f32.exp(-std.num.clamp(logit, -16.0, 16.0)))
+}
+
+@derive(Copy)
+pub struct Voice {
+    score: f32 = 0.5
+    fundamental: f32 = 0.0
+    fitted: [f32; 3] = [0.0; 3]
+    calibrated: bool = false
+    fresh: bool = false
+    explained: bool = false
+    faded: bool = false
+}
+
+/// Fit the six templates simultaneously by non-negative coordinate descent.
+/// At each distinct partial, a lower string can account for some or all of
+/// an upper string's energy. A weak upper fundamental alone proves little.
+pub fn Ear.voices(e: Ear, c: Chord) -> [Voice; 6] {
+    let out: [Voice; 6] = [Voice {}; 6]
+    if e.stroke.frames < 3 { return out }
+    let r = e.stroke
+    let bins: [f32; 6] = [0.0; 6]
+    let tones: [Timbre; 6] = [Timbre {}; 6]
+    for s in 0..6u64 {
+        let midi = (c.note(s) ?? TUNING[s]) + e.capo
+        bins[s] = midi_hz(midi.to_f32()) * FFT_N.to_f32() / RATE_F
+        out[s].fundamental = r.partial(2, bins[s])
+        let middle = r.partial(1, bins[s])
+        out[s].faded = middle > 0.20 && middle * r.peak[1] > 4.0 * out[s].fundamental * r.peak[2]
+        let at = (bins[s] + 0.5).to_u64()
+        if at > 0 && at + 1 < 128 {
+            let previous = std.num.max(r.before[at], std.num.max(r.before[at - 1], r.before[at + 1]))
+            let attack = std.num.max(middle * r.peak[1], out[s].fundamental * r.peak[2])
+            out[s].fresh = attack > previous * 1.4
+        }
+        let fretted = e.profile.voices[s + 6]
+        tones[s] = if fretted.note == midi { fretted } else { e.profile.voices[s] }
+        out[s].calibrated = tones[s].note == midi
+    }
+    // If a tuned lower string predicts the entire upper fundamental in
+    // both settled windows, a high model score may just be its overtone.
+    for s in 0..6u64 {
+        for low in 0..s {
+            if !out[low].calibrated || c.frets[low] < 0 || (bins[s] - 2.0 * bins[low]).abs() > 0.1 { continue }
+            let matches = true
+            for frame in 1..3u64 {
+                let predicted = tones[low].partial[1] * r.partial(frame, bins[low])
+                let observed = r.partial(frame, bins[s])
+                if predicted < 0.20 || observed >= 1.0 || (observed - predicted).abs() > 0.08 * predicted { matches = false }
+            }
+            if matches { out[s].explained = true }
+        }
+    }
+    let gram: [f32; 36] = [0.0; 36]
+    let rhs: [f32; 18] = [0.0; 18]
+    for s in 0..6u64 {
+        let x: [f32; 24] = [0.0; 24]
+        for h in 0..PARTIALS {
+            let bin = bins[s] * (h + 1).to_f32()
+            if bin >= RANGE_BINS.to_f32() { continue }
+            for frame in 0..3u64 { x[frame * PARTIALS + h] = r.partial(frame, bin) }
+            let row: [f32; 6] = [0.0; 6]
+            let duplicate = false
+            for other in 0..6u64 {
+                let k = std.num.clamp((bin / bins[other] + 0.5).to_u64(), 1, 12)
+                if (bin - k.to_f32() * bins[other]).abs() >= 2.0 + 0.012 * bin { continue }
+                if other != s { x[18 + h] += out[other].fundamental / k.to_f32() }
+                if k > PARTIALS { continue }
+                if other < s { duplicate = true }
+                let base = 1.0 / k.to_f32()
+                let tone = tones[other]
+                let blend: f32 = if tone.samples == 0 { 0.0 } else if out[other].calibrated { 0.8 } else { 0.35 }
+                row[other] = base + (tone.partial[k - 1] - base) * blend
+            }
+            if duplicate { continue }
+            for i in 0..6u64 {
+                if row[i] == 0.0 { continue }
+                for j in 0..6u64 { gram[i * 6 + j] += row[i] * row[j] }
+                for frame in 0..3u64 { rhs[frame * 6 + i] += row[i] * x[frame * PARTIALS + h] }
+            }
+        }
+        out[s].score = presence(x)
+    }
+    for frame in 0..3u64 {
+        for _ in 0..8u64 {
+            for s in 0..6u64 {
+                let residual = rhs[frame * 6 + s]
+                for i in 0..6u64 { if i != s { residual -= gram[s * 6 + i] * out[i].fitted[frame] } }
+                out[s].fitted[frame] = std.num.max(0.0, residual / (gram[s * 6 + s] + 0.01))
+            }
+        }
+    }
+    out
+}
+
+/// Late evidence is advisory. Retention compares absolute magnitudes, since
+/// normalizing each frame independently can hide a chord-wide stop.
+@derive(std.Json, Copy, Eq)
+pub enum Sustain { Unknown, Ringing, Quiet, Faded, NoPitch, Lingering }
+
+pub fn Heard.extend(mut h: Heard, e: Ear) {
+    if e.strums != h.strum || !h.listening.complete || h.listening.engine == .Chroma || e.stroke.late == 0 { return }
+    let r = e.stroke
+    let c = shape(h.chord, h.easy)
+    let early: [f32; 6] = [0.0; 6]
+    let bins: [f32; 6] = [0.0; 6]
+    for s in 0..6u64 {
+        let .Some(m) = c.note(s) else {
+            if h.strings[s].onset == .Lingering { h.strings[s].sustain = .Lingering }
+            continue
+        }
+        let bin = midi_hz((m + h.listening.capo).to_f32()) * FFT_N.to_f32() / RATE_F
+        bins[s] = bin
+        for f in 1..3u64 { early[s] = std.num.max(early[s], r.partial(f, bin) * r.peak[f]) }
+    }
+    for f in 3..3 + r.late {
+        let reference = std.num.max(r.peak[1], r.peak[2])
+        if reference <= 0.0 { return }
+        let holding: u64 = 0
+        let ratio: [f32; 6] = [0.0; 6]
+        for s in 0..6u64 {
+            if early[s] <= 0.0 { continue }
+            ratio[s] = r.partial(f, bins[s]) * r.peak[f] / early[s]
+            if early[s] >= reference * 0.12 && ratio[s] >= 0.35 { holding += 1 }
+        }
+        if holding == 0 { continue }
+        for s in 0..6u64 {
+            let x = h.strings[s]
+            if bins[s] == 0.0 || x.presence == .Unknown { continue }
+            if x.fret is .Some(k) && k != c.frets[s] { continue }
+            let masked = false
+            for t in 0..6u64 {
+                if t == s || bins[t] == 0.0 { continue }
+                for k in 1..6u64 {
+                    if (bins[s] - bins[t] * k.to_f32()).abs() < 2.0 { masked = true }
+                }
+            }
+            if masked { continue }
+            x.initial = early[s] / reference
+            if f == 3 { x.retained_363 = .Some(ratio[s]) } else { x.retained_661 = .Some(ratio[s]) }
+            x.measured_ms = if f == 3 { 363 } else { 661 }
+            // Require a distinct attack, a strong initial note, and at least
+            // one other string still ringing. A normal long decay is fine.
+            if early[s] < reference * 0.04 && x.presence == .Faint { x.sustain = .NoPitch }
+            else if x.onset == .Fresh && early[s] >= reference * 0.15 && f == 3 && ratio[s] < 0.08 { x.sustain = .Faded }
+            else if x.sustain != .Faded {
+                x.sustain = if ratio[s] >= 0.30 && early[s] >= reference * 0.15 { .Ringing } else { .Quiet }
+            }
+            if x.sustain == .Faded { x.faded = true }
+            h.strings[s] = x
+        }
+    }
+}

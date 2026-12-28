@@ -1,0 +1,179 @@
+/// The places in the club room, and how the eye gets from one to another. The board is the middle of the room: every
+/// walk starts or ends there, so all there is to know is which corner the eye goes to and how near it is.
+/// docs/stations.md says how to add a place.
+namespace blunder
+
+/// In the order of room/stations.h.
+@derive(Copy, Eq)
+pub enum Station { Board, Table, Amp, Tapes }
+
+/// The place in room/stations.h.
+pub fn Station.number(s: Station) -> i32 { match s { .Board => 0i32, .Table => 1i32, .Amp => 2i32, .Tapes => 3i32 } }
+
+/// Whether the guitar is put away there, because something else is in front of the eye.
+pub fn Station.no_guitar(s: Station) -> bool { s == .Table || s == .Tapes }
+
+/// Where the app is now. Everything else about a place follows from this.
+pub fn App.station(a: App) -> Station {
+    if a.workshop || a.in_book() { return .Table }
+    match a.screen {
+        .Home => match a.home_tab { .Songs => .Table, .Diary => .Table, .Takes => .Tapes, _ => .Board }
+        .Review => .Tapes
+        .Check => if a.check.done() { .Tapes } else { .Board }
+        .Jam => .Amp
+        _ => .Board
+    }
+}
+
+/// How much of the room's light lies on the paper there. A page to read gets less. Paper in front of the guitar is
+/// held up to the eye, not lying in the room, so it gets none.
+pub fn App.paper_light(a: App) -> f32 {
+    match a.station() {
+        .Table => if a.in_book() || a.home_tab == .Diary { 0.5 } else { 1.0 }
+        .Tapes => if a.screen != .Home { 0.5 } else { 1.0 }
+        _ => 0.0
+    }
+}
+
+/// Seconds of the step towards a corner, up to the cut, and of coming to rest after a cut.
+const STEP_OUT: f32 = 0.14
+const REST: f32 = 0.24
+
+/// The player's eye: the corner it goes to or comes from, and how near that is, from 0 at the board to 1. At a half
+/// there is a cut: the room is never seen twice at once, and nothing fades.
+@derive(Copy)
+pub struct Eye {
+    corner: Station = .Table
+    near: f32 = 0.0
+    /// Seconds since the cut to the corner.
+    age: f32 = 60.0
+    /// Stays here on the way, to look at a walk.
+    held: f32 = 1.0
+    /// Whether the corner's picture is loaded. There is no cut to one that isn't.
+    ready: bool = true
+    /// The player asked the Mac for less motion: only the cut is left.
+    calm: bool = false
+}
+
+/// The place whose picture shows.
+pub fn Eye.sees(e: Eye) -> Station { if e.near >= 0.5 { e.corner } else { .Board } }
+
+/// Goes on towards a place. On the way out the eye steps, and cuts to the corner in the middle of the step. On the way
+/// back it cuts at once, so a press is answered at once, and only comes to rest at the board.
+pub fn Eye.walk(mut e: Eye, to: Station, dt: f32) {
+    if to != .Board && e.near <= 0.0 { e.corner = to }
+    if to != e.corner {
+        e.near = if e.calm { 0.0 } else { std.num.max(std.num.min(e.near, 0.4999) - dt * 0.5 / REST, 0.0) }
+        return
+    }
+    if e.near < 0.5 {
+        let next = if e.calm && dt > 0.0 { 0.5 } else { e.near + dt * 0.5 / STEP_OUT }
+        if next >= 0.5 && e.ready { e.near = 0.5; e.age = 0.0 } else { e.near = std.num.min(next, 0.4999) }
+    } else {
+        e.near += dt * 0.5 / REST
+        e.age += dt
+    }
+    if e.calm && e.near >= 0.5 { e.near = 1.0; e.age = 60.0 }
+    e.near = std.num.min(e.near, e.held)
+}
+
+/// How far the eye has come to a place, from 0 to 1.
+pub fn Eye.at(e: Eye, s: Station) -> f32 { if s == .Board { 1.0 - e.near } else if s == e.corner { e.near } else { 0.0 } }
+
+/// Puts the eye where the app is, without the walk.
+pub fn App.arrive(mut a: App) { a.eye = match a.station() { .Board => Eye {}, _ => Eye { corner: a.station(), near: 1.0 } } }
+
+/// Whether the board is what there is to see.
+pub fn App.at_board(a: App) -> bool { a.eye.sees() == .Board }
+
+/// What was written on the board when the eye left it. It stays there until the board is out of sight.
+@derive(Copy, Eq)
+pub enum Written { Nothing, Studio, Song }
+
+pub fn App.leaving(a: App) -> bool { a.at_board() && a.station() != .Board }
+
+/// Remembers what is on the board, as long as the app is there.
+pub fn App.note_board(mut a: App) {
+    if a.station() != .Board { return }
+    a.written = if a.screen == .Home && a.home_tab == .Studio { .Studio } else if a.song_page() && !a.song_on() { .Song } else { .Nothing }
+}
+
+/// How what is drawn goes along with the eye, as how much bigger it is and the point it grows from, in shares of the
+/// room's picture (`picture_size`). The board stands square to the eye and the eye never turns, so this is all there is to it. In a corner the
+/// picture comes to rest, and what is drawn on it with it. The same as in `walkTo` in neck_mac.m.
+pub fn App.step_seen(a: App, w: f32, h: f32) -> (f32, f32, f32) {
+    let (wide, tall) = picture_size(w, h)
+    let (mid_x, mid_y) = (w * 0.5 / wide, h * 0.5 / tall)
+    if a.eye.calm || a.eye.near <= 0.0 { return (1.0, mid_x, mid_y) }
+    if !a.at_board() { let left = 2.0 - 2.0 * a.eye.near; return (1.0 - SETTLES * left * left, mid_x, mid_y) }
+    let u = a.eye.near * 2.0
+    let (x, y, z) = a.eye.corner.about()
+    let grows = BOARD_Z / (BOARD_Z - z * STEP * u * u)
+    // Where that place is in the board's picture. The inverse of `look_through` in room/stations.h.
+    let px = x / z * 2.14
+    let py = (y - 1.40) / z * 2.14 + 0.33
+    let c = std.f32.cos(-0.030)
+    let s = std.f32.sin(-0.030)
+    (grows, (px * c + py * s + 1.5) / 3.0, (1.0 - (py * c - px * s)) * 0.5)
+}
+
+/// How big the room's picture is. It hangs from the window's top left and covers it, like `crop` in scene.metal.
+pub fn picture_size(w: f32, h: f32) -> (f32, f32) { let tall = std.num.max(w / 1.5, h); (tall * 1.5, tall) }
+
+/// How far into the room the board stands, and how much of the way the eye steps: `STEP` in room/stations.h.
+const BOARD_Z: f32 = 2.54
+const STEP: f32 = 0.08
+/// How much smaller a corner is right after the cut: `SETTLES` there.
+const SETTLES: f32 = 0.045
+
+/// What there is to look at in a corner: `at` in room/stations.h.
+pub fn Station.about(s: Station) -> (f32, f32, f32) {
+    match s { .Board => (-1.1, 1.40, 2.54), .Table => (-0.40, 0.69, 3.30), .Amp => (1.458, 0.33, 3.154), .Tapes => (0.485, 0.0, 2.53) }
+}
+
+/// How far a piece of paper still is from where it lands, from 1 out of the window to 0. `nth` is its turn: they come one
+/// just after the other. Nothing lands while the eye leaves, or when the player asked for less motion.
+pub fn App.lands(a: App, nth: u64) -> f32 {
+    if a.eye.calm || a.leaving() { return 0.0 }
+    // A sheet that is picked up from the table flies by itself.
+    let age = if a.station() == .Table { a.eye.age } else if a.station() == .Board { a.page.age } else { std.num.min(a.eye.age, a.page.age) }
+    let left = 1.0 - std.num.clamp((age - 0.03 * std.num.min(nth, 9).to_f32()) / LANDS_IN, 0.0, 1.0)
+    left * left * left
+}
+
+/// Seconds a piece of paper takes to land.
+const LANDS_IN: f32 = 0.30
+
+/// Which page is up, and for how many seconds. Paper lands on a new one.
+@derive(Copy)
+pub struct Shown { station: Station = .Board, screen: Screen = .Home, tab: HomeTab = .Studio, age: f32 = 60.0 }
+
+pub fn App.note_page(mut a: App, dt: f32) {
+    let now = a.station()
+    if a.page.station != now || a.page.screen != a.screen || a.page.tab != a.home_tab { a.page = Shown { station: now, screen: a.screen, tab: a.home_tab, age: 0.0 } }
+    else { a.page.age += dt }
+}
+
+/// How many points of the window a point of a place's picture is, when the picture is 1400 wide. The picture hangs
+/// from the window's top left and covers it, like `crop` in scene.metal, so what is drawn onto it goes along.
+pub fn on_picture(w: f32, h: f32) -> f32 { std.num.max(w, h * 1.5) / 1400.0 }
+
+/// Something on a place's picture: `x` and `y` are its middle, measured on the picture when it is 1400 wide.
+pub fn on_spot(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>, f32| -> ()) {
+    let s = on_picture(v.width(), v.height())
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (x - w * 0.5) * s, top: (y - h * 0.5) * s, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed { pt: w * s }, h: .Fixed { pt: h * s }, align: .Center, justify: .Center }) { mut v => body(mut v, s) }
+    }
+}
+
+/// A part of the picture to press. It shows only a little shade under the pointer.
+pub fn press_spot(mut v: ui.View<Msg>, key: str, label: str, x: f32, y: f32, w: f32, h: f32, round: f32, move msg: Msg) {
+    on_spot(mut v, key, x, y, w, h) { mut v, s =>
+        let st = v.style(ui.Style { bg: .Some(c_ink().with_alpha(0.0)), hover_bg: .Some(ui.Color.from_rgb(0xffffffu32, 0.13)), pressed_bg: .Some(c_ink().with_alpha(0.16)), radius: round * s })
+        v.col("face", ui.Box { h: .Fill, style: st }) { mut v =>
+            v.on_click(msg.clone())
+            // Out of sight, but it's what VoiceOver calls it.
+            say(mut v, "name", label, 1.0, ui.FACE_REGULAR, c_ink().with_alpha(0.0))
+        }
+    }
+}

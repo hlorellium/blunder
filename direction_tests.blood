@@ -1,0 +1,60 @@
+/// Telling a downstroke from an upstroke by its sound.
+namespace blunder
+
+/// Strokes whose sound differs by `apart` between down and up, with a little that changes from one to the next.
+priv fn session_of(apart: f32) -> Vec<SweepSample> {
+    let out: Vec<SweepSample> = []
+    for (block, n) in [(StrokeBlock.Single, 30u64), (.Alternating, 16), (.Randomized, 8)] {
+        for i in 0..n {
+            let up = i % 2 == 1
+            let x = SweepFeatures {}
+            for k in 0..40u64 { x.values[k] = (if up { apart } else { -apart }) + 0.1 * ((i * 7 + k * 3) % 5).to_f32() }
+            out.push(SweepSample { input: x, prompt: StrokePrompt { requested: if up { .Up } else { .Down }, muted: true, block }, irregular: false })
+        }
+    }
+    out
+}
+
+test "direction is learned from one session, and trusted only after another one agrees" {
+    let c = SweepCalibration {}
+    let one = session_of(1.0)
+    c.include(one, 1, true)
+    assert c.model.ready && c.source == 1 && c.audit.agreed == 24 && !c.advisory()
+    assert c.model.predict(one[0].input) == .Some(.Down) && c.model.predict(one[1].input) == .Some(.Up)
+    // Nothing halfway between the two is guessed at.
+    assert c.model.predict(SweepFeatures { values: c.model.centre }) is .None
+    c.include(session_of(1.0), 2, true)
+    assert c.source == 1 && c.validation == 2 && c.advisory()
+    // Strokes that go against it take the trust away again.
+    c.include(session_of(-1.0), 3, true)
+    assert !c.advisory()
+}
+
+test "too few strokes, or strokes that sound alike, teach no direction" {
+    let few = session_of(1.0)
+    few.truncate(12)
+    assert !fit_sweeps(few, true).ready
+    assert !fit_sweeps(session_of(0.0), true).ready
+    // Muted strokes say nothing about ringing ones.
+    assert !fit_sweeps(session_of(1.0), false).ready
+}
+
+test "only real Stroke Check sessions are read, whatever else is in the folder" {
+    provide { std.sys.MemFs } {
+        assert !load_sweeps("/h").muted.model.ready
+        for name in ["100", "demo-200", "notes"] {
+            let dir = "/h/stroke-checks/$name"
+            std.sys.Fs.make_dir_all(dir)?
+            for i in 0..30u64 {
+                let up = i % 2 == 1
+                let p = AttackProfile { onset_sample: STROKE_LEAD, peak: 0.5, clipped: 0, background: 0.0, distinct: true }
+                for f in 0..51u64 { p.frames.push(AttackFrame { ms: f * 2, rms: 0.1, low: if up { 0.2 } else { 0.8 }, mid: 0.1, high: 0.05, centroid_hz: if up { 3000.0 } else { 500.0 }, flux: 0.0 }) }
+                let t = StrokeTrial { session: name.clone(), index: i, demo: name != "100", prompt: StrokePrompt { requested: if up { .Up } else { .Down }, muted: true, block: .Single }, interval: .None, measurement: move p }
+                std.sys.write_text("$dir/stroke-${i + 1}.json", std.json.encode(t))?
+            }
+        }
+        let lib = load_sweeps("/h")
+        assert lib.muted.model.ready && lib.muted.source == 100 && lib.muted.validation == 0
+        assert !lib.ringing.model.ready
+    }
+}

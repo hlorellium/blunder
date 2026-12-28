@@ -1,0 +1,80 @@
+/// The song screen: what the board starts, and which chord the hand is on.
+namespace blunder
+
+priv fn two_chords() -> App fails { BadSong } {
+    let song = parse_song("title: T\nbpm: 60\n[Verse]\nEm | Em | Am | D\n[Chorus]\nD | Am")?
+    App.new("", [Entry { slug: "t", path: "", song: move song, text: "" }], Progress { done: [], best: [] }, .Pretend)
+}
+
+test "the hand goes to the next chord a beat early in time, and stays while it waits" {
+    let a = two_chords()?
+    a.open(.Song("t", true))
+    a.play.session.running = true
+    a.play.session.beat = -2.0
+    assert a.song_shown() == 0
+    a.play.session.at = 1
+    a.play.session.beat = 6.5
+    assert a.song_shown() == 1
+    a.play.session.beat = 7.2
+    assert a.song_shown() == 2
+    a.play.session.mode = .Wait
+    assert a.song_shown() == 1
+    // A part that repeats doesn't look past its end.
+    a.play.session.mode = .Play
+    a.play.session.at = 3
+    a.play.session.beat = 15.5
+    assert a.song_shown() == 4
+    a.play.session.loop_end = .Some(4)
+    assert a.song_shown() == 3
+}
+
+test "the board listens at your own pace, and the first chord takes you to the guitar" {
+    let a = two_chords()?
+    a.open(.Song("t", false))
+    a.set_stage()
+    assert a.song_page() && a.play.session.running && !a.song_on()
+    a.play.session.marks[0] = .Good
+    a.set_stage()
+    assert a.song_on()
+    a.play.session.running = false
+    a.set_stage()
+    assert !a.song_on()
+}
+
+test "in time, a song waits on the board until it is started" {
+    let a = two_chords()?
+    a.open(.Song("t", true))
+    a.set_stage()
+    assert !a.play.session.running && !a.song_on()
+}
+
+test "going back from the sheet leads to the song's board, and a song never opens on its sheet" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = two_chords()?
+        a.open(.Song("t", false))
+        a.update(.ToggleSongSheet, 0.0)
+        assert !a.song_page()
+        let (_, back) = a.way_back()
+        a.update(back, 0.0)
+        assert a.song_page()
+        a.update(.ToggleSongSheet, 0.0)
+        a.open(.Song("t", false))
+        assert a.song_page()
+    }
+}
+
+test "choosing a part or a pace on the board doesn't start the song" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = two_chords()?
+        a.open(.Song("t", true))
+        a.update(.LoopSection(4, 6), 0.0)
+        a.update(.ClearLoop, 0.0)
+        assert !a.play.session.running
+        a.update(.SetMode(.Listen), 0.0)
+        a.set_stage()
+        assert !a.play.session.running && !a.song_on()
+        a.update(.PlayPause, 0.0)
+        a.set_stage()
+        assert a.play.session.running && a.song_on()
+    }
+}

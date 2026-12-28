@@ -1,0 +1,53 @@
+namespace blunder
+
+pub fn draw_strokes(a: App, mut v: ui.View<Msg>) {
+    let c = a.check
+    let r = c.strokes
+    let p = r.plan[c.at]
+    let mode = match p.block {
+        .Single => "ONE AT A TIME"
+        .Alternating => "ALTERNATE · ${p.bpm} BPM · EIGHTHS"
+        .Randomized => "MIXED · FOLLOW THE ARROW"
+    }
+    let cue = if p.muted { "Rest your fingers lightly across all six strings." } else { "Hold Em and let the strings ring." }
+    let due = if p.bpm > 0 && r.previous is .Some(prev) {
+        let next = prev + 1440000 / p.bpm
+        next > r.samples && next - r.samples > 2400
+    } else { false }
+    let state = if c.taking { "Listening…" } else if c.rest > 0.0 { "Get ready" } else if due { "Next" } else { "Play" }
+    at_the_neck(a, mut v, { mut v =>
+        note(mut v, "stroke", std.num.min(590.0, v.width() / grown(v.width(), v.height()) - 392.0), -0.6) { mut n =>
+            n.line("STROKE ${c.at + 1} OF ${r.plan.len()}  ·  $mode", 15.0, .Pencil, c_ink_dim())
+            n.line("$state   ${p.label()}", 28.0, .Marker, if state == "Play" { club_blue() } else { c_ink() })
+            n.line(if c.said != "" { c.said.clone() } else { cue }, 18.0, .Marker, c_ink())
+            if a.note != "" { n.line(a.note, 15.0, .Pencil, c_ink_red()) }
+            else if !r.rows.is_empty() { n.press("${r.rows.len()} saved here · Review now →", 16.0, .FinishStrokes) }
+            else { n.line("Short clips stay on this Mac. Follow the prompts at your own pace.", 15.0, .Pencil, c_ink_dim()) }
+        }
+        v.space()
+        if c.taking || !r.rows.is_empty() { paper_btn(mut v, "redo", if c.taking { "Cancel stroke" } else { "Redo last" }, false, -0.6, .RedoPrompt) }
+        paper_btn(mut v, "skip", "Skip", false, 0.8, .SkipPrompt)
+    }, { mut v => mic_slip(a, mut v) }, { mut v => chalk_name(mut v, c.name(), "") { mut v => neck_back(a, mut v) } })
+}
+
+pub fn stroke_results(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    let r = a.check.strokes
+    written_btn(mut v, "back", "← all recordings", 16.0 * g, .Marker, c_ink_dim(), .ShowList)
+    v.row("head", ui.Box { align: .End, gap: 14.0 * g }) { mut v =>
+        written(mut v, "t", "Stroke Check", room - 130.0 * g, 30.0 * g, .Marker, c_ink())
+        written_btn(mut v, "again", "Do it again", 19.0 * g, .Marker, club_blue(), .StartStrokes)
+    }
+    written(mut v, "legend", "Directions show what I asked for. Tap a stroke to listen.", room, 17.0 * g, .Marker, c_ink())
+    written(mut v, "key", "Spectral centre over 100 ms. Check unusual gaps before using a clip.", room, 15.0 * g, .Pencil, c_ink_dim())
+    if r.rows.is_empty() { written(mut v, "none", "No strokes recorded.", room, 17.0 * g, .Marker, c_ink()); return }
+    v.scroll("strokes", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        for i in 0..r.rows.len() {
+            let row = r.rows[i]
+            let p = r.plan[row.index]
+            let label = if p.requested == .Down { "Down" } else { "Up" }
+            let tone = if p.muted { "Muted" } else { "Em" }
+            judged_line(mut v, i, "${row.index + 1}", label, "$tone · ${row.summary}", c_ink(),
+                a.check.heard == .Some(i) && a.review.playing(), .Some(.PlayStrum(i)), room, g)
+        }
+    }
+}

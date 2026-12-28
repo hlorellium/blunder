@@ -1,0 +1,24 @@
+# Built and cached
+.blood/
+build/
+.cache/
+__pycache__/
+*.pyc
+.venv/
+
+# macOS and editors
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
+
+# Recordings and players' own music stay out of the repo
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.aiff
+*.mov
+*.mp4
+*.song
+*.lrc

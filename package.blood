@@ -1,0 +1,22 @@
+/// Blunder: a guitar teacher that listens to you play.
+Package {
+    name: "blunder"
+    version: "0.1.0"
+    entry: "blunder.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process]
+    test_caps: [.Fs, .Env, .Stdio, .Clock, .Process]
+    deps: [
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["blunder_*"]
+        macos: Link {
+            c_sources: ["native/audio_mac.m", "native/neck_mac.m", "native/listen_mac.m", "native/bring_mac.m", "native/lyrics_mac.m", "native/look_mac.m"]
+            c_flags: ["-fobjc-arc", "-O2"]
+            frameworks: ["AudioToolbox", "CoreAudio", "AVFoundation", "Foundation", "AppKit", "ImageIO", "SceneKit", "QuartzCore", "CoreML", "Metal", "MetalPerformanceShaders"]
+        }
+    }
+}

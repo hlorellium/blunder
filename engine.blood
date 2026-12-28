@@ -1,0 +1,39 @@
+/// Which engine the ear uses while the app runs. The network is the better one, but it takes a moment to load, and it
+/// can fail. The ear then goes on with `Strings`, and the network gets another chance after a while.
+namespace blunder
+
+pub struct EngineState {
+    /// Go to the network as soon as it is ready.
+    wanted: bool = false
+    /// Seconds until it is tried again.
+    wait: f32 = 0.0
+    /// It can't be loaded at all.
+    missing: bool = false
+}
+
+/// Seconds before the first new try. Each one after that waits twice as long, up to a minute.
+const TRY_AGAIN: f32 = 5.0
+
+pub fn App.tick_engine(mut a: App, dt: f32) needs { Network } { a.choose_engine(dt, Network.status()) }
+
+/// `status` is the network's: 1 when it is ready, 0 while it loads, and -1 when it can't be.
+pub fn App.choose_engine(mut a: App, dt: f32, status: i32) {
+    if a.ear.engine == .Strings && a.ear.network_fails > 0 && !a.engine.wanted && !a.engine.missing {
+        a.engine.wanted = true
+        a.engine.wait = TRY_AGAIN
+        for _ in 1..std.num.min(a.ear.network_fails, 5) { a.engine.wait = std.num.min(60.0, a.engine.wait * 2.0) }
+        // Once can be bad luck, and isn't worth a word.
+        if a.ear.network_fails == 2 { a.say_simpler() }
+    }
+    if !a.engine.wanted { return }
+    a.engine.wait -= dt
+    if a.engine.wait > 0.0 { return }
+    if status < 0i32 { a.engine.wanted = false; a.engine.missing = true; a.say_simpler() }
+    // Not in the middle of a strum, which would be judged by half of each.
+    else if status == 1i32 && a.ear.since_strum > JUDGE_TO { a.ear.engine = .Neural; a.engine.wanted = false }
+}
+
+/// Whether the ear has to do without the network.
+pub fn App.simpler_ear(a: App) -> bool { a.engine.missing || (a.ear.engine == .Strings && a.ear.network_fails > 0) }
+
+priv fn App.say_simpler(mut a: App) { if a.note == "" { a.note = "My best listening isn't working. I'm using a simpler kind." } }

@@ -1,0 +1,40 @@
+# What Blunder is built on
+
+Thank you to the people who made these. `make-app.sh` copies this page and the license texts into the app.
+
+## Basic Pitch, by Spotify
+
+`models/nmp.mlpackage` is Spotify's note transcription network. It is how Blunder's neural engine hears notes. The model
+is included unchanged.
+
+- Copyright 2022 Spotify AB, [Apache License 2.0](models/LICENSE.txt), with its [NOTICE](models/NOTICE.txt)
+- Source: <https://github.com/spotify/basic-pitch>, at commit `fa5997af0a8210982619003269994a1be25eddf3`
+- Paper: Bittner et al., "A Lightweight Instrument-Agnostic Model for Polyphonic Note Transcription and Multipitch
+  Estimation", ICASSP 2022
+
+Blunder is not affiliated with or endorsed by Spotify.
+
+## WebXR generic hand, by Amazon
+
+`hand/left.glb` is the starting point for the fretting hand. `hand/bake.py` changes it (smoother, with knuckles, tendons,
+nails and creases) and writes `native/hand.bin`.
+
+- Copyright (c) 2019 Amazon, [MIT License](hand/LICENSE.md)
+
+## Blood, by Anomaly
+
+Blunder is written in Blood and uses its standard library and its `audio` and `ui` packages. They are downloaded when you
+build, and become part of the app.
+
+- Copyright (c) 2026 Anomaly, [MIT License](licenses/blood.txt)
+- Blood's own [third-party notices](licenses/blood-third-party.md) and the [Unicode license](licenses/UNICODE-LICENSE.txt)
+- Source: <https://github.com/anomalyco/blood>
+
+## LRCLIB
+
+**Get missing lyrics** looks up synced lyrics on [LRCLIB](https://lrclib.net). No lyrics from it are included here.
+
+## Songs
+
+The three songs a new player starts with, Drunken Sailor, When the Saints Go Marching In and Ode to Joy, are traditional
+or out of copyright. The song ideas in `discovery.blood` list only titles, artists, chords, keys to play in and tempos.

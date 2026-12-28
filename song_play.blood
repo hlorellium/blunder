@@ -1,0 +1,182 @@
+/// Song playback state, stage animation, backing band accompaniment, and hot-reload of song files.
+namespace blunder
+
+pub struct SongPlay {
+    song: u64 = 0
+    melody: bool = false
+    sheet: bool = false
+    /// The sheet was picked up from the club table, and goes back there.
+    lifted: bool = false
+    book: SongBook = SongBook {}
+    aids: SongAids = SongAids {}
+    session: Session = Session {}
+    /// Whether the song is being played: the board and its choices have made way for the music.
+    staged: bool = false
+    loop_anchor: Option<u64> = .None
+    slot: i64 = -100
+    /// A piece of a song: its name in the log, its bars, and whether Blunder plays the unknown chords.
+    piece_id: str = ""
+    piece_bars: Option<(u64, u64)> = .None
+    fill: bool = false
+    fill_slot: i64 = -100
+    since_check: f32 = 0.0
+    /// Recordings of the song called `tapes_for`, newest first.
+    tapes: Vec<Take> = []
+    tapes_for: str = ""
+    /// Slips from older recordings that are still there.
+    examples: Vec<Example> = []
+    /// The last clean chord, the seconds since, and whether something else came out in between.
+    landed: Option<u64> = .None
+    landed_age: f32 = 0.0
+    stumbled: bool = false
+}
+
+pub fn SongPlay.clear_piece(mut p: SongPlay) {
+    p.piece_id = ""
+    p.piece_bars = .None
+    p.fill = false
+}
+
+pub fn App.reset_session(mut a: App) {
+    a.play.book = SongBook {}
+    a.play.aids.open = false
+    a.play.session = Session.of(a.songs[a.play.song].song, a.play.melody, a.play.session.mode, a.play.session.speed)
+    if !a.play.melody {
+        a.share_out()
+        if a.play.piece_bars is .Some((from, to)) { a.play.session.only(from, to) }
+    }
+    a.play.fill_slot = -100
+    if a.play.session.mode == .Wait {
+        // Wait mode listens right away so you don't have to take your hand off the guitar.
+        a.play.session.restart(a.ear)
+    } else if a.play.session.loop_start is .None {
+        a.play.session.beat = -4.0
+    }
+    a.play.slot = -100
+    a.band.silence()
+}
+
+/// Picking something on the board doesn't start the song. At your own pace it listens for the first chord.
+pub fn App.hold_song(mut a: App) {
+    if a.play.session.mode != .Wait { a.play.session.running = false }
+    a.play.staged = false
+}
+
+/// Clears the controls away while a song plays and brings them back when it stops.
+/// Wait mode listens as soon as it opens, so it keeps them until the first chord lands.
+pub fn App.set_stage(mut a: App) {
+    if !a.play.session.running { a.play.staged = false }
+    else if a.play.session.mode != .Wait || a.play.session.count(.Good) > 0 { a.play.staged = true }
+}
+
+pub fn App.tick_song(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
+    // Pick up edits to the song file.
+    a.play.since_check += dt
+    if a.play.since_check > 1.0 {
+        a.play.since_check = 0.0
+        let text = std.sys.Fs.read_text(a.songs[a.play.song].path) ?? ""
+        if text != a.songs[a.play.song].text {
+            let fresh = read_entry(a.songs[a.play.song].slug, a.songs[a.play.song].path)
+            a.songs[a.play.song] = move fresh
+            a.reset_session()
+        }
+    }
+    let was_done = a.play.session.done
+    a.play.session.tick(a.ear, readings, dt)
+    a.set_stage()
+    if a.play.session.running && a.play.session.mode != .Wait { a.play_slot() }
+    if a.play.session.running { a.play_theirs() }
+    if a.play.session.done && !was_done {
+        let slug = a.songs[a.play.song].slug.clone()
+        let well = a.play.session.mode == .Wait || (a.play.session.mode == .Play && a.play.session.percent() >= 60)
+        let whole = !a.play.session.once && !a.play.session.has_theirs()
+        // All of the song counts when the player played all of it.
+        if well && (whole || a.play.session.once) && !a.play.melody {
+            a.went_well(if whole { "play:$slug:" } else { a.play.piece_id.clone() })
+            a.save()
+        }
+        if !whole { return }
+        if a.play.melody && well { let _ = a.progress.finish("read:$slug") }
+        if a.play.session.mode == .Wait { a.finish("song:$slug") }
+        if a.play.session.mode == .Play {
+            a.progress.score(slug, a.play.session.percent())
+            if a.play.session.percent() >= 60 { let _ = a.progress.finish("time:$slug") }
+            a.save()
+        }
+    }
+}
+
+/// Sounds the band backing, groove, metronome, or the song itself at each new eighth note.
+pub fn App.play_slot(mut a: App) {
+    let slot = std.f32.floor(a.play.session.beat * 2.0).to_i64()
+    // The moving pick and backing share the same delayed offbeats.
+    if slot >= 0 && !a.play.melody && a.play.session.beat < a.songs[a.play.song].song.swung_beat(slot.to_u64()) { slot -= 1 }
+    if slot == a.play.slot { return }
+    a.play.slot = slot
+    let m = a.play.session.meter
+    let on_beat = slot % m.pulse.to_i64() == 0
+    if slot < 0 {
+        if on_beat { a.band.tick(slot % m.slots.to_i64() == 0) }
+        return
+    }
+    let s = slot.to_u64() % m.slots
+    if a.play.session.mode == .Play {
+        match a.backing {
+            .Band => a.play_band(slot, a.play.session)
+            .Drums => a.band.groove_in(m, s)
+            .Click => if on_beat { a.band.tick(s == 0) }
+        }
+        return
+    }
+    // Listen mode: play the band backing softly underneath the demo guitar!
+    if a.backing == .Band { a.play_band(slot, a.play.session) }
+    if a.play.session.at >= a.play.session.targets.len() { return }
+    let t = a.play.session.targets[a.play.session.at]
+    if a.play.melody {
+        if (t.beat * 2.0 - slot.to_f32()).abs() < 0.5 { play_target(mut a.band, t, a.easy, false) }
+        return
+    }
+    let capo = a.songs[a.play.song].song.capo
+    let stroke = a.songs[a.play.song].song.stroke(slot.to_u64())
+    if stroke == 'D' || stroke == 'U' { a.band.strum_capo(shape(t.chord, a.easy), stroke == 'U', capo) }
+    else if stroke == 'X' { a.band.chuck() }
+    else if stroke == 'b' { a.band.bass_pluck(shape(t.chord, a.easy), capo) }
+}
+
+/// The drums and bass at eighth note `slot`. The bass plays the root where the bar or a chord starts, the fifth
+/// halfway through when the chord holds, and a step towards the next chord on the last beat. `by` keeps the time.
+pub fn App.play_band(mut a: App, slot: i64, by: Session) { a.play_band_of(a.play.song, slot, by) }
+
+/// The same for any song.
+pub fn App.play_band_of(mut a: App, song: u64, slot: i64, by: Session) {
+    let m = by.meter
+    let s = slot.to_u64() % m.slots
+    let beat_secs = 60.0 / (by.bpm * by.speed)
+    let capo = a.songs[song].song.capo
+    let now: Option<u64> = .None
+    let next: Option<u64> = .None
+    let started = false
+    let at = slot.to_f32() * 0.5
+    for h in a.songs[song].song.hits {
+        if at >= h.beat - 0.05 && at < h.beat + h.beats - 0.05 {
+            now = .Some(h.chord)
+            started = (at - h.beat).abs() < 0.1
+        }
+        if at + 1.0 >= h.beat - 0.05 && at + 1.0 < h.beat + h.beats - 0.05 { next = .Some(h.chord) }
+    }
+    a.band.groove_in(m, s)
+    let .Some(c) = now else { return }
+    let half = m.halves() && s == m.slots / 2
+    if s == 0 || half || started {
+        let beats = if m.halves() { m.beats * 0.5 } else { m.beats }
+        if capo == 0 {
+            a.band.play_bass(c, beat_secs * (beats - 0.15), half && !started)
+        } else {
+            let root = chord_root(c) + capo + (if half && !started { 7i64 } else { 0i64 })
+            a.band.play_bass_midi(root, beat_secs * (beats - 0.15))
+        }
+    } else if m.pulse == 2 && s == m.slots - 2 && next is .Some(n) && n != c {
+        let (r_now, r_next) = (chord_root(c) + capo, chord_root(n) + capo)
+        a.band.play_bass_midi(if r_next > r_now { r_next - 2 } else { r_next + 2 }, beat_secs * 0.92)
+    }
+}

@@ -1,0 +1,77 @@
+namespace blunder
+
+/// What a network can do: hear Em, fail, or say nothing.
+const NET_ANSWERS: i32 = 1i32
+const NET_FAILS: i32 = -1i32
+const NET_BUSY: i32 = 0i32
+
+priv fn listener() -> App { let a = App.new("", [], Progress {}, .Muted); a.ear.engine = .Neural; a.ear.easy = false; a }
+
+/// Plays Em into the ear as the app does.
+priv fn play_em(mut a: App, secs: f32, answer: i32) {
+    let sound = strum(shape(0, false), secs, 21)
+    let at: u64 = 0
+    while at + 800 <= sound.len() {
+        let _ = a.ear.feed(sound.view_of()[at..at + 800])
+        if a.ear.engine == .Neural && a.ear.since_strum >= 10 && a.ear.since_strum <= JUDGE_TO && a.ear.notes.asked != a.ear.strums {
+            a.ear.notes.asked = a.ear.strums
+            a.ear.notes.pending = true
+        }
+        for m in [40u64, 47, 52, 55, 59, 64] { a.ear.notes.net_out[m - 40] = 0.9 }
+        a.ear.take_answer(answer)
+        a.choose_engine(1.0 / 60.0, 1i32)
+        at += 800
+    }
+}
+
+test "a failure of the network costs no strum, and it gets another chance" {
+    let a = listener()
+    play_em(mut a, 0.6, NET_FAILS)
+    // The simpler engine has taken over in time to hear this same strum.
+    assert a.ear.engine == .Strings && a.ear.network_fails == 1 && a.ear.is_chord(0)
+    assert a.engine.wanted && a.note == "" && a.simpler_ear()
+    a.choose_engine(4.0, 1i32)
+    assert a.ear.engine == .Strings
+    a.choose_engine(2.0, 1i32)
+    assert a.ear.engine == .Neural && !a.simpler_ear()
+    play_em(mut a, 0.6, NET_ANSWERS)
+    assert a.ear.network_fails == 0 && a.ear.is_chord(0)
+}
+
+test "a network that keeps failing is tried less and less often, and the player hears about it" {
+    let a = listener()
+    let waits: Vec<f32> = []
+    for _ in 0..6u64 {
+        play_em(mut a, 0.6, NET_FAILS)
+        assert a.engine.wanted
+        waits.push(a.engine.wait)
+        a.choose_engine(100.0, 1i32)
+        assert a.ear.engine == .Neural
+    }
+    assert waits[0] <= 5.0 && waits[1] > 9.0 && waits[2] > 19.0 && waits[5] > 59.0 && waits[5] <= 60.0
+    assert a.note.contains("simpler")
+}
+
+test "a network that never answers doesn't hold a strum up for ever" {
+    let a = listener()
+    play_em(mut a, 1.6, NET_BUSY)
+    assert a.ear.engine == .Strings && !a.ear.notes.pending && a.ear.network_fails == 1
+}
+
+test "without its model, the app says so once and stops asking" {
+    let a = listener()
+    a.ear.engine = .Strings
+    a.engine.wanted = true
+    a.choose_engine(0.1, -1i32)
+    assert a.engine.missing && !a.engine.wanted && a.simpler_ear() && a.note.contains("simpler")
+    a.note = ""
+    for _ in 0..100u64 { a.choose_engine(1.0, -1i32) }
+    assert a.note == "" && a.ear.engine == .Strings
+}
+
+test "choosing the simpler engine is not a failure" {
+    let a = listener()
+    a.ear.engine = .Strings
+    for _ in 0..100u64 { a.choose_engine(1.0, 1i32) }
+    assert a.ear.engine == .Strings && !a.simpler_ear() && a.note == ""
+}

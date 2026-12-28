@@ -1,0 +1,31 @@
+namespace blunder
+
+test "lyrics use the intro and original meter, ignoring bad timestamps" {
+    let song = parse_song("title: Tune\nartist: Duo\nbpm: 60\ntime: 3/4\n[Intro]\nAm\n[Verse]\nC | G | Am")?
+    apply_lyrics(mut song, "[ti:Tune]\n[ar:Duo]\n[00:99]oops\n[00:09.50]Here are four words\n[00:15.50]End\n[00:40]Outside")
+    assert song.bars[0].words == ""
+    assert song.bars[1].words == "Here are"
+    assert song.bars[2].words == "four words"
+    assert song.bars[3].words == "End"
+}
+
+test "lyrics stay offline, never replace authored words and reject stale metadata" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/songs")?
+        let path = "/h/songs/test.song"
+        let chart = "title: Tune\nartist: Duo\nC | G"
+        std.sys.write_text(path, chart)?
+        let requests = missing_lyrics(load_songs("/h")?)
+        assert requests.len() == 1 && requests[0].path == "/h/songs/test.lrc"
+        assert std.json.encode(requests).contains("\"artist\":\"Duo\"")
+        std.sys.write_text(requests[0].path, "[ar:Duo]\n[00:00.01]Offline")?
+        let cached = load_songs("/h")?
+        assert missing_lyrics(cached).is_empty()
+        assert cached[0].song.bars[0].words == "Offline" && cached[0].text == chart
+        std.sys.write_text(path, "${chart}\n> Mine |")?
+        assert load_songs("/h")?[0].song.bars[0].words == "Mine"
+        std.sys.write_text(requests[0].path, "[ar:Another]\n[00:00]Wrong")?
+        std.sys.write_text(path, chart)?
+        assert load_songs("/h")?[0].song.bars[0].words == ""
+    }
+}

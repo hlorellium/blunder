@@ -1,0 +1,305 @@
+/// The places in the room: which screens are where, the walk between them, and that everything there can be pressed.
+namespace blunder
+
+priv fn room_app() -> App fails { BadSong } {
+    App.new("/nowhere", [Entry { slug: "one", path: "", song: parse_song("title: One\n[V]\nEm | D | Em | D")?, text: "" }], Progress { done: [], best: [], song: "one" }, .Pretend)
+}
+
+/// The app in a window that only exists for the test. It keeps the last message instead of following it.
+pub struct Pressed { a: App, got: Option<Msg> = .None }
+impl ui.App<Msg> for Pressed {
+    fn draw(s: Self, mut v: ui.View<Msg>) { draw(s.a, mut v) }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { if msg is .Tick { return }; s.got = .Some(msg.clone()) }
+}
+
+/// Presses at a point of a window of 1180 by 780, where the pictures are 1180 wide.
+priv fn press(move a: App, x: f32, y: f32) -> Option<Msg> {
+    a.arrive()
+    let app = Pressed { a: move a }
+    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    // The guitar lies over the words and keeps every press in its area (hitTest in neck_mac.m).
+    if app.a.station() == .Amp && w.surface(NECK_SLOT) is .Some(p) && p.visible {
+        if x >= p.rect.x && x <= p.rect.x + p.rect.w && y >= p.rect.y && y <= p.rect.y + p.rect.h { return .None }
+    }
+    w.input(mut app, .Move { x, y })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Down { x, y })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Up { x, y })
+    let _ = w.step(app, mut sh, text)
+    app.got.clone()
+}
+
+/// The same, at a point of the picture as measured when it is 1400 wide.
+priv fn press_picture(move a: App, x: f32, y: f32) -> Option<Msg> { press(move a, x * on_picture(1180.0, 780.0), y * on_picture(1180.0, 780.0)) }
+
+priv fn at_the_amp() -> App fails { BadSong } { let a = room_app()?; a.screen = .Jam; a }
+
+test "each screen is at one place, and the guitar is put away where something else is in front" {
+    let a = room_app()?
+    assert a.station() == .Board
+    a.home_tab = .Songs
+    a.arrive()
+    assert a.station() == .Table && neck_frame(a, [0.0; 4], false).camera == AWAY_VIEW
+    a.home_tab = .Takes
+    a.arrive()
+    assert a.station() == .Tapes && neck_frame(a, [0.0; 4], false).camera == AWAY_VIEW
+    a.screen = .Review
+    a.arrive()
+    assert a.station() == .Tapes && neck_frame(a, [0.0, 0.0, 800.0, 600.0], true).camera == AWAY_VIEW
+    a.screen = .Jam
+    a.arrive()
+    let jam = neck_frame(a, [0.0, 0.0, 800.0, 600.0], true)
+    assert a.station() == .Amp && jam.camera == AMP_VIEW && jam.hand && jam.full
+    for s in [Screen.Tuner, Screen.Learn, Screen.Change, Screen.Rhythm] { a.screen = s; assert a.station() == .Board }
+}
+
+test "the guitar never swings along with the eye: it stays at the one place until the other one shows" {
+    let a = at_the_amp()?
+    for near in [0.0f32, 0.2, 0.49] {
+        a.eye = Eye { corner: .Amp, near }
+        let f = neck_frame(a, [0.0; 4], false)
+        assert f.camera == STUDIO_VIEW && !f.hand
+    }
+    for near in [0.5f32, 0.8, 1.0] { a.eye = Eye { corner: .Amp, near }; assert neck_frame(a, [0.0; 4], false).camera == AMP_VIEW }
+    // On the way back too, though the start screen is already chosen.
+    a.screen = .Home
+    a.eye = Eye { corner: .Amp, near: 0.6 }
+    let f = neck_frame(a, [0.0; 4], false)
+    assert f.camera == AMP_VIEW && f.full && f.hand
+    a.eye.near = 0.4
+    assert neck_frame(a, [0.0; 4], false).camera == STUDIO_VIEW
+    // Where the guitar is put away, it is out of sight before it goes.
+    a.home_tab = .Songs
+    a.eye = Eye { corner: .Table, near: 0.4 }
+    assert neck_frame(a, [0.0; 4], false).camera == STUDIO_VIEW
+    a.eye.near = 0.6
+    assert neck_frame(a, [0.0; 4], false).camera == AWAY_VIEW
+}
+
+test "the eye steps and cuts to a corner, and cuts back at once" {
+    let e = Eye {}
+    let n: u64 = 0
+    while e.sees() == .Board { e.walk(.Amp, 0.01); n += 1 }
+    assert n >= 13 && n <= 16 && e.age == 0.0
+    for _ in 0..40u64 { e.walk(.Amp, 0.01) }
+    assert e.at(.Amp) == 1.0 && e.at(.Board) == 0.0 && e.at(.Table) == 0.0 && e.age > 0.35
+    // The press itself brings the board back.
+    e.walk(.Board, 0.0)
+    assert e.sees() == .Board && e.near > 0.49
+    for _ in 0..10u64 { e.walk(.Board, 0.01) }
+    assert e.near > 0.0
+    // Another corner is only gone to once the eye is back at the board.
+    e.walk(.Tapes, 0.01)
+    assert e.corner == .Amp && e.at(.Tapes) == 0.0
+    for _ in 0..200u64 { e.walk(.Tapes, 0.01) }
+    assert e.at(.Tapes) == 1.0
+}
+
+test "there is no cut to a picture that isn't loaded, and only a cut with less motion" {
+    let e = Eye { ready: false }
+    for _ in 0..100u64 { e.walk(.Table, 0.01) }
+    assert e.sees() == .Board
+    e.ready = true
+    e.walk(.Table, 0.01)
+    assert e.sees() == .Table && e.near == 0.5
+    let calm = Eye { calm: true }
+    calm.walk(.Amp, 0.01)
+    assert calm.near == 1.0
+    calm.walk(.Board, 0.01)
+    assert calm.near == 0.0
+}
+
+test "paper lands one piece after the other, and lies still after that" {
+    let a = at_the_amp()?
+    a.eye = Eye { corner: .Amp, near: 0.5, age: 0.0 }
+    a.page.age = 5.0
+    assert a.lands(0) == 1.0 && a.lands(3) == 1.0
+    a.eye.age = 0.15
+    assert a.lands(0) > 0.0 && a.lands(0) < a.lands(1) && a.lands(1) < a.lands(3)
+    a.eye.age = 0.7
+    assert a.lands(0) == 0.0 && a.lands(50) == 0.0
+    a.eye.age = 0.0
+    a.eye.calm = true
+    assert a.lands(0) == 0.0
+}
+
+struct Falling { left: f32, y: f32 }
+impl ui.App<Msg> for Falling {
+    fn draw(s: Self, mut v: ui.View<Msg>) {
+        v.col("page", ui.Box { h: .Fill, pad: ui.Insets.xy(20.0, s.y) }) { mut v =>
+            sheet(mut v, "one", 0, Sheet { w: 200.0, h: 100.0, g: 1.0, seed: 2, lands: s.left }, .None) { mut v, _ => v.surface("s", 7, .Fill, .Fill) }
+        }
+    }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) {}
+}
+
+test "a sheet comes from below the window, and ends exactly where it lies" {
+    for y in [10.0f32, 300.0] {
+        for left in [1.0f32, 0.0] {
+            let w = ui.Scene.open<Msg>(8192, 800.0, 600.0)
+            let sh = ui.FakeShell {}
+            for _ in 0..3u64 { let _ = w.step(Falling { left, y }, mut sh, ui.OutlineText {}) }
+            assert w.surface(7) is .Some(_)
+            let .Some(p) = w.surface(7) else { return }
+            if left == 1.0 { assert p.rect.y > 585.0 } else { assert p.rect.y == y && p.rect.x == 20.0 && p.rect.h == 100.0 }
+        }
+    }
+}
+
+test "every control on the amp does what it says" {
+    assert press_picture(at_the_amp()?, 255.0, 290.0) is .Some(.JamToggle)
+    assert press_picture(at_the_amp()?, 335.0, 290.0) is .Some(.JamToggle)
+    // A knob goes on to its next word, and each word can be pressed too.
+    assert press_picture(at_the_amp()?, 490.0, 285.0) is .Some(.JamBpm(b)) && b == 95.0
+    assert press_picture(at_the_amp()?, 400.0, 296.0) is .Some(.JamBpm(b)) && b == 75.0
+    assert press_picture(at_the_amp()?, 585.0, 296.0) is .Some(.JamBpm(b)) && b == 110.0
+    assert press_picture(at_the_amp()?, 1084.0, 285.0) is .Some(.SetBacking(b)) && b == .Drums
+    assert press_picture(at_the_amp()?, 1084.0, 203.0) is .Some(.SetBacking(b)) && b == .Drums
+    assert press_picture(at_the_amp()?, 1168.0, 255.0) is .Some(.SetBacking(b)) && b == .Click
+}
+
+test "the strip on the amp has every basic chord, the other version, and a way back" {
+    // The strip is 920 by 124 and lies 22 above the bottom, in the middle.
+    let k = Askew { w: 920.0, h: 124.0, g: 1.0 }
+    for i in 0..BASICS {
+        let p = k.at(262.0 + i.to_f32() * 74.0, 76.0)
+        assert press(at_the_amp()?, 130.0 + p.x, 634.0 + p.y) is .Some(.JamChord(c)) && c == i
+    }
+    let a = at_the_amp()?
+    a.jam.chord = C_MAJOR
+    assert press(move a, 130.0 + 112.0, 634.0 + 113.0) is .Some(.SetEasy(easy)) && !easy
+    assert press(at_the_amp()?, 75.0, 55.0) is .Some(.Go(s)) && s == .Home
+}
+
+priv fn at_the_tapes(open: bool) -> App fails { BadSong } {
+    let a = room_app()?
+    a.home_tab = .Takes
+    let strums: Vec<TakeStrum> = []
+    for i in 0..12u64 { strums.push(TakeStrum { at_ms: i * 1000, chord: "Em", good: i % 3 != 0, note: "" }) }
+    for i in 0..7u64 { a.review.takes.push(Take { file: "none", title: "Take $i", when: "Today", secs: 12, strums: strums.clone() }) }
+    if open { a.screen = .Review; for _ in 0..48000u64 { a.review.sound.push(0.0) } }
+    a
+}
+
+test "a cassette opens its recording, and a line in the notebook plays its strum" {
+    assert press(at_the_tapes(false)?, 480.0, 260.0) is .Some(.OpenTake(i)) && i == 0
+    assert press(at_the_tapes(false)?, 740.0, 260.0) is .Some(.OpenTake(i)) && i == 1
+    assert press(at_the_tapes(false)?, 420.0, 55.0) is .Some(.Go(s)) && s == .Home
+    assert press(at_the_tapes(true)?, 600.0, 400.0) is .Some(.PlayTake(_, _))
+    assert press(at_the_tapes(true)?, 450.0, 60.0) is .Some(.ShowList)
+}
+
+test "the recorder's keys play, stop and go back to the start" {
+    assert press_picture(at_the_tapes(true)?, 77.0, 650.0) is .Some(.TapeKey(k)) && k == .Rewind
+    assert press_picture(at_the_tapes(false)?, 163.0, 653.0) is .Some(.TapeKey(k)) && k == .Play
+    assert press_picture(at_the_tapes(true)?, 249.0, 657.0) is .Some(.TapeKey(k)) && k == .Stop
+    provide { std.sys.Host, Sound, Network } {
+        let a = at_the_tapes(true)?
+        a.update(.TapeKey(.Play), 0.0)
+        assert a.review.playing()
+        for _ in 0..5u64 { a.update(.Tick, 1.0 / 60.0) }
+        a.update(.TapeKey(.Stop), 0.0)
+        let there = a.review.play_from
+        assert !a.review.playing() && there > 0
+        // Play goes on from where it stopped.
+        a.update(.TapeKey(.Play), 0.0)
+        assert a.review.playing() && a.review.play_from == there
+        a.update(.TapeKey(.Rewind), 0.0)
+        assert a.review.playing() && a.review.play_from == 0
+        // By the pile, Play puts the newest one in.
+        let b = at_the_tapes(false)?
+        b.update(.TapeKey(.Stop), 0.0)
+        assert b.screen == .Home
+        b.update(.TapeKey(.Play), 0.0)
+        assert b.screen == .Review && b.review.take == 0
+    }
+}
+
+/// The test with the player's guitar, `done` with two of three strums judged wrong, or at its second strum.
+priv fn at_the_test(done: bool) -> App fails { BadSong } {
+    let a = room_app()?
+    a.check = Check.new(a.ear)
+    a.screen = .Check
+    for what in ["clean", "clean", "wrong-lifted"] {
+        a.check.results.push(Checked { chord: 0, what: what.clone(), path: "none", accepted: [what == "wrong-lifted"; 3] })
+    }
+    a.check.results[0].accepted = [true; 3]
+    a.check.at = if done { a.check.prompts.len() } else { 1 }
+    a
+}
+
+test "the test is taken at the board, and its results lie by the recorder" {
+    let a = at_the_test(false)?
+    assert a.station() == .Board && a.close_up() && a.chalk_marks()[0] > 0.0
+    // The hand holds what is asked for, whatever is heard.
+    a.neck.follow = true
+    a.ear.live.current = .Some(3)
+    assert a.live_hand() is .None
+    let f = neck_frame(a, [26.0, 200.0, 1100.0, 400.0], true)
+    assert f.full && f.camera == FRET_VIEW
+    let b = at_the_test(true)?
+    b.arrive()
+    assert b.station() == .Tapes && b.chalk_marks()[0] == 0.0
+    assert b.check.missed(0).len() == 2 && b.check.missed(0)[0] == 1
+}
+
+test "everything in the test can be pressed, and leads back to the recordings" {
+    assert press(at_the_test(false)?, 80.0, 92.0) is .Some(.ShowList)
+    assert press(at_the_test(false)?, 940.0, 738.0) is .Some(.RedoPrompt)
+    assert press(at_the_test(false)?, 1105.0, 738.0) is .Some(.SkipPrompt)
+    assert press(at_the_test(true)?, 450.0, 60.0) is .Some(.ShowList)
+    assert press(at_the_test(true)?, 742.0, 99.0) is .Some(.StartCheck)
+    assert press(at_the_test(true)?, 600.0, 203.0) is .Some(.PlayStrum(i)) && i == 1
+    assert press_picture(at_the_test(true)?, 163.0, 653.0) is .Some(.TapeKey(k)) && k == .Play
+}
+
+test "a strum of the test plays again from the recorder" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = at_the_test(true)?
+        a.update(.TapeKey(.Play), 0.0)
+        // The first one on the page. This file doesn't exist, and that is said.
+        assert a.check.heard == .Some(1) && a.note != "" && a.screen == .Check
+        for _ in 0..9600u64 { a.review.sound.push(0.0) }
+        a.update(.TapeKey(.Play), 0.0)
+        assert a.review.playing()
+        a.update(.TapeKey(.Stop), 0.0)
+        assert !a.review.playing()
+        a.update(.StartCheck, 0.0)
+        assert !a.check.done() && a.check.heard is .None && a.station() == .Board
+    }
+}
+
+test "the writing follows the board as the eye steps" {
+    let a = at_the_amp()?
+    let (w, h) = (1180.0f32, 780.0f32)
+    let (wide, tall) = picture_size(w, h)
+    for corner in [Station.Table, .Amp, .Tapes] {
+        a.eye = Eye { corner, near: 0.4 }
+        let (grows, fx, fy) = a.step_seen(w, h)
+        assert grows > 1.03 && grows < 1.15
+        // Where a point of the board is seen, from the board's place and from a step further, as room/stations.h has it.
+        let g = STEP * 0.8 * 0.8
+        let (x, y, z) = corner.about()
+        for p in [(-1.6f32, 1.9f32), (-0.7, 0.6)] {
+            let (x0, y0) = board_point(p.0, p.1, 0.0, 1.40, 0.0, tall)
+            let (x1, y1) = board_point(p.0, p.1, x * g, 1.40 + (y - 1.40) * g, z * g, tall)
+            assert (fx * wide + (x0 - fx * wide) * grows - x1).abs() < 0.2
+            assert (fy * tall + (y0 - fy * tall) * grows - y1).abs() < 0.2
+        }
+    }
+    a.eye.calm = true
+    let (still, _, _) = a.step_seen(w, h)
+    assert still == 1.0
+}
+
+priv fn board_point(px: f32, py: f32, ex: f32, ey: f32, ez: f32, tall: f32) -> (f32, f32) {
+    let across = (px - ex) / (BOARD_Z - ez) * 2.14
+    let up = (py - ey) / (BOARD_Z - ez) * 2.14 + 0.33
+    let c = std.f32.cos(-0.030)
+    let s = std.f32.sin(-0.030)
+    ((across * c + up * s + 1.5) * 0.5 * tall, (1.0 - (up * c - across * s)) * 0.5 * tall)
+}

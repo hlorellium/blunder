@@ -1,0 +1,179 @@
+/// Direction capture has its own prompts and files. Rhythm scoring and
+/// the attack measurement function never receive these labels.
+namespace blunder
+
+@derive(std.Json, Copy, Eq)
+pub enum Sweep { Down, Up }
+
+@derive(std.Json, Copy, Eq)
+pub enum StrokeBlock { Single, Alternating, Randomized }
+
+@derive(std.Json, Copy)
+pub struct StrokePrompt {
+    requested: Sweep
+    muted: bool
+    block: StrokeBlock
+    bpm: u64 = 0
+}
+
+@derive(std.Json)
+pub struct StrokeTrial {
+    session: str
+    index: u64
+    demo: bool
+    prompt: StrokePrompt
+    /// Actual interval in captured samples, absent after a break.
+    interval: Option<u64>
+    spacing_warning: bool = false
+    measurement: AttackProfile
+}
+
+pub struct StrokeRow { index: u64, path: str, summary: str }
+
+pub struct StrokeRun {
+    session: str = ""
+    demo: bool = false
+    plan: Vec<StrokePrompt> = []
+    rows: Vec<StrokeRow> = []
+    samples: u64 = 0
+    trigger: u64 = 0
+    previous: Option<u64> = .None
+}
+
+pub fn StrokeRun.on(r: StrokeRun) -> bool { !r.plan.is_empty() }
+
+pub fn Check.stroke_check(ear: Ear, session: str, seed: u64, demo: bool) -> Check {
+    let r = StrokeRun { session: session.clone(), demo }
+    for muted in [true, false] {
+        for requested in [Sweep.Down, Sweep.Up] {
+            for _ in 0..15u64 { r.plan.push(StrokePrompt { requested, muted, block: .Single }) }
+        }
+    }
+    let random = seed % 4294967296
+    for muted in [true, false] {
+        for bpm in [60u64, 100] {
+            for i in 0..8u64 {
+                r.plan.push(StrokePrompt { requested: if i % 2 == 0 { .Down } else { .Up }, muted, block: .Alternating, bpm })
+            }
+        }
+        let order: [Sweep; 8] = [.Down, .Up, .Down, .Up, .Down, .Up, .Down, .Up]
+        for i in 0..7u64 {
+            random = (1664525 * random + 1013904223) % 4294967296
+            let j = i + (random >> 8) % (8 - i)
+            let first = order[i]
+            order[i] = order[j]
+            order[j] = first
+        }
+        for requested in order { r.plan.push(StrokePrompt { requested, muted, block: .Randomized }) }
+    }
+    Check { strokes: move r, seen_strums: ear.strums, rest: 1.0 }
+}
+
+pub fn StrokePrompt.label(p: StrokePrompt) -> str {
+    let direction = if p.requested == .Down { "Down ↓" } else { "Up ↑" }
+    if p.muted { "$direction · muted" } else { "$direction · Em" }
+}
+
+/// Trim only after locating the trigger, including any samples delivered
+/// after the detected hop in this microphone callback.
+pub fn Check.stroke_audio(mut c: Check, e: Ear, samples: [f32], dt: f32) -> Option<Vec<f32>> {
+    c.strokes.samples += samples.len
+    for x in samples { c.clip.push(x) }
+    c.rest = std.num.max(0.0, c.rest - dt)
+    let fresh = e.strums != c.seen_strums
+    c.seen_strums = e.strums
+    if !c.taking {
+        let delay = e.since_strum * HOP + HOP / 2 + e.waiting
+        if !fresh || c.rest > 0.0 || c.clip.len() < STROKE_LEAD + delay {
+            if c.clip.len() > STROKE_LEAD + 2 * HOP { c.clip = c.clip.slice(c.clip.len() - STROKE_LEAD - 2 * HOP, c.clip.len()) }
+            return .None
+        }
+        c.strokes.trigger = c.strokes.samples - delay
+        c.clip = c.clip.slice(c.clip.len() - STROKE_LEAD - delay, c.clip.len())
+        c.taking = true
+    }
+    if c.clip.len() < STROKE_SIZE { return .None }
+    let audio = c.clip.slice(0, STROKE_SIZE)
+    // Keep a rolling lead for fast strokes, even after a large callback.
+    c.clip = c.clip.slice(c.clip.len() - STROKE_LEAD - 2 * HOP, c.clip.len())
+    c.taking = false
+    .Some(move audio)
+}
+
+/// A missed or doubled trigger can shift the prompt sequence. Flag it
+/// for review without changing the prompt or inventing a missing stroke.
+pub fn StrokePrompt.irregular(p: StrokePrompt, interval: Option<u64>) -> bool {
+    let .Some(n) = interval else { return false }
+    if p.bpm == 0 { return false }
+    let period = 1440000 / p.bpm
+    n < period * 65 / 100 || n > period * 135 / 100
+}
+
+pub fn Check.save_stroke(mut c: Check, home: str, clip: Vec<f32>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = c.strokes.plan[c.at]
+    let dir = std.path.join(std.path.join(home, "stroke-checks"), c.strokes.session)
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, "stroke-${c.at + 1}")
+    write_wav("$path.wav", clip)?
+    let saved = read_wav_pcm16("$path.wav")?
+    let .Some(profile) = measure_stroke(saved.view_of()) else { c.said = "Incomplete clip. Try again."; return }
+    let interval: Option<u64> = .None
+    if c.strokes.previous is .Some(prev) && prev < c.strokes.trigger { interval = .Some(c.strokes.trigger - prev) }
+    let spacing_warning = p.irregular(interval)
+    let summary = if spacing_warning { "Check spacing · ${(interval ?? 0) / 48} ms" } else { profile.summary() }
+    let row = StrokeRow { index: c.at, path: path.clone(), summary: move summary }
+    let trial = StrokeTrial { session: c.strokes.session.clone(), index: c.at, demo: c.strokes.demo,
+        prompt: p, interval, spacing_warning, measurement: move profile }
+    std.sys.write_text("$path.json", std.json.encode(trial))?
+    c.strokes.rows.push(move row)
+    c.strokes.previous = .Some(c.strokes.trigger)
+    c.at += 1
+    c.said = if spacing_warning { "Uneven spacing. Check the arrow before continuing." } else { "" }
+    c.rest = if p.block == .Alternating { 0.0 } else { 0.32 }
+    if !c.done() {
+        let next = c.strokes.plan[c.at]
+        if next.muted != p.muted || p.block != next.block || p.bpm != next.bpm ||
+            (p.block == .Single && next.requested != p.requested) {
+            c.said = ""
+            c.rest = 1.25
+            c.strokes.previous = .None
+        }
+    }
+}
+
+pub fn Check.redo_stroke(mut c: Check) needs { std.sys.Fs } fails { std.sys.IoError } {
+    c.strokes.previous = .None
+    let cancel = c.taking
+    c.clear()
+    if cancel || c.strokes.rows.is_empty() { return }
+    let i = c.strokes.rows.len() - 1
+    let row = c.strokes.rows[i].clone()
+    std.sys.Fs.remove("${row.path}.json")?
+    c.strokes.rows.truncate(i)
+    c.at = row.index
+    std.sys.Fs.remove("${row.path}.wav")?
+}
+
+/// One JSON object per WAV. Recompute from sound alone, with no sidecar.
+pub fn stroke_profiles(paths: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let count: u64 = 0
+    // The feature timebase assumes exactly the recorder's fixed PCM format.
+    let header = wav_bytes(Vec.filled(2 * STROKE_SIZE, 0u8))
+    for path in paths {
+        if !path.ends_with(".wav") { continue }
+        let bytes = std.sys.Fs.read(path)?
+        if bytes.len() != header.len() || bytes.slice(0, 44) != header.slice(0, 44) {
+            std.sys.Stdio.eprintln("Expected an original 48 kHz mono Stroke Check WAV at $path")
+            return 1u8
+        }
+        let sound = read_wav_pcm16(path)?
+        let .Some(profile) = measure_stroke(sound.view_of()) else {
+            std.sys.Stdio.eprintln("Expected a 240 ms Stroke Check WAV at $path")
+            return 1u8
+        }
+        std.sys.Stdio.write_out("${std.json.encode(profile)}\n")?
+        count += 1
+    }
+    if count == 0 { std.sys.Stdio.eprintln("Supply Stroke Check WAV files."); return 1u8 }
+    0u8
+}

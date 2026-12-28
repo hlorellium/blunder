@@ -1,0 +1,116 @@
+/// Jamming in front of the amp. The amp is the controls: a switch for the groove, a knob for its speed and one for who
+/// plays along. native/amp.png has the metal; what can move and the words are drawn here.
+namespace blunder
+
+/// Turns of the knobs in degrees from straight up, one for each word round them.
+const SPEED_TURNS: [f32; 4] = [-100.0, -38.0, 38.0, 100.0]
+const BACKING_TURNS: [f32; 3] = [-62.0, 0.0, 62.0]
+
+priv fn next_of(on: u64, n: u64) -> u64 { (on + 1) % n }
+
+/// The speed on the knob that is nearest to the groove's.
+pub fn JamState.speed(j: JamState) -> u64 {
+    let on: u64 = 0
+    for i in 0..JAM_SPEEDS.len { if (j.bpm - JAM_SPEEDS[i]).abs() < (j.bpm - JAM_SPEEDS[on]).abs() { on = i } }
+    on
+}
+
+priv fn backing_at(i: u64) -> Backing { if i == 0 { .Band } else if i == 1 { .Drums } else { .Click } }
+
+/// One of the words round a knob, clear of the knob at the side it's on.
+priv fn dial_word(mut v: ui.View<Msg>, key: str, x: f32, y: f32, turn: f32, text: str, on: bool, move msg: Msg) {
+    let t = turn * 0.0174533
+    let side = std.f32.sin(t)
+    let wide = 24.0 + 8.6 * text.len().to_f32()
+    let up: f32 = if side.abs() < 0.1 { 82.0 } else { 64.0 }
+    on_spot(mut v, key, x + side * 75.0 + side * (wide * 0.5 - 8.0), y - std.f32.cos(t) * up, wide, 30.0) { mut v, s =>
+        let st = v.style(ui.Style {
+            font: ui.Font.aligned(17.0 * s, MARKER_FACE, .Center), color: .Some(if on { c_ink() } else { c_ink().with_alpha(0.74) }), hover_color: .Some(c_ink())
+            bg: .Some(c_paper().with_alpha(0.0)), hover_bg: .Some(c_ink().with_alpha(0.08)), pressed_bg: .Some(c_ink().with_alpha(0.16)), radius: 4.0 * s, pad: ui.Insets.xy(5.0 * s, 3.0 * s)
+        })
+        v.button_styled("b", text, st, msg.clone())
+    }
+}
+
+/// The marks round a knob, and the one on its cap that points at what is on.
+priv fn dial_marks(mut c: ui.canvas.Ctx, s: f32, x: f32, y: f32, turns: [f32], on: u64) {
+    for turn in turns {
+        let (dx, dy) = (std.f32.sin(turn * 0.0174533) * s, -std.f32.cos(turn * 0.0174533) * s)
+        c.line(pt(x * s + dx * 57.0, y * s + dy * 57.0), pt(x * s + dx * 65.0, y * s + dy * 65.0), pen(2.4 * s, c_ink().with_alpha(0.75)))
+    }
+    let (dx, dy) = (std.f32.sin(turns[on] * 0.0174533) * s, -std.f32.cos(turns[on] * 0.0174533) * s)
+    // The cap is nearer to the eye than the panel, so it stands a little lower.
+    let (cx, cy) = ((x - 6.0) * s, (y + 21.0) * s)
+    c.line(pt(cx + dx * 8.0, cy + dy * 8.0), pt(cx + dx * 31.0, cy + dy * 31.0), pen(4.6 * s, ui.Color.from_rgb(0xffe2a0u32, 1.0)))
+}
+
+/// The lever of the switch, and its lamp.
+priv fn groove_switch(mut c: ui.canvas.Ctx, s: f32, on: bool) {
+    let dark = ui.Color.from_rgb(0x3a3440u32, 1.0)
+    let d: f32 = if on { -1.0 } else { 1.0 }
+    c.line(pt(253.0 * s, 291.0 * s), pt(252.0 * s, (291.0 + d * 25.0) * s), pen(12.0 * s, dark))
+    c.line(pt(253.0 * s, 291.0 * s), pt(252.0 * s, (291.0 + d * 24.0) * s), pen(8.6 * s, ui.Color.from_rgb(0xd9dfe0u32, 1.0)))
+    disc(mut c, 252.0 * s, (291.0 + d * 26.0) * s, 7.6 * s, dark)
+    disc(mut c, 252.0 * s, (291.0 + d * 26.0) * s, 5.8 * s, ui.Color.from_rgb(0xf1f4f2u32, 1.0))
+    if on {
+        for i in 0..12u64 { disc(mut c, 335.0 * s, 289.0 * s, (15.0 + i.to_f32() * 2.6) * s, ui.Color.from_rgb(0xffc45au32, 0.055)) }
+        disc(mut c, 335.0 * s, 289.0 * s, 13.0 * s, ui.Color.from_rgb(0xffe9a8u32, 1.0))
+    } else { disc(mut c, 335.0 * s, 289.0 * s, 18.0 * s, ui.Color.from_rgb(0x6a3a26u32, 0.62)) }
+}
+
+pub fn draw_amp(a: App, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let s = on_picture(w, h)
+    let shown = a.live_hand() ?? a.jam.chord
+    let (speed, backing) = (a.jam.speed(), match a.backing { .Band => 0u64, .Drums => 1u64, .Click => 2u64 })
+    v.stack("amp", ui.Box { h: .Fill }) { mut v =>
+        // The guitar keeps every press in its area, so that lies between the controls and the strip.
+        v.col("guitar-at", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 350.0 * s, right: 0.0, bottom: 160.0 * strip_scale(w, h) } }) { mut v => v.surface("guitar", NECK_SLOT, .Fill, .Fill) }
+        v.canvas("moving", ui.Size { w, h: 400.0 * s }) { mut c, _ =>
+            dial_marks(mut c, s, 490.0, 285.0, SPEED_TURNS, speed)
+            dial_marks(mut c, s, 1084.0, 285.0, BACKING_TURNS, backing)
+            groove_switch(mut c, s, a.jam.running)
+        }
+        for i in 0..JAM_SPEEDS.len { dial_word(mut v, "speed$i", 490.0, 285.0, SPEED_TURNS[i], "${JAM_SPEEDS[i].to_u64()}", i == speed, .JamBpm(JAM_SPEEDS[i])) }
+        for i in 0..3u64 { dial_word(mut v, "backing$i", 1084.0, 285.0, BACKING_TURNS[i], ["band", "drums", "click"][i], i == backing, .SetBacking(backing_at(i))) }
+        press_spot(mut v, "speed-knob", "Faster or slower", 490.0, 288.0, 104.0, 104.0, 52.0, .JamBpm(JAM_SPEEDS[next_of(speed, JAM_SPEEDS.len)]))
+        press_spot(mut v, "backing-knob", "Who plays along", 1084.0, 288.0, 104.0, 104.0, 52.0, .SetBacking(backing_at(next_of(backing, 3))))
+        on_spot(mut v, "groove-word", 296.0, 226.0, 170.0, 30.0) { mut v, s => centered(mut v, "t", if a.jam.running { "groove on" } else { "groove off" }, 170.0 * s, 17.0 * s, MARKER_FACE, c_ink()) }
+        press_spot(mut v, "groove", if a.jam.running { "Stop the groove" } else { "Start the groove" }, 296.0, 276.0, 150.0, 134.0, 8.0, .JamToggle)
+        jam_strip(a, mut v, shown)
+        let way = v.style(ui.Style { scale: 1.0 + 0.24 * a.lands(0), anchor_x: 0.0, anchor_y: 1.0 })
+        v.col("title-at", ui.Box { w: .Hug, h: if a.lands(0) > 0.0 { .Fill } else { .Hug }, style: way, pad: ui.Insets { left: 26.0 * grown(w, h), top: 34.0 * grown(w, h), right: 0.0, bottom: 0.0 } }) { mut v =>
+            note(mut v, "title", 0.0, -1.0) { mut n =>
+                n.press("← blunder", 16.0, .Go(.Home))
+                n.line("Free jam", 30.0, .Marker, c_ink())
+            }
+        }
+        paper_corner(mut v, a.lands(1)) { mut v =>
+            listening_slip(a, mut v, shown)
+            if a.neck.options { draw_options(a, mut v) }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, if a.neck.options { Msg.ToggleOptions } else { Msg.Go(.Home) })
+    v.key(.Space, ui.Mods {}, .JamToggle)
+}
+
+priv fn strip_scale(w: f32, h: f32) -> f32 { std.num.min(grown(w, h), (w - 70.0) / 920.0) }
+
+/// The strip of paper taped to the cloth: the chord in the hand, and the ones to look at.
+priv fn jam_strip(a: App, mut v: ui.View<Msg>, shown: u64) {
+    let (w, h) = (v.width(), v.height())
+    let g = strip_scale(w, h)
+    let k = Sheet { w: 920.0, h: 124.0, g, seed: 3, stock: .Torn, lean: -1.8, bend: 0.3, lands: a.lands(1), low: true }
+    v.col("strip-at", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: (w - k.w * g) * 0.5, top: 0.0, right: 0.0, bottom: 22.0 * g } }) { mut v =>
+        sheet(mut v, "strip", 0, k, .None) { mut v, p =>
+            p.tape(mut v, "tape-l", -17.0, 19.0, 80.0, -8.0, 26.0)
+            p.tape(mut v, "tape-r", k.w - 82.0, -7.0, k.w + 15.0, 17.0, 26.0)
+            let n = shape(shown, a.easy).fingers_used()
+            p.write_mid(mut v, "now", chord_name(shown), 112.0, 27.0, 180.0, 50.0, .Marker, club_blue())
+            p.write_mid(mut v, "version", if has_easy(shown) { version_name(shown, a.easy) } else { "$n ${if n == 1 { "finger" } else { "fingers" }}" }, 112.0, 76.0, 190.0, 16.0, .Pencil, c_ink())
+            p.write_mid(mut v, "tip", if a.note != "" { a.note.clone() } else { "Play anything. The hand follows you. Or pick a chord to see it:" }, 560.0, 22.0, 680.0, 18.0, .Pencil, c_ink_dim())
+            for i in 0..BASICS { p.press_mid(mut v, "chord$i", chord_name(i), 262.0 + i.to_f32() * 74.0, 66.0, 28.0, .Marker, c_ink(), shown == i, .JamChord(i)) }
+            if has_easy(shown) { p.press_mid(mut v, "other", "→ ${other_version(shown, a.easy)}", 112.0, 97.0, 15.0, .Marker, c_ink_dim(), false, .SetEasy(!a.easy)) }
+        }
+    }
+}

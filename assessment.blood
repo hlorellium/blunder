@@ -1,0 +1,72 @@
+/// All six findings. Comparison has no knowledge of the listening engine,
+/// the reward for this exercise, or which finding a teacher would mention.
+namespace blunder
+
+@derive(Copy, Eq)
+pub enum Evidence { Unknown, Present, Faint, Open, Off(i64), Extra }
+
+pub fn Evidence.definite(f: Evidence) -> bool {
+    match f { .Extra | .Open | .Off(_) => true, _ => false }
+}
+
+@derive(Copy)
+pub struct Assessment {
+    strings: [Evidence; 6] = [Evidence.Unknown; 6]
+    faded: [bool; 6] = [false; 6]
+    sustain: [Sustain; 6] = [Sustain.Unknown; 6]
+    recognized: bool = false
+    enough: bool = false
+    other: Option<u64> = .None
+    open: bool = false
+}
+
+/// Two matching strings anchor a shape. If the chord itself never held,
+/// several disputed pitches could belong to an entirely different shape.
+/// A fresh attack below the bass boundary is independent of the fingering.
+pub fn Assessment.supported(a: Assessment) -> bool {
+    let present: u64 = 0
+    let disputed: u64 = 0
+    let extra = false
+    for f in a.strings {
+        match f {
+            .Present => present += 1
+            .Extra => extra = true
+            .Unknown => {}
+            _ => disputed += 1
+        }
+    }
+    present >= 2 && (a.recognized || extra || disputed <= 1)
+}
+
+pub fn Assessment.has_fault(a: Assessment) -> bool {
+    for f in a.strings { if f.definite() { return true } }
+    false
+}
+
+pub fn Heard.compare(h: Heard, c: Chord) -> Assessment {
+    let a = Assessment { recognized: h.recognized, enough: h.listening.enough, open: h.listening.open }
+    if !h.recognized && h.listening.candidate is .Some(o) && o != h.chord { a.other = .Some(o) }
+    let bass = true
+    for s in 0..6u64 {
+        let x = h.strings[s]
+        let .Some(m) = c.note(s) else {
+            // A sustained note from the last chord is not a new bass attack.
+            if bass && !c.spare[s] && x.presence == .Clear && x.onset == .Fresh {
+                a.strings[s] = .Extra
+            }
+            continue
+        }
+        bass = false
+        let shared = false
+        for t in 0..6u64 { if t != s && c.note(t) == .Some(m) { shared = true } }
+        if shared { continue }
+        a.sustain[s] = x.sustain
+        if x.presence == .Faint {
+            a.strings[s] = .Faint
+            a.faded[s] = x.faded
+        } else if x.presence == .Clear && x.fret is .Some(f) {
+            a.strings[s] = if f == c.frets[s] { .Present } else if f == 0 { .Open } else { .Off(f) }
+        }
+    }
+    a
+}

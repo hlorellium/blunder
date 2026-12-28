@@ -1,0 +1,188 @@
+namespace blunder
+
+priv fn strum_that(chord: u64, verdict: Verdict, string: u64, found: Evidence) -> Judgement {
+    let a = Assessment { strings: [.Present; 6], recognized: verdict == .Clean || verdict == .Partial }
+    if found != .Unknown { a.strings[string] = found }
+    Judgement { chord, verdict, assessment: a }
+}
+
+priv fn clean_strum(chord: u64) -> Judgement { strum_that(chord, .Clean, 0, .Unknown) }
+
+/// `n` strums of D of which `bad` began on the A string.
+priv fn play_d(mut p: Progress, n: u64, bad: u64, day: i64) {
+    let d = chord_index("D") ?? 0
+    for i in 0..n { p.remember_strum(if i < bad { strum_that(d, .Partial, 1, .Extra) } else { clean_strum(d) }, day) }
+}
+
+priv fn time_changes(mut p: Progress, from: u64, to: u64, times: Vec<f32>, day: i64) {
+    for t in times { p.remember_change(from, to, false, true, t, day) }
+}
+
+test "a day keeps what let a chord down, and marks what isn't sure" {
+    let p = Progress {}
+    p.remember_strum(clean_strum(AM), 200)
+    p.remember_strum(strum_that(AM, .Partial, 3, .Open), 200)
+    p.remember_strum(strum_that(AM, .Partial, 3, .Open), 200)
+    p.remember_strum(strum_that(AM, .Partial, 4, .Off(2)), 200)
+    // It counts, and the string is remembered as one that may have been silent.
+    p.remember_strum(strum_that(AM, .Clean, 2, .Faint), 200)
+    p.remember_strum(strum_that(AM, .Unsure, 2, .Faint), 200)
+    assert p.chord_days.len() == 1
+    let d = p.chord_days[0].clone()
+    assert d.chord == "Am" && d.day == 200 && d.strums == 5 && d.clean == 2 && d.unsure == 1 && d.other == 0
+    assert d.slips.len() == 3
+    assert d.slips[0].string == 3 && d.slips[0].kind == .RangOpen && d.slips[0].times == 2 && d.slips[0].sure
+    assert d.slips[1].kind == .WrongFret && d.slips[1].sure
+    assert d.slips[2].string == 2 && d.slips[2].kind == .NotHeard && d.slips[2].times == 2 && !d.slips[2].sure
+    // Another day, and the easy shape, are kept by themselves.
+    p.remember_strum(clean_strum(AM), 201)
+    let easy = clean_strum(AM)
+    easy.easy = true
+    p.remember_strum(easy, 201)
+    assert p.chord_days.len() == 3
+}
+
+test "a strum that was another chord isn't held against the strings of this one" {
+    let p = Progress {}
+    let late = strum_that(AM, .Wrong, 0, .Extra)
+    late.assessment.other = .Some(0)
+    p.remember_strum(late, 200)
+    // Open strings, and nothing more to say.
+    p.remember_strum(strum_that(AM, .Wrong, 0, .Unknown), 200)
+    let d = p.chord_days[0].clone()
+    assert d.strums == 0 && d.other == 2 && d.slips.is_empty()
+    // Even a clear slip cannot turn a rejected chord into a match.
+    p.remember_strum(strum_that(AM, .Wrong, 3, .Open), 200)
+    assert p.chord_days[0].strums == 0 && p.chord_days[0].other == 3 && p.chord_days[0].slips.is_empty()
+}
+
+test "fewer low strings than last time is said, with the numbers" {
+    let p = Progress {}
+    play_d(mut p, 10, 8, 200)
+    assert p.better_chord("D", false, 200) == ""
+    play_d(mut p, 9, 1, 201)
+    assert p.better_chord("D", false, 201) == "Yesterday you caught a low string in 8 of 10 D strums. Today in 1 of 9."
+    assert p.better_chord("D", true, 201) == "" && p.better_chord("Am", false, 201) == ""
+    // The day it's held against is the last one with enough strums, and its age is right.
+    let q = Progress {}
+    play_d(mut q, 10, 8, 196)
+    play_d(mut q, 2, 0, 199)
+    play_d(mut q, 4, 0, 200)
+    assert q.better_chord("D", false, 200) == "4 days ago you caught a low string in 8 of 10 D strums. Today not once in 4."
+    // Whichever low string it was, it's the same slip.
+    let r = Progress {}
+    let d = chord_index("D") ?? 0
+    for i in 0..8u64 { r.remember_strum(strum_that(d, .Partial, i % 2, .Extra), 200) }
+    play_d(mut r, 8, 0, 201)
+    assert r.better_chord("D", false, 201).contains("in 8 of 8 D strums")
+}
+
+test "nothing is claimed from luck, from getting worse, or from what isn't sure" {
+    let p = Progress {}
+    play_d(mut p, 10, 5, 200)
+    // Four clean strums could be chance at this rate.
+    play_d(mut p, 4, 0, 201)
+    assert p.better_chord("D", false, 201) == ""
+    let worse = Progress {}
+    play_d(mut worse, 10, 3, 200)
+    play_d(mut worse, 10, 9, 201)
+    assert worse.better_chord("D", false, 201) == "" && worse.better_today(false, 201).is_empty()
+    let unsure = Progress {}
+    for _ in 0..10u64 { unsure.remember_strum(strum_that(AM, .Clean, 3, .Faint), 200) }
+    for _ in 0..10u64 { unsure.remember_strum(clean_strum(AM), 201) }
+    assert unsure.better_chord("Am", false, 201) == ""
+}
+
+test "a change is timed each way, and a pause doesn't count" {
+    let p = Progress {}
+    time_changes(mut p, 0, AM, [4.0, 4.2, 25.0, 3.9, 4.1, 60.0], 200)
+    p.remember_change(AM, 0, false, false, 2.0, 200)
+    assert p.change_days.len() == 2
+    let there = p.change_days[0].clone()
+    assert there.from == "Em" && there.to == "Am" && there.tries == 6 && there.first == 6
+    assert there.tenths.len() == 5 && there.typical() == 41
+    assert p.change_days[1].from == "Am" && p.change_days[1].tries == 1 && p.change_days[1].first == 0
+    time_changes(mut p, 0, AM, [2.3, 2.2, 2.4, 2.3, 2.5], 201)
+    assert p.faster_change("Em", "Am", false, 201) == "Em to Am: 4.1 seconds yesterday, 2.3 today."
+    // The same whichever chord the drill began with.
+    assert p.faster_change("Am", "Em", false, 201) == p.faster_change("Em", "Am", false, 201)
+    assert p.faster_change("Em", "Am", true, 201) == ""
+    // Hardly faster is not worth a word, and a long day doesn't grow for ever.
+    time_changes(mut p, 0, AM, [2.2, 2.1, 2.2, 2.1, 2.2], 202)
+    assert p.faster_change("Em", "Am", false, 202) == ""
+    for _ in 0..500u64 { p.remember_change(0, AM, false, true, 2.0, 203) }
+    assert p.change_days[p.change_days.len() - 1].tenths.len() == 100 && p.change_days[p.change_days.len() - 1].tries == 500
+}
+
+test "the end of the day says at most one thing about a chord and one about a change" {
+    let p = Progress {}
+    play_d(mut p, 10, 8, 200)
+    time_changes(mut p, 0, AM, [4.0, 4.0, 4.0, 4.0, 4.0], 200)
+    time_changes(mut p, AM, 0, [6.0, 6.0, 6.0, 6.0, 6.0], 200)
+    assert p.better_today(false, 200).is_empty()
+    play_d(mut p, 10, 0, 201)
+    time_changes(mut p, 0, AM, [2.0, 2.0, 2.0, 2.0, 2.0], 201)
+    time_changes(mut p, AM, 0, [2.0, 2.0, 2.0, 2.0, 2.0], 201)
+    let said = p.better_today(false, 201)
+    assert said.len() == 2 && said[0].contains("D strums") && said[1].contains("Am to Em: 6.0 seconds yesterday")
+}
+
+test "memory survives a restart, an older file, and damage" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        let p = Progress {}
+        let _ = p.finish("learn:Em")
+        play_d(mut p, 10, 8, 200)
+        time_changes(mut p, 0, AM, [4.0, 4.0, 4.0, 4.0, 4.0], 200)
+        save_progress("/h", p)?
+        let (q, said) = recover_progress("/h")
+        assert said == "" && q.chord_days[0].slips[0].times == 8 && q.change_days[0].typical() == 40
+        // A file from before there was any memory.
+        std.sys.write_text("/h/progress.json", "{\"done\":[\"learn:Em\"],\"best\":[]}")?
+        let (old, quiet) = recover_progress("/h")
+        assert quiet == "" && old.has("learn:Em") && old.chord_days.is_empty()
+        // One bad record costs only that record, wherever the file is cut.
+        play_d(mut p, 5, 1, 201)
+        let text = std.json.encode(p)
+        std.sys.write_text("/h/progress.json", text.replace("\"strums\":5", "\"strums\":\"x\""))?
+        let (r, note) = recover_progress("/h")
+        assert note.contains("damaged") && r.chord_days.len() == 1 && r.chord_days[0].strums == 10 && r.change_days.len() == 1
+        save_progress("/h", p)?
+        let _ = recover_progress("/h")
+        for n in 0..text.len() {
+            std.sys.write_text("/h/progress.json", text[0..n].clone())?
+            let (s, _) = recover_progress("/h")
+            assert s.chord_days.len() == 2 && s.chord_days[0].slips[0].times == 8 && s.change_days[0].tries == 5
+        }
+    }
+}
+
+test "numbers that make no sense in the file don't stop anything" {
+    let p = Progress {}
+    p.chord_days.push(ChordDay { chord: "D", day: 200, easy: false, strums: 10, slips: [Slip { string: 99, kind: .RangOpen, times: 9, sure: true }, Slip { string: 1, kind: .LowString, times: 900, sure: true }] })
+    p.chord_days.push(ChordDay { chord: "nonsense", day: 200, easy: false, strums: 10, slips: [Slip { string: 1, kind: .LowString, times: 9, sure: true }] })
+    for c in ["D", "nonsense"] { p.chord_days.push(ChordDay { chord: c.clone(), day: 201, easy: false, strums: 10 }) }
+    assert p.better_today(false, 201).is_empty()
+}
+
+test "the pretend player's drill is remembered: its low A in D, its open strings and its times" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("/nowhere", [], Progress { full: true }, .Pretend)
+        a.see_day(200)
+        a.ghost.overshoot = true
+        let d = chord_index("D") ?? 0
+        a.update(.Open(.Change(0, d)), 0.0)
+        for _ in 0..3600u64 { a.update(.Tick, 1.0 / 60.0) }
+        let low: u64 = 0
+        let open: u64 = 0
+        for c in a.progress.chord_days {
+            // The app looks at the clock, and it is whatever day it is.
+            assert c.day == a.daily.today && !c.easy
+            for s in c.slips { if c.chord == "D" && s.kind == .LowString { low += s.times }; if s.kind == .RangOpen { open += s.times } }
+        }
+        assert low >= 3 && a.progress.change_days.len() == 2
+        let tries: u64 = 0
+        for c in a.progress.change_days { tries += c.tries }
+        assert tries + 1 == a.drill.changes
+    }
+}

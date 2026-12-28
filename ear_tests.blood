@@ -1,0 +1,157 @@
+namespace blunder
+
+priv fn hear(sound: [f32]) -> Ear {
+    let e = Ear.new()
+    let _ = e.feed(sound)
+    e
+}
+
+test "the ear names every chord, in both shapes" {
+    let wrong = ""
+    for ix in 0..BASICS {
+        for easy in [false, true] {
+            let e = hear(strum(shape(ix, easy), 0.5, 11 + ix))
+            let got = match e.chord() { .Some((g, s)) => "${chord_name(g)} $s", .None => "nothing" }
+            if !got.starts_with("${chord_name(ix)} ") || !e.is_chord(ix) {
+                wrong.push("${chord_name(ix)} easy=$easy heard as $got; ")
+            }
+        }
+    }
+    assert wrong == ""
+}
+
+test "the ear refuses the wrong chord" {
+    let wrong = ""
+    for played in 0..BASICS {
+        let e = hear(strum(shape(played, false), 0.5, 5))
+        for asked in 0..BASICS {
+            if asked != played && e.is_chord(asked) {
+                wrong.push("played ${chord_name(played)}, took ${chord_name(asked)}; ")
+            }
+        }
+    }
+    assert wrong == ""
+}
+
+test "strumming open strings never passes as a chord" {
+    let wrong = ""
+    for from in 0..3u64 {
+        let open = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
+        for s in 0..from { open.frets[s] = -1 }
+        for seed in 0..4u64 {
+            let sound = strum(open, 0.8, 40 + seed)
+            let e = Ear.new()
+            let run: [u64; 9] = [0; 9]
+            let at: u64 = 0
+            while at + 1024 <= sound.len() {
+                let _ = e.feed(sound.view_of()[at..at + 1024])
+                at += 1024
+                for ix in 0..BASICS {
+                    run[ix] = if e.is_chord(ix) { run[ix] + 1 } else { 0 }
+                    // Three readings in a row are what a lesson or drill needs.
+                    if run[ix] == 3 { wrong.push("${6 - from} open strings passed as ${chord_name(ix)}; ") }
+                }
+            }
+            assert e.sounds_open() && e.chord() is .None
+        }
+    }
+    assert wrong == ""
+}
+
+test "the ear hears each open string within 5 cents" {
+    for s in 0..6u64 {
+        let want = TUNING[s].to_f32()
+        let e = hear(render([(want, 0.0)], 0.6, 3))
+        let got = e.pitch ?? 0.0
+        assert (got - want).abs() < 0.05
+    }
+}
+
+test "each strum counts once and silence counts none" {
+    let c = shape(0, false)
+    let e = Ear.new()
+    for i in 0..4u64 { let _ = e.feed(strum(c, 0.6, i)) }
+    assert e.strums == 4
+    let quiet: Vec<f32> = Vec.filled(48000, 0.0)
+    let _ = e.feed(quiet)
+    assert e.strums == 4
+    assert e.chord() is .None
+}
+
+test "ear adapts gently to steady room noise" {
+    let e = Ear.new()
+    let base = e.quiet()
+    // 2 seconds of steady 120 Hz room hum (0.014 amplitude) with no pick attacks.
+    let hum: Vec<f32> = Vec.with_capacity(96000)
+    for i in 0..96000u64 {
+        let t = i.to_f32() / RATE_F
+        hum.push(std.f32.sin(std.f32.TAU * 120.0 * t) * 0.014)
+    }
+    let _ = e.feed(hum)
+    assert e.quiet() > base
+}
+
+test "ear detects low E even when 2nd harmonic is stronger than fundamental" {
+    // Simulate an acoustic low E (82.41 Hz) whose 2nd harmonic (164.82 Hz) is 2.5x louder than f0.
+    let sig: Vec<f32> = Vec.with_capacity(28800)
+    let f0: f32 = 82.40689
+    for i in 0..28800u64 {
+        let t = i.to_f32() / RATE_F
+        let v = std.f32.sin(std.f32.TAU * f0 * t) * 0.14
+            + std.f32.sin(std.f32.TAU * f0 * 2.0 * t) * 0.35
+            + std.f32.sin(std.f32.TAU * f0 * 3.0 * t) * 0.18
+        sig.push(v)
+    }
+    let e = hear(sig)
+    let got = e.pitch ?? 0.0
+    assert (got - 40.0).abs() < 0.1
+}
+
+test "ear reports per-string ringing for a strummed chord" {
+    let c = shape(0, false) // Em
+    let e = hear(strum(c, 0.5, 7))
+    let rings = e.chord_rings(c)
+    let count: u64 = 0
+    for r in rings { if r { count += 1 } }
+    assert count >= 4
+}
+
+test "polytune detects multiple open strings simultaneously" {
+    let open = Chord { name: "Open", frets: [0, 0, 0, 0, 0, 0], fingers: [0, 0, 0, 0, 0, 0], tip: "" }
+    let e = hear(strum(open, 0.6, 9))
+    assert e.poly_count() >= 4
+}
+
+test "a single open string does not pass as a full chord" {
+    // Open D string (MIDI 50) must not pass as D major (ix 2).
+    let d_str = hear(render([(50.0, 0.0)], 0.6, 1))
+    assert !d_str.is_chord(2)
+    // Open G string (MIDI 55) must not pass as G major (ix 4).
+    let g_str = hear(render([(55.0, 0.0)], 0.6, 2))
+    assert !g_str.is_chord(4)
+    // Open low E string (MIDI 40) must not pass as Em (ix 0).
+    let e_str = hear(render([(40.0, 0.0)], 0.6, 3))
+    assert !e_str.is_chord(0)
+}
+
+test "samples that aren't sound don't leave the ear deaf" {
+    let zero: f32 = 0.0
+    let chord = strum(shape(AM, false), 0.5, 19)
+    for engine in [Engine.Strings, Engine.Neural] {
+        for bad in [zero / zero, 1.0 / zero, -1.0 / zero, 1.0e30] {
+            let e = Ear.new()
+            e.engine = engine
+            e.easy = false
+            let sound: Vec<f32> = Vec.filled(4000, 0.0)
+            sound[1500] = bad
+            sound[2500] = bad
+            let _ = e.feed(sound.view_of())
+            assert e.level < 0.01
+            let _ = e.feed(chord.view_of())
+            assert e.level > 0.01 && e.level < 1.0 && e.pitch_hz >= 0.0
+            let n = e.copy_recent(15360)
+            for i in 0..n { assert e.net_buf[i].abs() < 4.0 }
+            if engine == .Strings { assert e.is_chord(AM) }
+        }
+    }
+}

@@ -1,0 +1,368 @@
+/// A recording at another speed, at the same pitch, and with the song: each chord the player played comes on its own
+/// beat, at the song's speed, with the band under it. That is how it will sound once the changes are quick enough.
+namespace blunder
+
+/// The speeds a recording can be played at, in percent.
+pub const PACES: [u64; 5] = [75, 100, 125, 150, 200]
+
+/// Sound is laid down in steps this long, 20 ms, each faded into the next.
+const STEP_N: u64 = 960
+/// How far from where it should be a step may start, so that its waves meet those of the step before.
+const SEEK_N: i64 = 480
+/// A strum is taken from this long before it, and nothing is changed until this long after.
+const BEFORE_N: i64 = 1920
+const AFTER_N: i64 = 5760
+/// A chord that has to last longer than it did is stretched at most this much. After that there is silence.
+const LONGEST: f64 = 0.6
+/// Fewer chords than this don't make a song.
+const FIT_WORTH: u64 = 4
+
+/// One chord of the recording and its place in the song. `from` and `to` are samples of the recording; `out` and `lasts`
+/// are samples from where the song starts.
+@derive(Copy)
+pub struct Placed { from: i64, to: i64, out: i64, lasts: i64 }
+
+/// How a recording lies on its song.
+pub struct SongFit {
+    song: u64
+    placed: Vec<Placed>
+    /// The beat it starts from, and where the song itself begins after counting in, as eighth notes.
+    start: f32
+    first_slot: i64
+    /// The part of the song that comes round again, in eighth notes.
+    part_from: i64
+    part_len: i64
+    /// Samples in a beat.
+    beat_n: f64
+    /// How many times as fast as the player the song is.
+    faster: f32
+    gain: f32
+}
+
+/// How the opened recording is played.
+pub struct Pace {
+    percent: u64 = 100
+    /// With the song, unless one strum is played by itself.
+    song: bool = false
+    alone: bool = false
+    fit: Option<SongFit> = .None
+    /// Whether the next step starts anew. If not, it follows what was at `next` in the recording.
+    fresh: bool = true
+    next: i64 = 0
+    /// Where the recording should be. A strum isn't cut, so the sound may be a little elsewhere.
+    due: f64 = 0.0
+    out: i64 = 0
+    slot: i64 = -100000
+    /// Made, but not taken by the speaker yet.
+    ready: Vec<f32> = []
+}
+
+pub fn Pace.with_song(p: Pace) -> bool { p.song && !p.alone && p.fit is .Some(_) }
+pub fn Pace.plain(p: Pace) -> bool { !p.with_song() && (p.percent == 100 || p.song) }
+
+/// Playing goes on from another place.
+pub fn Pace.cut(mut p: Pace) { p.fresh = true; p.ready = [] }
+
+priv fn sample_at(sound: [f32], i: i64) -> f32 { if i >= 0 && i < sound.len.to_i64() { sound[i.to_u64()] } else { 0.0 } }
+
+/// The place near `want` that goes on best from what was at `next`.
+priv fn best_place(sound: [f32], next: i64, want: i64) -> i64 {
+    let best = want
+    let most: f32 = -2.0
+    let own: f32 = 0.0
+    for k in 0..240i64 { let x = sample_at(sound, next + k * 4); own += x * x }
+    if own < 0.000001 { return want }
+    for d in 0..=SEEK_N / 4 {
+        let at = want - SEEK_N / 2 + d * 4
+        let (both, other): (f32, f32) = (0.0, 0.000001)
+        for k in 0..240i64 {
+            let y = sample_at(sound, at + k * 4)
+            both += sample_at(sound, next + k * 4) * y
+            other += y * y
+        }
+        let like = both / std.f32.sqrt(own * other)
+        if like > most { most = like; best = at }
+    }
+    best
+}
+
+/// The next step of the recording, from `want`, faded in over the end of the last one. `None` fades to silence.
+priv fn Pace.step(mut p: Pace, sound: [f32], want: Option<i64>, mut out: Vec<f32>) {
+    let was = p.next
+    let old = !p.fresh
+    let at = want ?? -1000000
+    // Going on as it was is best of all: then nothing changes.
+    let same = old && want is .Some(_) && (at - was).abs() < 24
+    if same { at = was } else if old && want is .Some(_) { at = best_place(sound, was, at) }
+    for i in 0..STEP_N.to_i64() {
+        let x = sample_at(sound, at + i)
+        if !same {
+            let t = i.to_f32() / STEP_N.to_f32()
+            // Weights that add up to one, as the two are alike.
+            let w = 0.5 - 0.5 * std.f32.cos(t * 3.14159265)
+            x = x * w + (if old { sample_at(sound, was + i) * (1.0 - w) } else { 0.0 })
+        }
+        out.push(x)
+    }
+    p.next = at + STEP_N.to_i64()
+    p.fresh = false
+}
+
+/// Whether a strum of the recording falls in these samples.
+priv fn strum_between(strums: Vec<TakeStrum>, from: i64, to: i64) -> bool {
+    for s in strums { let at = s.at_ms.to_i64() * 48; if at >= from && at < to { return true } }
+    false
+}
+
+/// A step at another speed.
+priv fn ReviewState.step_paced(mut r: ReviewState, strums: Vec<TakeStrum>) {
+    if r.pace.fresh { r.pace.due = r.play_from.to_f64() }
+    let want = r.pace.due.to_i64()
+    // A strum that has begun is let through whole, and what that costs is made up after it. It is noticed a little late.
+    if !r.pace.fresh && (want - r.pace.next).abs() < 4800 && strum_between(strums, r.pace.next - 1920, std.num.max(r.pace.next + 1920, want + 960)) { want = r.pace.next }
+    let out: Vec<f32> = []
+    r.pace.step(r.sound.view_of(), .Some(want), mut out)
+    r.pace.due += STEP_N.to_f64() * r.pace.percent.to_f64() / 100.0
+    r.pace.ready.append_copy(out)
+    r.play_from = std.num.min(r.pace.due.to_u64(), r.play_to)
+}
+
+/// Where the recording is when the song has come to sample `out`.
+pub fn SongFit.source(f: SongFit, out: i64) -> Option<i64> {
+    let at: Option<Placed> = .None
+    for p in f.placed { if out >= p.out - BEFORE_N { at = .Some(p) } else { break } }
+    let .Some(p) = at else { return .None }
+    let since = out - p.out
+    if since >= p.lasts { return .None }
+    if since <= AFTER_N { return if p.from + since < p.to { .Some(p.from + since) } else { .None } }
+    // Longer than it has to be: the rest was waiting, and is left out. Shorter: it is stretched.
+    let (rings, needs_to) = (p.to - BEFORE_N - p.from - AFTER_N, p.lasts - AFTER_N)
+    let speed = std.num.clamp(rings.to_f64() / std.num.max(needs_to, 1).to_f64(), LONGEST, 1.0)
+    let there = p.from + AFTER_N + ((since - AFTER_N).to_f64() * speed).to_i64()
+    if there + STEP_N.to_i64() < p.to { .Some(there) } else { .None }
+}
+
+/// Where in the song the recording's sample `from` is: at the start of its chord.
+priv fn SongFit.out_of(f: SongFit, from: i64) -> i64 {
+    let out: i64 = 0
+    if from <= 0 { return 0 }
+    for p in f.placed { if from >= p.from - BEFORE_N { out = p.out - BEFORE_N } }
+    std.num.max(out, 0)
+}
+
+pub fn SongFit.ends(f: SongFit) -> i64 { let p = f.placed[f.placed.len() - 1]; p.out + p.lasts }
+
+/// A step with the song: the recording, and the band under it.
+priv fn App.step_song(mut a: App) {
+    let .Some(f) = a.review.pace.fit.clone() else { return }
+    if a.review.pace.fresh { a.review.pace.out = f.out_of(a.review.play_from.to_i64()); a.review.pace.slot = -100000 }
+    let at = a.review.pace.out
+    let mine: Vec<f32> = []
+    let from = f.source(at)
+    a.review.pace.step(a.review.sound.view_of(), from, mut mine)
+    let song = a.songs[f.song].song.clone()
+    let by = Session { bpm: song.bpm, meter: song.meter }
+    let done: i64 = 0
+    while done < STEP_N.to_i64() {
+        let slot = std.f64.floor((f.start.to_f64() + (at + done).to_f64() / f.beat_n) * 2.0 + 0.0001).to_i64()
+        if slot != a.review.pace.slot {
+            a.review.pace.slot = slot
+            if slot < f.first_slot {
+                let left = f.first_slot - slot
+                if left % song.meter.pulse.to_i64() == 0 { a.band.tick(left % song.meter.slots.to_i64() == 0) }
+            } else { a.play_band_of(f.song, f.part_from + (slot - f.part_from) % f.part_len, by) }
+        }
+        let turn = (((slot + 1).to_f64() * 0.5 - f.start.to_f64()) * f.beat_n).to_i64()
+        let n = std.num.clamp(turn - at - done, 1, STEP_N.to_i64() - done)
+        let band = a.band.mix(n.to_u64())
+        for i in 0..n { a.review.pace.ready.push(std.num.clamp(mine[(done + i).to_u64()] * f.gain + band[i.to_u64()] * 0.8, -1.0, 1.0)) }
+        done += n
+    }
+    a.review.pace.out = at + STEP_N.to_i64()
+    if from is .Some(p) { a.review.play_from = std.num.clamp(p, 1, a.review.play_to.to_i64() - 1).to_u64() }
+    if a.review.pace.out >= f.ends() { a.review.play_from = a.review.play_to }
+}
+
+/// Makes at least `n` samples ready, or all there are.
+pub fn App.make_ready(mut a: App, n: u64) {
+    while a.review.pace.ready.len() < n && a.review.playing() {
+        if a.review.pace.with_song() { a.step_song() }
+        else {
+            // The strums of a test are somewhere else.
+            let strums: Vec<TakeStrum> = if a.screen == .Review { a.review.takes[a.review.take].strums.clone() } else { [] }
+            a.review.step_paced(strums)
+        }
+    }
+}
+
+/// Another speed, or with the song. It goes on from where it was, or starts.
+pub fn App.set_pace(mut a: App, percent: u64, song: bool) needs { Sound } {
+    if a.screen != .Review || a.review.sound.is_empty() { return }
+    if a.mic != .Pretend { Sound.hush() }
+    a.band.silence()
+    // With the song it is heard from the start. So is what comes after it.
+    if song || a.review.pace.song || a.review.play_from >= a.review.sound.len() { a.review.play_from = 0 }
+    a.review.pace.percent = percent
+    a.review.pace.song = song
+    a.review.pace.alone = false
+    a.review.pace.cut()
+    a.review.play_to = a.review.sound.len()
+}
+
+/// Where a strum really starts: the ear notices it a little later. That is where the sound grows most.
+priv fn attack(sound: [f32], at_ms: u64, back_ms: u64) -> i64 {
+    let grain: i64 = 240
+    let at = at_ms.to_i64() * 48
+    let best = at
+    let most: f32 = 0.0
+    let first = at - back_ms.to_i64() * 48
+    let k = first
+    while k < at + 2400 {
+        let (new, old): (f32, f32) = (0.0, 0.00002)
+        for i in 0..grain * 3 { let x = sample_at(sound, k + i); new += x * x / 720.0 }
+        for i in 0..grain * 6 { let x = sample_at(sound, k - 1 - i); old += x * x / 1440.0 }
+        // A loud strum grows more than a tap that comes out of silence.
+        let grows = std.f32.sqrt(new) - std.f32.sqrt(old)
+        if grows > most { most = grows; best = k }
+        k += grain
+    }
+    best
+}
+
+/// Finds the song's chord or note for each strum, in order. Before one is right there may be tries that aren't, and the
+/// song also goes on after some that weren't clean. `None` for a strum that belongs nowhere.
+pub fn line_up(strums: Vec<TakeStrum>, names: Vec<str>) -> Option<Vec<Option<u64>>> {
+    let (n, m) = (strums.len(), names.len())
+    if n == 0 || m == 0 { return .None }
+    let never: f32 = 1000000.0
+    let cost: Vec<f32> = Vec.filled(m, never)
+    let from: Vec<u64> = Vec.filled(n * m, 0)
+    for i in 0..n {
+        let s = strums[i]
+        let after_good = i > 0 && strums[i - 1].good
+        let next: Vec<f32> = Vec.filled(m, never)
+        // The cheapest place at least two back, for when something was left out.
+        let (far, far_at): (f32, u64) = (never, 0)
+        for j in 0..m {
+            if j >= 2 && cost[j - 2] < far { far = cost[j - 2]; far_at = j - 2 }
+            let fits = names[j] == s.chord
+            if i == 0 { next[j] = (if j == 0 { 0.0 } else { 0.5 + j.to_f32() * 0.001 }) + (if fits { 0.0 } else { 1.5 }); from[j] = j; continue }
+            let least = cost[j] + (if !fits { 1.5 } else if after_good { 1.0 } else { 0.1 })
+            let by = j
+            if fits {
+                if j >= 1 && cost[j - 1] + (if after_good { 0.0 } else { 0.5 }) < least { least = cost[j - 1] + (if after_good { 0.0 } else { 0.5 }); by = j - 1 }
+                if far + 3.0 < least { least = far + 3.0; by = far_at }
+            }
+            next[j] = least
+            from[i * m + j] = by
+        }
+        cost = next
+    }
+    let end: u64 = 0
+    for j in 1..m { if cost[j] < cost[end] { end = j } }
+    if cost[end] > n.to_f32() * 0.6 { return .None }
+    let out: Vec<Option<u64>> = Vec.filled(n, Option<u64>.None)
+    for back in 0..n {
+        let i = n - 1 - back
+        if names[end] == strums[i].chord { out[i] = .Some(end) }
+        end = from[i * m + end]
+    }
+    .Some(out)
+}
+
+/// Lays a recording on its song, if it is of one and was played at the player's own pace. In time, the band is on the
+/// tape already.
+pub fn fit_song(songs: Vec<Entry>, t: Take, sound: [f32]) -> Option<SongFit> {
+    if t.timed || t.mixed || t.strums.len() < FIT_WORTH || sound.len == 0 { return .None }
+    let ix: Option<u64> = .None
+    for i in 0..songs.len() {
+        if songs[i].error != "" || songs[i].song.bars.is_empty() { continue }
+        let title = songs[i].song.title
+        // Older recordings only have the name.
+        if if t.auto { songs[i].slug == t.song } else { t.title == title || t.title.starts_with("$title, ") } { ix = .Some(i) }
+    }
+    let .Some(song_ix) = ix else { return .None }
+    let song = songs[song_ix].song
+    let (bar_from, bar_to, looped) = (0u64, song.bars.len(), false)
+    for (name, from, to) in sections_of(song) { if t.title.starts_with("${song.title}, $name") { bar_from = from; bar_to = to; looped = true; break } }
+    let names: Vec<str> = []
+    let beats: Vec<(f32, f32)> = []
+    let part = song.meter.beats * (bar_to - bar_from).to_f32()
+    // A part may have been played over and over.
+    for c in 0..(if looped { 12u64 } else { 1u64 }) {
+        let on = c.to_f32() * part
+        if t.tune { for n in song.tones { if n.note >= 0 && n.bar >= bar_from && n.bar < bar_to { names.push(note_name(n.note)); beats.push((n.beat + on, n.beats)) } } }
+        else { for h in song.hits { if h.bar >= bar_from && h.bar < bar_to { names.push(chord_name(h.chord)); beats.push((h.beat + on, h.beats)) } } }
+    }
+    let .Some(places) = line_up(t.strums, names) else { return .None }
+    let starts: Vec<i64> = []
+    for s in t.strums { starts.push(attack(sound, s.at_ms, if t.tune { 350 } else { 200 })) }
+    // Of the tries at one chord, the first good one counts, or else the last.
+    let mine: Vec<(u64, u64)> = []
+    for i in 0..places.len() {
+        let .Some(p) = places[i] else { continue }
+        if !mine.is_empty() {
+            let (was, by) = mine[mine.len() - 1]
+            if was == p { if !t.strums[by].good { mine[mine.len() - 1] = (p, i) }; continue }
+        }
+        mine.push((p, i))
+    }
+    if mine.len() < FIT_WORTH { return .None }
+    let beat_n = 48000.0f64 * 60.0 / song.bpm.to_f64()
+    let first = song.meter.start(song.meter.bar(beats[mine[0].0].0 + 0.01))
+    let start = first - song.meter.count_in()
+    let placed: Vec<Placed> = []
+    let loud: Vec<f32> = []
+    for k in 0..mine.len() {
+        let (p, i) = mine[k]
+        let to = if i + 1 < starts.len() { std.num.max(starts[i + 1], starts[i] + 1) } else { sound.len.to_i64() }
+        let peak: f32 = 0.0
+        for x in 0..4800i64 { peak = std.num.max(peak, sample_at(sound, starts[i] + x).abs()) }
+        loud.push(peak)
+        let out = ((beats[p].0 - start).to_f64() * beat_n).to_i64()
+        // The last one rings on for as long as it is written.
+        let until = if k + 1 < mine.len() { beats[mine[k + 1].0].0 } else { beats[p].0 + beats[p].1 }
+        placed.push(Placed { from: starts[i], to, out, lasts: ((until - beats[p].0).to_f64() * beat_n).to_i64() })
+    }
+    loud.sort()
+    let (one, last) = (placed[0], placed[placed.len() - 1])
+    let slots = song.meter.slots.to_i64()
+    .Some(SongFit {
+        song: song_ix
+        start
+        first_slot: (first * 2.0 + 0.01).to_i64()
+        part_from: bar_from.to_i64() * slots
+        part_len: (bar_to - bar_from).to_i64() * slots
+        beat_n
+        faster: ((last.from - one.from).to_f64() / std.num.max(last.out - one.out, 1).to_f64()).to_f32()
+        gain: std.num.clamp(0.45 / std.num.max(loud[loud.len() * 3 / 4], 0.01), 0.3, 5.0)
+        placed: move placed
+    })
+}
+
+/// What it says about the speed of the song.
+pub fn SongFit.say(f: SongFit) -> str {
+    let tenths = (f.faster * 10.0 + 0.5).to_u64()
+    if tenths <= 10 { return "You already change as fast as the song does." }
+    "Your own strums, each on its beat. The song is ${tenths / 10}.${tenths % 10} times as fast as you."
+}
+
+/// The speeds, and the song, on the page of a recording.
+pub fn pace_row(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    if a.review.sound.is_empty() { return }
+    let p = a.review.pace
+    v.row("pace", ui.Box { w: .Hug, align: .Center, gap: 3.0 * g }) { mut v =>
+        written(mut v, "speed", "Speed", 52.0 * g, 16.0 * g, .Pencil, c_ink_dim())
+        for i in 0..PACES.len {
+            let on = !p.song && p.percent == PACES[i]
+            written_btn(mut v, "pace$i", "${if on { "✓ " } else { "" }}${pace_words(PACES[i])}", 17.0 * g, .Marker, if on { c_ink() } else { club_blue() }, .TapePace(PACES[i]))
+        }
+        if p.fit is .Some(_) { written_btn(mut v, "with", "${if p.song { "✓ " } else { "" }}With the song", 17.0 * g, .Marker, if p.song { c_ink() } else { club_blue() }, .TapeSong) }
+    }
+    if p.song && p.fit is .Some(f) { written(mut v, "faster", f.say(), room, 16.0 * g, .Pencil, c_ink_dim()) }
+}
+
+pub fn pace_words(percent: u64) -> str {
+    let rest = percent % 100
+    if rest == 0 { "${percent / 100}×" } else if rest % 10 == 0 { "${percent / 100}.${rest / 10}×" } else { "${percent / 100}.$rest×" }
+}

@@ -1,0 +1,581 @@
+/// The ear: turns microphone samples into the note, chord, strums, and per-string harmonic energy.
+namespace blunder
+
+/// 171 ms of sound: long enough to tell low notes a semitone apart.
+pub const FFT_N: u64 = 8192
+const FFT_MASK: u64 = FFT_N - 1
+/// Circular history for the neural network (power of two, >0.68 s at 48 kHz).
+const RECENT_CAP: u64 = 32768
+const RECENT_MASK: u64 = RECENT_CAP - 1
+/// New samples between two readings (about 47 a second).
+const HOP: u64 = 1024
+/// Sound quieter than this is a silent room.
+pub const QUIET: f32 = 0.004
+/// Readings after a strum before it can count as a chord (about a tenth of a second).
+const SETTLE: u64 = 5
+
+/// Short confirmation and release windows keep the visual guide steady between
+/// strums. Scoring still uses the original, unfiltered readings.
+pub struct ChordFollower {
+    current: Option<u64> = .None
+    candidate: Option<u64> = .None
+    repeats: u64 = 0
+    missed: u64 = 0
+}
+
+pub fn ChordFollower.observe(mut f: ChordFollower, chord: Option<u64>) {
+    if chord != f.candidate { f.candidate = chord; f.repeats = 0 }
+    f.repeats += 1
+    if chord is .Some(_) && f.repeats >= 3 {
+        f.current = chord
+        f.missed = 0
+    } else {
+        f.missed += 1
+        if f.missed >= 15 { f.current = .None }
+    }
+}
+
+pub struct Ear {
+    engine: Engine = .Strings
+    /// How often the network has failed in a row (see engine.blood).
+    network_fails: u64 = 0
+    notes: Notes
+    stroke: StrumSpectrum
+    profile: StringProfile = StringProfile {}
+    keep_clip: bool = false
+    /// Whether the player follows the easy shapes, so each string is held against the right one.
+    easy: bool = true
+    /// Active capo fret (0–12): shifts pitch expectations while keeping shapes in open position.
+    capo: i64 = 0
+    /// Chords asked for right now that aren't among the basics.
+    also: Vec<u64> = []
+    tuning: bool = false
+    tuner: Tuner = Tuner {}
+    live: ChordFollower = ChordFollower {}
+    ring: Vec<f32>
+    ring_head: u64 = 0
+    /// Circular history of raw samples for the neural network.
+    recent: Vec<f32>
+    recent_head: u64 = 0
+    recent_len: u64 = 0
+    /// Reusable contiguous scratch buffers for YIN and neural inference (zero per-hop allocs).
+    yin_buf: Vec<f32>
+    net_buf: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+    win: Vec<f32>
+    yin: audio.YinDetector
+    waiting: u64 = 0
+    /// First-order ~60 Hz high-pass / DC-blocker state to strip laptop mic rumble.
+    hp_x: f32 = 0.0
+    hp_y: f32 = 0.0
+    /// Loudness of the last hop.
+    level: f32 = 0.0
+    /// Slowly adapting ambient room noise floor.
+    noise_floor: f32 = 0.0015
+    floor_bright: f32 = 0.0
+    since_strum: u64 = 1000
+    /// Counts strums and plucks heard so far.
+    strums: u64 = 0
+    attack_id: u64 = 0
+    device_delay: f32 = 0.0
+    /// Recent pitch readings for median outlier rejection.
+    pitch_hist: Vec<f32> = []
+    /// The single note sounding now, as a fractional MIDI note.
+    pitch: Option<f32> = .None
+    /// Frequency in Hz of `pitch`, or 0 when silent.
+    pitch_hz: f32 = 0.0
+    clarity: f32 = 0.0
+    /// How strongly each pitch class (C, C#, ...) sounds, scaled so the strongest is 1.
+    chroma: [f32; 12] = [0.0; 12]
+    /// Cached FFT magnitude spectrum (bins 0..220, covering 0..1290 Hz) normalized to 0..1.
+    spec: Vec<f32>
+    /// Simultaneous per-string cents offsets for PolyTune-style 6-string open strum checks.
+    poly_cents: [Option<f32>; 6] = [.None; 6]
+}
+
+pub fn Ear.new() -> Ear {
+    // 3072 samples (64 ms) gives >5 full cycles of low E (82.4 Hz) for rock-solid tuning.
+    let yin = audio.YinDetector.new(RATE, 70.0, 1100.0, 3072)
+    let yin_span = yin.span()
+    Ear {
+        stroke: StrumSpectrum.new()
+        notes: Notes.new()
+        ring: Vec.filled(FFT_N, 0.0)
+        recent: Vec.filled(RECENT_CAP, 0.0)
+        yin_buf: Vec.filled(yin_span, 0.0)
+        net_buf: Vec.filled(15360, 0.0)
+        re: Vec.filled(FFT_N, 0.0)
+        im: Vec.filled(FFT_N, 0.0)
+        win: audio.hann_window(FFT_N)
+        yin: move yin
+        spec: Vec.filled(220, 0.0)
+    }
+}
+
+/// Copies the most recent `want` samples into `e.net_buf` in chronological order and returns how many.
+pub fn Ear.copy_recent(mut e: Ear, want: u64) -> u64 {
+    let n = std.num.min(std.num.min(want, e.recent_len), e.net_buf.len())
+    let start = (e.recent_head + RECENT_CAP - n) & RECENT_MASK
+    for i in 0..n { e.net_buf[i] = e.recent[(start + i) & RECENT_MASK] }
+    n
+}
+
+/// Active silence threshold, adapting gently to steady room noise.
+pub fn Ear.quiet(e: Ear) -> f32 {
+    std.num.max(QUIET, e.noise_floor * 2.2)
+}
+
+/// A sample as it came, or silence when it can't be sound. The filters remember what they were given, so a single
+/// sample that isn't a number would leave the ear deaf for good.
+pub fn sane(x: f32) -> f32 { if x > -4.0 && x < 4.0 { x } else { 0.0 } }
+
+/// Hears `samples` and returns how many new readings it took.
+pub fn Ear.feed(mut e: Ear, samples: [f32]) -> u64 {
+    if e.engine == .Neural || e.keep_clip {
+        for x in samples {
+            e.recent[e.recent_head] = sane(x)
+            e.recent_head = (e.recent_head + 1) & RECENT_MASK
+            if e.recent_len < RECENT_CAP { e.recent_len += 1 }
+        }
+    }
+    let readings: u64 = 0
+    let from: u64 = 0
+    while from < samples.len {
+        let n = std.num.min(HOP - e.waiting, samples.len - from)
+        // Append DC-blocked, rumble-filtered sound into the circular ring buffer.
+        for i in 0..n {
+            let x = sane(samples[from + i])
+            let y = 0.9922 * (e.hp_y + x - e.hp_x)
+            e.hp_x = x
+            e.hp_y = y
+            e.ring[e.ring_head] = y
+            e.ring_head = (e.ring_head + 1) & FFT_MASK
+        }
+        from += n
+        e.waiting += n
+        if e.waiting == HOP {
+            e.waiting = 0
+            e.read()
+            e.hear_notes()
+            if e.tuning {
+                let count = e.poly_count()
+                e.tuner.observe(e.pitch, e.clarity, e.im.view_of(), e.spec.view_of(), count)
+            }
+            let heard = e.guide_chord()
+            e.live.observe(heard)
+            readings += 1
+        }
+    }
+    readings
+}
+
+/// Drops what it hears now, for when the sound isn't the player's.
+pub fn Ear.forget(mut e: Ear) {
+    e.live = ChordFollower {}
+    e.tuner = Tuner {}
+    e.pitch = .None
+    e.pitch_hz = 0.0
+    e.pitch_hist = []
+    e.clarity = 0.0
+    e.level = 0.0
+    e.notes.clear()
+    e.stroke.late = 0; e.stroke.frames = 0
+    e.recent_len = 0
+    e.chroma = [0.0; 12]
+    for x in mut e.spec { x = 0.0 }
+    e.poly_cents = [.None; 6]
+}
+
+/// Fills `notes` for the engine in use.
+priv fn Ear.hear_notes(mut e: Ear) {
+    if e.level < e.quiet() { e.notes.clear(); return }
+    match e.engine {
+        .Chroma => {}
+        .Strings => e.notes.fit(e.spec.view_of(), e.since_strum)
+        .Neural => if e.since_strum == 0 { e.notes.clear() }
+    }
+}
+
+/// How many open strings are currently detected simultaneously in the FFT.
+pub fn Ear.poly_count(e: Ear) -> u64 {
+    let n: u64 = 0
+    for c in e.poly_cents { if c is .Some(_) { n += 1 } }
+    n
+}
+
+pub fn Ear.bin_peak(e: Ear, hz: f32) -> f32 {
+    let bin_hz = RATE_F / FFT_N.to_f32()
+    let center = std.f32.floor(hz / bin_hz + 0.5).to_i64()
+    let best: f32 = 0.0
+    let lo = std.num.max(1, center - 2).to_u64()
+    let hi = std.num.min((e.spec.len() - 1).to_i64(), center + 2).to_u64()
+    for b in lo..=hi {
+        if e.spec[b] > best { best = e.spec[b] }
+    }
+    best
+}
+
+/// How strongly a specific MIDI note (its fundamental + 2nd harmonic) is ringing in the FFT (0..1).
+pub fn Ear.note_energy(e: Ear, midi: i64) -> f32 {
+    if e.level < e.quiet() { return 0.0 }
+    let f1 = e.bin_peak(midi_hz(midi.to_f32()))
+    let f2 = e.bin_peak(midi_hz((midi + 12).to_f32()))
+    std.num.min(1.0, f1 * 0.7 + f2 * 0.5)
+}
+
+/// Per-string ringing check for a strummed chord `c`.
+pub fn Ear.chord_rings(e: Ear, c: Chord) -> [bool; 6] {
+    let out: [bool; 6] = [false; 6]
+    if e.level < e.quiet() { return out }
+    for s in 0..6u64 {
+        if c.note(s) is .Some(n) {
+            out[s] = e.note_energy(n + e.capo) > 0.16
+        }
+    }
+    out
+}
+
+priv fn Ear.read(mut e: Ear) {
+    let sum: f32 = 0.0
+    let edge: f32 = 0.0
+    let hop_start = (e.ring_head + FFT_N - HOP) & FFT_MASK
+    for i in 0..HOP {
+        let cur = e.ring[(hop_start + i) & FFT_MASK]
+        let prev = e.ring[(hop_start + i + FFT_N - 1) & FFT_MASK]
+        sum += cur * cur
+        let d = cur - prev
+        edge += d * d
+    }
+    let now = std.f32.sqrt(sum / HOP.to_f32())
+    // A pick attack is bright, and brightness fades sooner than loudness, so a jump in the
+    // sample-to-sample change finds a strum even over a chord that still rings.
+    let bright = std.f32.sqrt(edge / HOP.to_f32())
+    let thresh = e.quiet()
+    e.since_strum += 1
+    // A slow sweep can trigger a second onset as it reaches the treble
+    // strings. Preserve the noise reference from before the first pick.
+    let continuing = e.since_strum <= 9 && e.stroke.frames > 0
+    if now > thresh * 2.0 && bright > e.floor_bright * 1.35 && e.since_strum > 5 {
+        e.strums += 1
+        e.attack_id = e.strums
+        e.since_strum = 0
+        e.stroke.late = 0; e.stroke.frames = 0
+    }
+    // Adapt the room noise floor slowly during steady background sound (never during active strums).
+    if now < e.noise_floor {
+        e.noise_floor = e.noise_floor * 0.92 + now * 0.08
+    } else if e.since_strum > 25 && now < 0.025 && bright < e.floor_bright * 1.15 {
+        e.noise_floor = e.noise_floor * 0.995 + now * 0.005
+    }
+    e.floor_bright = if bright > e.floor_bright { bright } else { e.floor_bright * 0.8 + bright * 0.2 }
+    e.level = now
+    // A fading string can still have a clean, narrow peak well below the
+    // onset threshold. Keep the more sensitive path confined to the tuner.
+    let tracking = e.tuning && e.tuner.pitch is .Some(_)
+    let onset = if e.tuning { std.num.max(0.0012, e.noise_floor * 1.65) } else { thresh }
+    if now < onset {
+        e.pitch = .None
+        e.pitch_hz = 0.0
+        e.pitch_hist = []
+        e.clarity = 0.0
+        // Below the onset threshold only look for the existing string.
+        // Don't acquire a new note from room hum as the old one decays.
+        if tracking && now >= 0.00012 {
+            e.read_spectrum()
+        } else {
+            for x in mut e.spec { x = 0.0 }
+        }
+        e.chroma = [0.0; 12]
+        e.poly_cents = [.None; 6]
+        return
+    }
+    // Compute FFT first so octave disambiguation can inspect the spectrum.
+    e.read_spectrum()
+    if e.since_strum != 0 || !continuing { e.stroke.capture(e.since_strum, e.re, e.im) }
+    e.read_chroma()
+    let span = e.yin.span()
+    let yin_start = (e.ring_head + FFT_N - span) & FFT_MASK
+    for i in 0..span { e.yin_buf[i] = e.ring[(yin_start + i) & FFT_MASK] }
+    let reading = e.yin.detect(e.yin_buf.view_of()[0..span])
+    if reading is .Some(p) {
+        let midi = hz_midi(p.hz)
+        // Acoustic low E (82.4 Hz) and A (110 Hz) often have a stronger 2nd harmonic than
+        // fundamental. If the sub-octave AND its 3rd harmonic (3*f0) both carry real spectral
+        // energy, correct the octave jump back down to the true fundamental.
+        if midi >= 50.0 {
+            let sub_hz = p.hz * 0.5
+            let cur_mag = e.bin_peak(p.hz)
+            let sub_mag = e.bin_peak(sub_hz)
+            let third_mag = e.bin_peak(sub_hz * 3.0)
+            if cur_mag > 0.05 && sub_mag > cur_mag * 0.16 && third_mag > cur_mag * 0.14 {
+                midi -= 12.0
+            }
+        }
+        // Reset median history if the player jumped to a different note (>2.5 semitones away).
+        if !e.pitch_hist.is_empty() && (midi - e.pitch_hist[e.pitch_hist.len() - 1]).abs() > 2.5 {
+            e.pitch_hist = []
+        }
+        e.pitch_hist.push(midi)
+        if e.pitch_hist.len() > 5 {
+            let trimmed: Vec<f32> = []
+            for i in e.pitch_hist.len() - 5..e.pitch_hist.len() { trimmed.push(e.pitch_hist[i]) }
+            e.pitch_hist = move trimmed
+        }
+        // 5-frame median kills single-frame pitch jitter on real guitar plucks.
+        let sorted = e.pitch_hist.clone()
+        for i in 1..sorted.len() {
+            let key = sorted[i]
+            let j = i
+            while j > 0 && sorted[j - 1] > key {
+                sorted[j] = sorted[j - 1]
+                j -= 1
+            }
+            sorted[j] = key
+        }
+        let med = sorted[sorted.len() / 2]
+        e.pitch = .Some(med)
+        e.pitch_hz = midi_hz(med)
+        e.clarity = p.clarity
+    } else {
+        e.pitch = .None
+        e.pitch_hz = 0.0
+        e.clarity = 0.0
+    }
+}
+
+priv fn Ear.read_spectrum(mut e: Ear) {
+    for i in 0..FFT_N {
+        e.re[i] = e.ring[(e.ring_head + i) & FFT_MASK] * e.win[i]
+        e.im[i] = 0.0
+    }
+    audio.fft_radix2_inplace(mut e.re, mut e.im, FFT_N)
+    let bin_hz = RATE_F / FFT_N.to_f32()
+    let lo = (75.0 / bin_hz).to_u64()
+    let hi = (1100.0 / bin_hz).to_u64()
+    // Reuse `im` for magnitudes; only peaks count, which drops noise and the window's skirts.
+    let spec_max: f32 = 1.0e-6
+    for i in 1..e.spec.len() {
+        let mag = std.f32.sqrt(e.re[i] * e.re[i] + e.im[i] * e.im[i])
+        e.im[i] = mag
+        if i >= lo && i <= hi && mag > spec_max { spec_max = mag }
+    }
+    for i in 1..e.spec.len() { e.spec[i] = e.im[i] / spec_max }
+}
+
+priv fn Ear.read_chroma(mut e: Ear) {
+    let bin_hz = RATE_F / FFT_N.to_f32()
+    let lo = (75.0 / bin_hz).to_u64()
+    let hi = (1100.0 / bin_hz).to_u64()
+    // PolyTune-style simultaneous open-string check using parabolic FFT peak interpolation.
+    for s in 0..6u64 {
+        let target_midi = if s < 3 { TUNING[s] + 12 } else { TUNING[s] }
+        let lo_b = std.num.max(2, std.f32.floor(midi_hz(target_midi.to_f32() - 0.8) / bin_hz).to_i64()).to_u64()
+        let hi_b = std.num.min((e.spec.len() - 2).to_i64(), std.f32.ceil(midi_hz(target_midi.to_f32() + 0.8) / bin_hz).to_i64()).to_u64()
+        let best_b = lo_b
+        let best_v: f32 = 0.0
+        for b in lo_b..=hi_b {
+            if e.spec[b] > best_v { best_v = e.spec[b]; best_b = b }
+        }
+        if best_v > 0.14 && e.spec[best_b] >= e.spec[best_b - 1] && e.spec[best_b] >= e.spec[best_b + 1] {
+            let (a, b, c) = (e.spec[best_b - 1], e.spec[best_b], e.spec[best_b + 1])
+            let bend = a - 2.0 * b + c
+            let shift = if bend.abs() > 1.0e-6 { 0.5 * (a - c) / bend } else { 0.0 }
+            let hz = (best_b.to_f32() + shift) * bin_hz
+            let cents = (hz_midi(hz) - target_midi.to_f32()) * 100.0
+            if cents.abs() <= 55.0 {
+                e.poly_cents[s] = .Some(std.num.clamp(cents, -50.0, 50.0))
+            } else {
+                e.poly_cents[s] = .None
+            }
+        } else {
+            e.poly_cents[s] = .None
+        }
+    }
+
+    let sums: [f32; 12] = [0.0; 12]
+    for i in lo..hi {
+        let (a, b, c) = (e.im[i - 1], e.im[i], e.im[i + 1])
+        if b <= a || b < c { continue }
+        let bend = a - 2.0 * b + c
+        let shift = if bend.abs() > 1.0e-9 { 0.5 * (a - c) / bend } else { 0.0 }
+        let note = hz_midi((i.to_f32() + shift) * bin_hz)
+        let near = std.f32.floor(note + 0.5)
+        // Energy between two semitones belongs to neither.
+        let off = (note - near).abs()
+        if off > 0.4 { continue }
+        let pc = (near.to_i64() % 12).to_u64()
+        sums[pc] = sums[pc] + std.f32.sqrt(b) * (1.0 - off)
+    }
+    let top: f32 = 1.0e-6
+    for x in sums { if x > top { top = x } }
+    for i in 0..12u64 { e.chroma[i] = e.chroma[i] * 0.4 + sums[i] / top * 0.6 }
+}
+
+/// What `c` should look like in `Ear.chroma`: each string's note and its first overtones.
+pub fn Chord.template(c: Chord) -> [f32; 12] { c.template_capo(0) }
+
+pub fn Chord.template_capo(c: Chord, capo: i64) -> [f32; 12] {
+    let over: [i64; 5] = [0, 12, 19, 24, 28]
+    let weight: [f32; 5] = [1.0, 0.6, 0.35, 0.25, 0.15]
+    let out: [f32; 12] = [0.0; 12]
+    for s in 0..6u64 {
+        if c.note(s) is .Some(n) {
+            for h in 0..5u64 {
+                let pc = ((n + capo + over[h]) % 12).to_u64()
+                out[pc] = out[pc] + weight[h]
+            }
+        }
+    }
+    out
+}
+
+/// How alike two pitch-class pictures are, from -1 to 1.
+priv fn alike(a: [f32; 12], b: [f32; 12]) -> f32 {
+    let ma: f32 = 0.0
+    let mb: f32 = 0.0
+    for i in 0..12u64 { ma += a[i] / 12.0; mb += b[i] / 12.0 }
+    let dot: f32 = 0.0
+    let na: f32 = 1.0e-9
+    let nb: f32 = 1.0e-9
+    for i in 0..12u64 {
+        let (x, y) = (a[i] - ma, b[i] - mb)
+        dot += x * y
+        na += x * x
+        nb += y * y
+    }
+    dot / std.f32.sqrt(na * nb)
+}
+
+/// The chords that could be meant now.
+priv fn Ear.expected(e: Ear) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..BASICS { out.push(i) }
+    for i in e.also { if !out.contains(i) { out.push(i) } }
+    out
+}
+
+/// The likelihood of chord `ix`, from its better-matching shape.
+pub fn Ear.score(e: Ear, ix: u64) -> f32 {
+    std.num.max(alike(e.chroma, shape(ix, false).template_capo(e.capo)), alike(e.chroma, shape(ix, true).template_capo(e.capo)))
+}
+
+/// How much this sounds like open strings strummed with no chord held, from the closest of
+/// all six, the thinnest five and the thinnest four.
+pub fn Ear.open_score(e: Ear) -> f32 {
+    let best: f32 = -1.0
+    for from in 0..3u64 {
+        let c = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
+        for s in 0..from { c.frets[s] = -1 }
+        best = std.num.max(best, alike(e.chroma, c.template_capo(e.capo)))
+    }
+    best
+}
+
+/// Whether open strings explain the sound better than any chord does.
+pub fn Ear.sounds_open(e: Ear) -> bool {
+    if e.level < e.quiet() { return false }
+    let open = e.open_score()
+    if open < 0.6 { return false }
+    for i in e.expected() { if e.score(i) >= open { return false } }
+    true
+}
+
+/// Counts how many distinct pitch classes in `c` have real fundamental energy in the FFT.
+/// Prevents a single open string (whose 3rd/5th harmonics fold into triad pitch classes) from
+/// passing as a full strummed chord.
+priv fn Ear.chord_fundamentals(e: Ear, c: Chord) -> u64 {
+    let seen: [bool; 12] = [false; 12]
+    let count: u64 = 0
+    for s in 0..6u64 {
+        if c.note(s) is .Some(n) {
+            let shifted = n + e.capo
+            let pc = (shifted % 12).to_u64()
+            if !seen[pc] && e.bin_peak(midi_hz(shifted.to_f32())) > 0.12 {
+                seen[pc] = true
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+/// True when the signal is clearly polyphonic enough to be chord `ix` (not a single open string).
+priv fn Ear.has_polyphony(e: Ear, ix: u64) -> bool {
+    let pcs = std.num.max(e.chord_fundamentals(shape(ix, false)), e.chord_fundamentals(shape(ix, true)))
+    // A single open string only has 1 fundamental pitch class (except low E whose 3rd harmonic
+    // touches B3, which still has very high monophonic YIN clarity and lacks the 3rd pitch class).
+    if e.pitch is .Some(_) && e.clarity >= 0.90 { return pcs >= 3 }
+    pcs >= 2
+}
+
+/// Require the pitch classes of a triad before moving the hand. Easy G is
+/// G-B-G, so accept both of its distinct notes with additional pitch evidence.
+priv fn Ear.guide_chord(e: Ear) -> Option<u64> {
+    let .Some((ix, score)) = e.chord() else { return .None }
+    // A very periodic waveform is usually one plucked string. Some voicings
+    // (especially D) are also periodic, but match the chord template closely.
+    if e.clarity > 0.98 || (e.clarity > 0.87 && score < 0.92) { return .None }
+    if e.live.current == .Some(ix) && score > 0.65 { return .Some(ix) }
+    // The first moments of a single string can look like a chord, and the hand would hold on to it.
+    if e.since_strum < SETTLE { return .None }
+    if score < 0.75 { return .None }
+    let easy = e.chord_fundamentals(shape(ix, true))
+    if easy >= 3 || e.chord_fundamentals(shape(ix, false)) >= 3 { return .Some(ix) }
+    if chord_name(ix) == "G" && easy == 2 && e.clarity < 0.87 && score > 0.90 { return .Some(ix) }
+    .None
+}
+
+/// The chord sounding now and its score.
+pub fn Ear.chord(e: Ear) -> Option<(u64, f32)> {
+    if e.level < e.quiet() { return .None }
+    let best: u64 = 0
+    let top: f32 = -1.0
+    for i in e.expected() {
+        if !e.has_polyphony(i) { continue }
+        let s = e.score(i)
+        if s > top { top = s; best = i }
+    }
+    if top > 0.55 && top >= e.open_score() { .Some((best, top)) } else { .None }
+}
+
+/// Whether the player is playing chord `ix`.
+pub fn Ear.is_chord(e: Ear, ix: u64) -> bool {
+    match e.engine {
+        .Chroma => e.near_chord(ix)
+        .Neural => e.notes.count > 0 && e.near_chord(ix) && e.notes.holds_capo(shape(ix, e.easy), e.capo) && e.notes.slips_capo(shape(ix, e.easy), e.capo) == 0
+        .Strings => e.notes.count > 0 && e.near_chord(ix) && e.notes.slips_capo(shape(ix, e.easy), e.capo) == 0
+    }
+}
+
+/// Whether the pitch classes fit chord `ix`. Kinder than `chord`: near ties go to the player.
+priv fn Ear.near_chord(e: Ear, ix: u64) -> bool {
+    if e.level < e.quiet() { return false }
+    // The strings of a strum start one after another, and the first few alone can look like another chord.
+    if e.since_strum < SETTLE { return false }
+    if !e.has_polyphony(ix) { return false }
+    let mine = e.score(ix)
+    // Em7 is close to open strings, note for note. With an engine that hears each string that's no reason to
+    // refuse it, because a string left open is caught by itself.
+    let slack: f32 = if ix >= BASICS && e.engine != .Chroma { 0.05 } else { 0.0 }
+    if mine < 0.6 || mine + slack < e.open_score() { return false }
+    for i in e.expected() { if e.score(i) > mine + 0.06 { return false } }
+    true
+}
+
+/// Include two hops before the attack but never the previous exercise.
+pub fn Ear.last_clip(e: Ear) -> Vec<f32> {
+    let n = std.num.min(e.recent_len, (e.since_strum + 3) * HOP + e.waiting)
+    let out: Vec<f32> = []
+    if !e.keep_clip || n < 8 * HOP { return out }
+    let start = (e.recent_head + RECENT_CAP - n) & RECENT_MASK
+    for i in 0..n { out.push(e.recent[(start + i) & RECENT_MASK]) }
+    out
+}
+
+/// The attack is in the middle of its hop, before any complete hops and
+/// partial samples batched in the same frame. Synthetic taps have no clock.
+pub fn Ear.attack_delay(e: Ear, fallback: f32) -> f32 {
+    if e.attack_id != e.strums || e.strums == 0 { return fallback }
+    (e.since_strum * HOP + HOP / 2 + e.waiting).to_f32() / RATE_F + e.device_delay
+}

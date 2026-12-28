@@ -1,0 +1,153 @@
+/// Testing Blunder with the player's guitar: what to strum by the hand on the neck, and then a page by the tape
+/// recorder with the strums it judged wrong.
+namespace blunder
+
+pub fn clock_time(secs: u64) -> str { "${secs / 60}:${if secs % 60 < 10 { "0" } else { "" }}${secs % 60}" }
+
+pub fn draw_check(a: App, mut v: ui.View<Msg>) {
+    let k = a.check
+    if k.strokes.on() { draw_strokes(a, mut v); return }
+    if k.rounds.on { draw_plucks(a, mut v); return }
+    let p = k.prompts[k.at]
+    at_the_neck(a, mut v, { mut v =>
+        note(mut v, "note", std.num.min(600.0, v.width() / grown(v.width(), v.height()) - 400.0), -0.6) { mut n =>
+            n.line("${k.at + 1} of ${k.prompts.len()}  ·  Some are wrong on purpose, to see if I notice", 15.0, .Pencil, c_ink_dim())
+            n.line(p.say(), 28.0, .Marker, c_ink())
+            n.line(if k.said != "" { k.said.clone() } else { "Strum once and let it ring. I go on by myself." }, 19.0, .Marker, c_ink_dim())
+            if a.note != "" { n.line(a.note, 16.0, .Pencil, c_ink_red()) }
+        }
+        v.space()
+        if !k.results.is_empty() { paper_btn(mut v, "redo", "Do the last one again", false, -0.6, .RedoPrompt) }
+        paper_btn(mut v, "skip", "Skip ${chord_name(p.chord)}", false, 0.8, .SkipPrompt)
+    }, { mut v => mic_slip(a, mut v) }, { mut v =>
+        chalk_name(mut v, p.name(), if p.what == "clean" && has_easy(p.chord) { version_name(p.chord, false) } else { "" }) { mut v => neck_back(a, mut v) }
+    })
+}
+
+/// How the test went. Pressing a line plays that strum.
+pub fn checked_page(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    let k = a.check
+    if k.strokes.on() { stroke_results(a, mut v, room, g); return }
+    if k.rounds.on { plucked_page(a, mut v, room, g); return }
+    let mine = a.ear.engine.index()
+    let missed = k.missed(mine)
+    let all = k.results.len()
+    written_btn(mut v, "back", "← all recordings", 16.0 * g, .Marker, c_ink_dim(), .ShowList)
+    v.row("head", ui.Box { align: .End, gap: 14.0 * g }) { mut v =>
+        written(mut v, "t", "Test with my guitar", room - 130.0 * g, std.num.min(33.0 * g, (room - 130.0 * g) / 8.4), .Marker, c_ink())
+        written_btn(mut v, "again", "Test again", 19.0 * g, .Marker, club_blue(), .StartCheck)
+    }
+    if all == 0 { written(mut v, "none", "You skipped them all, so there is nothing to show.", room, 19.0 * g, .Marker, c_ink()); return }
+    written(mut v, "score", "I judged ${all - missed.len()} of $all strums right", room, 21.0 * g, .Marker, c_ink())
+    let by = ""
+    for i in 0..ENGINES.len {
+        if by != "" { by.push("  ·  ") }
+        by.push("${ENGINES[i].name()} ${all - k.missed(i).len()}${if i == mine { " (in use)" } else { "" }}")
+    }
+    written(mut v, "by", "By method: $by", room, 16.0 * g, .Pencil, c_ink_dim())
+    if missed.is_empty() { written(mut v, "all", "Every good chord passed, and I noticed every mistake.", room, 19.0 * g, .Marker, c_ink_green()); return }
+    written(mut v, "how", "These I got wrong. Press one to hear it.", room, 17.0 * g, .Marker, c_ink())
+    if a.note != "" { written(mut v, "said", a.note, room, 16.0 * g, .Pencil, c_ink_dim()) }
+    v.spacer("air", .Hug, .Fixed { pt: 6.0 * g })
+    v.scroll("strums", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        for i in missed {
+            let r = k.results[i]
+            let how = match r.what {
+                "clean" => "you played it, but I said no"
+                "wrong-open" => "open strings, but I said yes"
+                "hard-muted" => "I missed the quiet G string"
+                "hard-extra" => "I missed the extra low E"
+                "wrong-fret" => "I missed the B string at fret 2"
+                _ => "a finger was off, but I said yes"
+            }
+            judged_line(mut v, i, "${i + 1}", chord_name(r.chord), how, c_ink_red(), k.heard == .Some(i) && a.review.playing(), .Some(.PlayStrum(i)), room, g)
+        }
+        v.spacer("below", .Hug, .Fixed { pt: 30.0 * g })
+    }
+}
+
+/// Strum, hold still, pluck each string.
+priv fn draw_plucks(a: App, mut v: ui.View<Msg>) {
+    let k = a.check
+    let r = k.rounds
+    let c = k.shape()
+    let start: u64 = 0
+    while c.frets[start] < 0 { start += 1 }
+    at_the_neck(a, mut v, { mut v =>
+        note(mut v, "note", std.num.min(600.0, v.width() / grown(v.width(), v.height()) - 400.0), -0.6) { mut n =>
+            n.line("CHORD ${r.at + 1} OF ${r.chords.len()}  ·  ${if r.plucking() { "HOLD STILL. MUTED IS FINE, DON'T FIX IT" } else { "STRUM" }}", 15.0, .Pencil, c_ink_dim())
+            if r.plucking() {
+                n.line("Pluck only the ${STRING_NAMES[r.string]}", 28.0, .Marker, c_ink())
+                n.line(if k.said != "" { k.said.clone() } else { "One string at a time." }, 19.0, .Marker, c_ink_dim())
+                if r.guided { n.press("Keep strum without pluck", 16.0, .SkipVerification) }
+                let first = true
+                for s in 0..6u64 {
+                    if c.frets[s] < 0 { continue }
+                    n.beside_if(!first)
+                    first = false
+                    n.cell(STRING_NAMES[s], 50.0, 16.0, if s == r.string { c_ink() } else { c_ink_dim() }, s == r.string)
+                }
+            } else {
+                if r.guided {
+                    let task = intent_at(r.at)
+                    n.line(if task == .Natural { "Play ${c.name}" } else { task.label() }, 28.0, .Marker, c_ink())
+                    n.line(if k.said != "" { k.said.clone() } else { task.cue() }, 19.0, .Marker, c_ink_dim())
+                    n.line(if r.verify() { "Keep your grip for a single pluck next. Saved on this Mac." } else { "One strum. Saved on this Mac." }, 15.0, .Pencil, c_ink_dim())
+                } else {
+                    n.line("Strum ${c.name} slowly, from the ${STRING_NAMES[start]}", 28.0, .Marker, c_ink())
+                    n.line(if k.said != "" { k.said.clone() } else { "Play it as you usually do. Then keep your fingers there." }, 19.0, .Marker, c_ink_dim())
+                }
+                if !r.results.is_empty() { n.press("That's enough, show me →", 16.0, .StopPlucks) }
+            }
+            if a.note != "" { n.line(a.note, 16.0, .Pencil, c_ink_red()) }
+        }
+        v.space()
+        if r.plucking() { paper_btn(mut v, "redo", "My fingers moved", false, -0.6, .RedoPrompt) }
+        else if !r.results.is_empty() { paper_btn(mut v, "redo", "Do the last one again", false, -0.6, .RedoPrompt) }
+        paper_btn(mut v, "skip", "Skip ${c.name}", false, 0.8, .SkipPrompt)
+    }, { mut v => mic_slip(a, mut v) }, { mut v => chalk_name(mut v, k.name(), "") { mut v => neck_back(a, mut v) } })
+}
+
+/// Which corrections were fair. Pressing a line plays that strum.
+priv fn plucked_page(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    let r = a.check.rounds
+    let mine = a.ear.engine.index()
+    written_btn(mut v, "back", "← all recordings", 16.0 * g, .Marker, c_ink_dim(), .ShowList)
+    v.row("head", ui.Box { align: .End, gap: 14.0 * g }) { mut v =>
+        written(mut v, "t", if r.guided { "String Check" } else { "Were my corrections fair?" }, room - 130.0 * g, std.num.min(31.0 * g, (room - 130.0 * g) / 11.0), .Marker, c_ink())
+        written_btn(mut v, "again", "Do it again", 19.0 * g, .Marker, club_blue(), if r.guided { .StartStrings } else { .StartPlucks })
+    }
+    if r.results.is_empty() { written(mut v, "none", "There is no whole chord to show yet.", room, 19.0 * g, .Marker, c_ink()); return }
+    if r.guided {
+        written(mut v, "key", "Prompt · what I heard in the strum · separate pluck. Tap to listen.", room, 16.0 * g, .Pencil, c_ink_dim())
+        v.scroll("trials", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+            for i in 0..r.results.len() {
+                let x = r.results[i]
+                let task = intent_at(x.at)
+                let s = task.string()
+                let prediction = if x.summary[mine] == "" { "unclear" } else { x.summary[mine].clone() }
+                let pluck = if x.plucks[s] == .Nothing { "" } else { " · pluck ${heard_word(x.plucks[s])}" }
+                let line = "${task.label()} · ${STRING_NAMES[s]} $prediction$pluck"
+                judged_line(mut v, i, "${x.at + 1}", chord_name(x.chord), line, c_ink(), a.check.heard == .Some(i) && a.review.playing(), .Some(.PlayStrum(i)), room, g)
+            }
+        }
+        return
+    }
+    let (fair, unfair, missed) = r.tally(mine)
+    let n = fair + unfair
+    written(mut v, "score", if n == 0 { "I had nothing to correct that a pluck can check." } else { "$fair of my $n ${if n == 1 { "correction" } else { "corrections" }} ${if fair == 1 { "was" } else { "were" }} fair" }, room, 21.0 * g, .Marker, c_ink())
+    if missed > 0 { written(mut v, "missed", "I missed $missed ${if missed == 1 { "problem" } else { "problems" }}", room, 17.0 * g, .Marker, c_ink()) }
+    if unfair > 0 { written(mut v, "maybe", "A string that rings by itself may still have been skipped by the strum.", room, 16.0 * g, .Pencil, c_ink_dim()) }
+    if a.note != "" { written(mut v, "said", a.note, room, 16.0 * g, .Pencil, c_ink_dim()) }
+    v.spacer("air", .Hug, .Fixed { pt: 6.0 * g })
+    v.scroll("strums", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        for i in 0..r.results.len() {
+            let x = r.results[i]
+            let (how, ink) = if x.judged[mine] is .Some(j) {
+                (verdict_words(j, x.plucks), match fairness(j, x.plucks) { .Fair | .Agreed => c_ink_green(), .Unchecked => c_ink_dim(), _ => on_paper(c_amber()) })
+            } else { ("I couldn't judge this one", c_ink_dim()) }
+            judged_line(mut v, i, "${i + 1}", chord_name(x.chord), how, ink, a.check.heard == .Some(i) && a.review.playing(), .Some(.PlayStrum(i)), room, g)
+        }
+        v.spacer("below", .Hug, .Fixed { pt: 30.0 * g })
+    }
+}

@@ -1,0 +1,59 @@
+/// Colors, text styles and the strokes that drawings are made of.
+namespace blunder
+
+pub fn c_bg() -> ui.Color { ui.Color.from_rgb(0x101732u32, 1.0) }
+pub fn c_text() -> ui.Color { ui.Color.from_rgb(0xfff8eau32, 1.0) }
+pub fn c_muted() -> ui.Color { ui.Color.from_rgb(0xb9c0dcu32, 1.0) }
+pub fn c_amber() -> ui.Color { ui.Color.from_rgb(0xffc46bu32, 1.0) }
+pub fn c_good() -> ui.Color { ui.Color.from_rgb(0x9fe58cu32, 1.0) }
+pub fn c_bad() -> ui.Color { ui.Color.from_rgb(0xff8a72u32, 1.0) }
+
+/// Nothing painted: what is behind shows through.
+pub fn c_clear() -> ui.Color { c_bg().with_alpha(0.0) }
+
+pub fn say(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+    v.text_box(key, text, .Hug, .Hug, st)
+}
+
+priv fn centered(mut v: ui.View<Msg>, key: str, text: str, w: f32, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(size, face, .Center), color: .Some(color) })
+    v.text_box(key, text, .Fixed { pt: w }, .Hug, st)
+}
+
+/// Text centered on `(x, y)` inside a `v.stack`, with explicit box width `w`.
+priv fn pin_w(mut v: ui.View<Msg>, name: str, i: u64, text: str, x: f32, y: f32, w: f32, size: f32, face: u8, color: ui.Color) {
+    v.col_at(name, i, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x - w * 0.5, top: y - size * 0.62, right: 0.0, bottom: 0.0 } }) { mut v =>
+        centered(mut v, "t", text, w, size, face, color)
+    }
+}
+
+/// Text centered on `(x, y)` inside a `v.stack` (short 1–3 char labels).
+priv fn pin(mut v: ui.View<Msg>, name: str, i: u64, text: str, x: f32, y: f32, size: f32, face: u8, color: ui.Color) {
+    pin_w(mut v, name, i, text, x, y, 44.0, size, face, color)
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+priv fn pen(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
+
+priv fn disc(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color) {
+    c.line(pt(x - 0.01, y), pt(x + 0.01, y), pen(r * 2.0, ink))
+}
+
+pub fn cue_look(cue: Cue) -> (str, ui.Color) {
+    match cue {
+        .Nothing => ("", c_muted())
+        .Hit => ("", c_good())
+        .Early => ("Early", c_amber())
+        .OnBeat => ("On beat", c_good())
+        .Late => ("Late", c_amber())
+        .Missed => ("Missed", c_bad())
+    }
+}
+
+/// Letter steps above C0, and whether the note needs a sharp.
+priv fn staff_step(note: i64) -> (i64, bool) {
+    let steps: [i64; 12] = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6]
+    let pc = (note % 12).to_u64()
+    ((note / 12 - 1) * 7 + steps[pc], pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10)
+}

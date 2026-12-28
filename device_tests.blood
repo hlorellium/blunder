@@ -1,0 +1,30 @@
+namespace blunder
+
+test "muted input cannot begin recording" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("", [], Progress { done: [], best: [] }, Mic.of(4i32))
+        assert a.mic == .Muted
+        a.update(.ToggleRecord, 0.0)
+        assert !a.recorder.on
+        assert Mic.of(2i32).active() && Mic.Pretend.active()
+    }
+}
+
+test "changing input discards microphone evidence and preserves lesson counters" {
+    provide { std.sys.Host } {
+        let a = App.new("", [], Progress { done: [], best: [] }, .Listening)
+        a.ear.strums = 8
+        a.ear.engine = .Neural
+        a.ear.live.current = .Some(1)
+        a.ear.pitch = .Some(44.0)
+        a.ear.level = 0.3
+        a.ear.recent_len = 1
+        a.check.clip = [0.1]
+        a.check.taking = true
+        a.reset_input()
+        assert a.ear.live.current == .None && a.ear.pitch == .None
+        assert a.ear.level == 0.0 && a.ear.recent_len == 0
+        assert a.ear.strums == 8 && a.ear.engine == .Neural
+        assert !a.check.taking && a.check.clip.is_empty()
+    }
+}

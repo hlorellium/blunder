@@ -1,0 +1,98 @@
+namespace blunder
+
+/// Plays one second of `c` into the ear and the recorder, as the app does, while asked for chord `want`.
+priv fn play_into(mut r: Recorder, mut e: Ear, c: Chord, want: u64) {
+    let sound = strum(c, 0.6, 21)
+    let j = Judge { hearing: Hearing { strum: e.strums } }
+    let at: u64 = 0
+    while at < 48000 {
+        let n = std.num.min(800, sound.len() - at)
+        if n == 0 { break }
+        let readings = e.feed(sound.view_of()[at..at + n])
+        push_pcm16(mut r.pcm, sound.view_of()[at..at + n])
+        let judged = j.follow(e, readings, .Some(want))
+        r.follow(e, j.hearing.want)
+        if judged is .Some(got) { r.take(got) }
+        at += n
+    }
+}
+
+test "a recording keeps the sound and says how each strum went" {
+    provide { std.sys.MemFs } {
+        let e = Ear.new()
+        e.easy = false
+        let r = Recorder { on: true }
+        r.start("Em to Am", e)
+        let slack = shape(AM, false)
+        slack.frets[3] = 0
+        play_into(mut r, mut e, shape(AM, false), AM)
+        play_into(mut r, mut e, slack, AM)
+        play_into(mut r, mut e, shape(0, false), 0)
+        let samples = r.pcm.len() / 2
+        assert r.save("/h", "2026-12-26 11:40:03")?
+        let takes = load_takes("/h")
+        assert takes.len() == 1
+        let t = takes[0]
+        assert t.title == "Em to Am" && t.strums.len() == 3 && t.good() == 2
+        assert t.strums[0].good && !t.strums[1].good && t.strums[2].good
+        assert t.trouble() == .Some(("Am: The G rang open. Set finger 3 just behind fret 2.", 1))
+        assert t.chords() == [("Am", 1, 2), ("Em", 1, 1)]
+        assert read_wav_pcm16("/h/takes/${t.file}.wav")?.len() == samples
+    }
+}
+
+test "a strum cut off by the end isn't counted against the player" {
+    provide { std.sys.MemFs } {
+        let e = Ear.new()
+        e.easy = false
+        let r = Recorder { on: true }
+        r.start("Em to Am", e)
+        play_into(mut r, mut e, shape(0, false), 0)
+        let sound = strum(shape(AM, false), 0.4, 21)
+        let readings = e.feed(sound.view_of()[0..4800])
+        push_pcm16(mut r.pcm, sound.view_of()[0..4800])
+        assert readings > 0
+        r.follow(e, .Some(AM))
+        assert r.strums.len() == 2
+        assert r.save("/h", "2026-12-26 11:40:03")?
+        assert load_takes("/h")[0].strums.len() == 1
+    }
+}
+
+test "nothing is saved when nothing was played" {
+    provide { std.sys.MemFs } {
+        let r = Recorder { on: true }
+        r.start("Learn Em", Ear.new())
+        assert !r.save("/h", "2026-12-26 11:40:03")?
+        assert load_takes("/h").is_empty()
+    }
+}
+
+test "the guitar test files each strum under what was asked, and judges it" {
+    provide { std.sys.MemFs, Network } {
+        let e = Ear.new()
+        e.easy = false
+        let k = Check.new(e)
+        let quiet: Vec<f32> = Vec.filled(800, 0.0)
+        // The first seven prompts: Em right three times, a lifted finger twice, open strings twice.
+        for i in 0..7u64 {
+            let sound = strum(k.prompts[i].shape(), 0.4, 21 + i)
+            let at: u64 = 0
+            while k.at == i && at < 400000 {
+                let from = at
+                let chunk: Vec<f32> = quiet.clone()
+                if from >= 48000 { for j in 0..800u64 { if from - 48000 + j < sound.len() { chunk[j] = sound[from - 48000 + j] } } }
+                let _ = e.feed(chunk.view_of())
+                if k.hear(e, chunk.view_of(), 1.0 / 60.0) is .Some(clip) { k.keep("/h", clip)? }
+                at += 800
+            }
+        }
+        assert k.at == 7 && k.results.len() == 7
+        for r in k.results { assert r.judged_right(Engine.Strings.index()) }
+        assert std.sys.Fs.exists("/h/test-strums/full-Em_clean_2.wav")? && std.sys.Fs.exists("/h/test-strums/full-Em_wrong-open_1.wav")?
+        k.redo()?
+        assert k.at == 6 && !std.sys.Fs.exists("/h/test-strums/full-Em_wrong-open_1.wav")?
+        k.skip()
+        assert chord_name(k.prompts[k.at].chord) == "Am"
+    }
+}

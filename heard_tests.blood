@@ -1,0 +1,180 @@
+namespace blunder
+
+/// A strum of `ix` in which every string of the shape rings well, and no other.
+priv fn ringing(ix: u64) -> Heard {
+    let c = shape(ix, false)
+    let h = Heard { chord: ix, recognized: true, listening: Listening { enough: true, complete: true } }
+    for s in 0..6u64 {
+        if c.frets[s] < 0 { continue }
+        h.strings[s] = StringObservation { fret: .Some(c.frets[s]), presence: .Clear }
+    }
+    h
+}
+
+test "a strum is judged from its record alone, without any sound" {
+    let d = chord_index("D") ?? 0
+    assert ringing(d).judgement().verdict == .Clean
+    let over = ringing(d)
+    over.strings[1] = StringObservation { fret: .Some(0), presence: .Clear, onset: .Fresh }
+    let j = over.judgement()
+    assert j.verdict == .Partial && j.advice().focus == .Some(1) && j.say() == "You've got D. I hear the A too. Start on the D string."
+    // One that was ringing already isn't the player's strum.
+    over.strings[1].onset = .Lingering
+    assert over.judgement().verdict == .Clean
+    let slip = ringing(d)
+    slip.strings[3].fret = .Some(0)
+    assert slip.judgement().verdict == .Partial && slip.judgement().advice().issue() == .Open
+    slip.recognized = false
+    assert slip.judgement().verdict == .Wrong
+}
+
+test "a string that is hard to hear is mentioned, and nothing is said without enough to go by" {
+    let h = ringing(AM)
+    h.strings[3] = StringObservation { presence: .Faint }
+    let j = h.judgement()
+    assert j.verdict == .Clean && j.advice().issue() == .Faint && j.advice().focus == .Some(3)
+    h.strings[3] = StringObservation {}
+    assert h.judgement().advice().focus is .None
+    let nothing = Heard { chord: AM }
+    assert nothing.judgement().verdict == .Unsure
+    nothing.listening.open = true
+    assert nothing.judgement().verdict == .Wrong
+    nothing.listening.open = false
+    nothing.listening.candidate = .Some(0)
+    assert nothing.judgement().verdict == .Wrong && nothing.judgement().assessment.other == .Some(0)
+}
+
+test "two clear errors can suppress a tip but never buy a star" {
+    let h = ringing(C_MAJOR)
+    h.strings[1].fret = .Some(0)
+    h.strings[2].fret = .Some(3)
+    let j = h.judgement()
+    assert j.assessment.strings[1] == .Open && j.assessment.strings[2] == .Off(3)
+    assert j.advice().focus is .None && j.say() != ""
+    assert j.reason == .StringFault && j.verdict == .Partial && !j.earns_credit() && j.matches()
+    let p = Progress {}
+    p.remember_strum(j, 1)
+    assert p.chord_days[0].strums == 1 && p.chord_days[0].clean == 0 && p.chord_days[0].slips.len() == 2
+    let r = Recorder { strums: [TakeStrum { at_ms: 0, chord: "C", good: false, note: "" }] }
+    r.take(j)
+    assert r.strums[0].almost && !r.strums[0].good && r.strums[0].note == j.say()
+    h.recognized = false
+    assert h.judgement().verdict == .Unsure
+    h.strings[2] = StringObservation { presence: .Faint }
+    assert h.judgement().verdict == .Unsure && h.judgement().advice().focus is .None
+    h.listening.candidate = .Some(AM)
+    assert h.judgement().reason == .OtherChord
+    h.recognized = true
+    assert h.judgement().verdict == .Partial && h.judgement().advice().focus == .Some(1)
+}
+
+test "D keeps all six findings while the teacher mentions only the bass" {
+    let h = ringing(chord_index("D") ?? 2)
+    for s in 0..2u64 { h.strings[s] = StringObservation { fret: .Some(0), presence: .Clear, onset: .Fresh } }
+    h.strings[3].fret = .Some(0)
+    h.strings[5] = StringObservation { presence: .Faint, faded: true }
+    let j = h.judgement()
+    assert j.verdict == .Partial && j.advice().focus == .Some(0)
+    assert j.assessment.strings[1] == .Extra && j.assessment.strings[3] == .Open
+    assert j.assessment.strings[5] == .Faint && j.assessment.faded[5]
+    let p = Progress {}
+    p.remember_strum(j, 1)
+    let day = p.chord_days[0].clone()
+    assert day.slips.len() == 3 && day.slips[0].kind == .LowString && day.slips[1].kind == .RangOpen
+    assert !day.slips[2].sure && day.slips[2].kind == .NotHeard
+}
+
+test "an uncertain bass attack and an uncertain chord are different" {
+    let h = ringing(chord_index("D") ?? 2)
+    h.strings[1] = StringObservation { fret: .Some(0), presence: .Clear }
+    assert h.judgement().verdict == .Clean
+    h.strings[1].onset = .Fresh
+    for s in 3..6u64 { h.strings[s] = StringObservation {} }
+    assert h.judgement().verdict == .Unsure && h.judgement().advice().focus is .None
+    h.strings[1] = StringObservation {}
+    h.listening.enough = false
+    assert h.judgement().verdict == .Unsure
+}
+
+test "the same sound has the same note evidence under different targets" {
+    let e = Ear.new()
+    let _ = e.feed(strum(shape(AM, false), 0.4, 84))
+    let a = e.heard(AM, true)
+    let b = e.heard(C_MAJOR, false)
+    assert a.listening.enough && a.listening.candidate == b.listening.candidate
+    assert a.listening.open == b.listening.open && a.listening.levels == b.listening.levels
+    assert a.listening.at(39) == 0.0 && b.listening.at(72) == 0.0
+}
+
+test "a saved strum can be regraded independently of old decisions" {
+    let h = ringing(chord_index("D") ?? 2)
+    h.listening.candidate = .Some(AM)
+    h.listening.levels[5] = 0.75
+    h.strings[1] = StringObservation { fret: .Some(0), presence: .Clear, onset: .Fresh }
+    let t = std.json.decode<StrumTrace>(std.json.encode(h.trace("example", 200)))?
+    assert t.at_ms == 200 && t.findings[1] == "extra" && t.focus == .Some(1)
+    t.verdict = "clean"
+    t.findings = []
+    t.focus = .None
+    let .Some(again) = t.restore() else { assert false; return }
+    assert again.listening.candidate == .Some(AM) && again.listening.at(45) == 0.75
+    assert again.judgement().verdict == .Partial && again.judgement().advice().focus == .Some(1)
+    t.expected[1] = 0
+    assert t.restore() is .None
+    t.expected[1] = -1
+    t.strings = []
+    assert t.restore() is .None
+}
+
+test "practice waits for quality, songs wait for a match or follow the beat" {
+    assert AdvanceRule.CleanChord.accepts(.Judged(.Clean)) && !AdvanceRule.CleanChord.accepts(.Matched)
+    assert Mode.Wait.advance_rule().accepts(.Matched) && Mode.Wait.advance_rule().accepts(.Judged(.Partial))
+    assert !Mode.Wait.advance_rule().accepts(.Judged(.Wrong)) && !Mode.Wait.advance_rule().accepts(.Beat)
+    assert !Mode.Play.advance_rule().accepts(.Judged(.Clean)) && Mode.Play.advance_rule().accepts(.Beat)
+    let s = Session.of(parse_song("bpm: 60\nD | Am\n")?, false, .Play, 1.0)
+    s.running = true
+    s.beat = 3.9
+    s.take(Judgement { verdict: .Wrong })
+    s.tick(Ear.new(), 0, 0.2)
+    assert s.at == 1 && s.after() == .Some(AM)
+}
+
+test "late sustain updates the lesson once without charging a second attempt" {
+    let ix = chord_index("D") ?? 2
+    let h = ringing(ix)
+    h.strum = 1
+    h.strings[5].onset = .Fresh
+    let e = Ear.new()
+    e.strums = 1
+    e.stroke.frames = 3
+    e.stroke.late = 1
+    for f in 1..4u64 {
+        e.stroke.peak[f] = 1.0
+        e.stroke.bins[f * 512 + 25] = 0.8
+        e.stroke.bins[f * 512 + 63] = if f == 3 { 0.01 } else { 0.8 }
+    }
+    let j = Judge { observed: .Some(h), last: h.judgement() }
+    let l = Lesson.new(ix, false, e)
+    l.string = 6
+    l.take(j.last, [])
+    assert j.refine(e) && !j.refine(e)
+    assert j.last.verdict == .Clean && j.last.advice().faded && j.last.advice().focus == .Some(5)
+    l.refine(j.last, [])
+    assert l.strums == 1 && l.teaching.count == 1 && l.teaching.last().faded
+    e.stroke.peak[4] = 1.0
+    e.stroke.bins[4 * 512 + 25] = 0.6
+    e.stroke.bins[4 * 512 + 63] = 0.001
+    e.stroke.late = 2
+    assert j.refine(e)
+    let .Some(last) = j.observed else { assert false; return }
+    assert last.strings[5].retained_363 is .Some(_) && last.strings[5].retained_661 is .Some(_)
+    assert last.strings[5].sustain == .Faded
+    e.strums += 1
+    j.late = 0
+    assert !j.refine(e)
+    e.strums = 1
+    e.stroke.late = 1
+    e.stroke.bins[3 * 512 + 25] = 0.01
+    h.extend(e)
+    assert h.strings[5].sustain == .Unknown
+}

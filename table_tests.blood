@@ -1,0 +1,73 @@
+/// Picking a song up from the club table, and putting it back.
+namespace blunder
+
+priv fn table_app() -> App fails { BadSong } {
+    let one = parse_song("title: One\n[V]\nEm | D | Em | D")?
+    App.new("/nowhere", [Entry { slug: "one", path: "", song: move one, text: "" }], Progress { done: ["learn:Em"], best: [], song: "one" }, .Pretend)
+}
+
+test "a sheet picked up from the table opens there, and goes back there" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = table_app()?
+        a.update(.SetTab(.Songs), 0.0)
+        assert a.station() == .Table && !a.in_book()
+        a.update(.Open(.Song("one", false)), 0.0)
+        assert a.in_book() && a.station() == .Table && a.play.lifted
+        a.update(book_back(a), 0.0)
+        assert a.station() == .Table && a.screen == .Home
+        // The board is one press away, and from there the sheet leads back to it.
+        a.update(.Open(.Song("one", false)), 0.0)
+        a.update(.ToggleSongSheet, 0.0)
+        assert a.song_page() && a.station() != .Table
+        a.update(.ToggleSongSheet, 0.0)
+        a.update(book_back(a), 0.0)
+        assert a.song_page()
+    }
+}
+
+test "practising a passage looks up from the table to the guitar" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = table_app()?
+        a.update(.SetTab(.Songs), 0.0)
+        a.update(.Open(.Song("one", false)), 0.0)
+        a.update(.Book(.Section(1, 3)), 0.0)
+        a.update(.Book(.Practise), 0.0)
+        assert a.station() != .Table && a.song_page()
+        assert a.play.session.loop_start == .Some(1) && a.play.session.loop_end == .Some(3)
+        assert neck_frame(a, [0.0, 0.0, 800.0, 600.0], true).camera != AWAY_VIEW
+    }
+}
+
+test "the writing stays on the board until the cut, and is there again at once" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = table_app()?
+        a.update(.SetTab(.Songs), 0.0)
+        a.update(.Tick, 1.0 / 60.0)
+        // Nobody wipes the menu on the way out.
+        assert a.leaving() && a.written == .Studio && a.board_wipe == 1.0 && a.chalk_marks()[0] == BOARD_H
+        while a.at_board() { a.update(.Tick, 1.0 / 60.0) }
+        assert a.chalk_marks()[0] == 0.0 && a.lands(0) == 1.0 && a.light.paper == a.paper_light()
+        for _ in 0..60u64 { a.update(.Tick, 1.0 / 60.0) }
+        assert a.lands(20) == 0.0
+        // A sheet that is picked up doesn't land again.
+        a.update(.Open(.Song("one", false)), 0.0)
+        a.update(.Tick, 1.0 / 60.0)
+        assert a.station() == .Table && a.lands(0) == 0.0
+        a.update(.Go(.Home), 0.0)
+        assert a.at_board() && !a.leaving() && a.chalk_marks()[0] == BOARD_H && a.board_wipe == 1.0
+    }
+}
+
+test "the light lies on the paper only on the table, and less on a page to read" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = table_app()?
+        for _ in 0..120u64 { a.tick_light(1.0 / 60.0) }
+        assert a.light.paper < 0.01
+        a.update(.SetTab(.Songs), 0.0)
+        for _ in 0..120u64 { a.tick_light(1.0 / 60.0) }
+        assert a.light.paper > 0.95
+        a.update(.Open(.Song("one", false)), 0.0)
+        for _ in 0..120u64 { a.tick_light(1.0 / 60.0) }
+        assert a.light.paper > 0.4 && a.light.paper < 0.6
+    }
+}

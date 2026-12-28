@@ -1,0 +1,293 @@
+/// What Blunder remembers of a day's playing: for each chord, how its strums came out and what let them down; for
+/// each change, how long it took. It's kept in `Progress`, so that another day can be held against it.
+///
+/// This is part of coaching. It only gets judgements, and never the sound.
+namespace blunder
+
+@derive(std.Json, Copy, Eq)
+pub enum SlipKind {
+    /// The strum began on a string below the shape.
+    LowString
+    RangOpen
+    WrongFret
+    /// A string that couldn't be picked out. It may have rung all the same.
+    NotHeard
+}
+
+/// A recurring finding. Each strum contributes at most once to this count. `sure` is whether it was
+/// heard reliably. What isn't sure is kept for later, and nothing is claimed from it.
+@derive(std.Json, Copy)
+pub struct Slip { string: u64, kind: SlipKind, times: u64, sure: bool }
+
+/// One chord on one day. The easy shape and the full one are different things to play, so they are kept apart.
+@derive(std.Json)
+pub struct ChordDay {
+    chord: str
+    day: i64
+    easy: bool
+    /// Strums of this chord, clean or not. The others were some other chord, or too unclear to judge.
+    strums: u64 = 0
+    clean: u64 = 0
+    other: u64 = 0
+    unsure: u64 = 0
+    slips: Vec<Slip> = []
+}
+
+/// Where in a recording a slip can be heard, to hold a clean strum against.
+@derive(std.Json)
+pub struct Example { chord: str, easy: bool, slip: Slip, file: str, at_ms: u64 }
+
+/// One direction of a change on one day.
+@derive(std.Json)
+pub struct ChangeDay {
+    from: str
+    to: str
+    day: i64
+    easy: bool
+    /// How often it was made, and how often without a wrong strum on the way.
+    tries: u64 = 0
+    first: u64 = 0
+    /// From one clean chord to the next, in tenths of a second, in the order they were played.
+    tenths: Vec<u64> = []
+}
+
+/// A change that takes this many seconds was a pause.
+const PAUSE: f32 = 30.0
+/// Times kept for one direction on one day. It's plenty to tell how the day went.
+const TIMES_KEPT: u64 = 100
+
+priv fn Progress.chord_day(mut p: Progress, chord: str, day: i64, easy: bool) -> u64 {
+    for i in 0..p.chord_days.len() {
+        if p.chord_days[i].day == day && p.chord_days[i].easy == easy && p.chord_days[i].chord == chord { return i }
+    }
+    p.chord_days.push(ChordDay { chord: chord.clone(), day, easy })
+    p.chord_days.len() - 1
+}
+
+/// A diary entry for one finding, independent of the teacher's choice of words.
+pub fn Assessment.slip_at(a: Assessment, s: u64) -> Option<Slip> {
+    let kind = match a.strings[s] {
+        .Extra => SlipKind.LowString
+        .Open => SlipKind.RangOpen
+        .Off(_) => SlipKind.WrongFret
+        .Faint => SlipKind.NotHeard
+        _ => return .None
+    }
+    .Some(Slip { string: s, kind, times: 1, sure: kind != .NotHeard })
+}
+
+/// Recordings have room for one example. Prefer the bass boundary and
+/// definite fret errors, then a weak note. The diary keeps all findings.
+pub fn Judgement.slip(j: Judgement) -> Option<Slip> {
+    if !j.assessment.supported() { return .None }
+    let best: Option<Slip> = .None
+    for s in 0..6u64 {
+        let .Some(slip) = j.assessment.slip_at(s) else { continue }
+        if slip.kind == .LowString { return .Some(slip) }
+        if best is .Some(old) && (old.sure || !slip.sure) { continue }
+        best = .Some(slip)
+    }
+    best
+}
+
+/// Keeps how a strum came out.
+pub fn Progress.remember_strum(mut p: Progress, j: Judgement, day: i64) {
+    let i = p.chord_day(chord_key(j.chord), day, j.easy)
+    // A different chord says nothing about the strings of this one.
+    if j.verdict == .Wrong {
+        p.chord_days[i].other += 1
+        return
+    }
+    if j.verdict == .Unsure { p.chord_days[i].unsure += 1 } else { p.chord_days[i].strums += 1 }
+    if j.verdict == .Clean { p.chord_days[i].clean += 1 }
+    if !j.assessment.supported() { return }
+    let bass = false
+    for string in 0..6u64 {
+        let .Some(s) = j.assessment.slip_at(string) else { continue }
+        if j.verdict == .Unsure && s.sure { continue }
+        // Two extra bass strings are one overshoot, even in aggregate rates.
+        if s.kind == .LowString {
+            if bass { continue }
+            bass = true
+        }
+        p.keep_slip(i, s)
+    }
+}
+
+priv fn Progress.keep_slip(mut p: Progress, i: u64, s: Slip) {
+    for n in 0..p.chord_days[i].slips.len() {
+        let x = p.chord_days[i].slips[n]
+        if x.string == s.string && x.kind == s.kind && x.sure == s.sure { p.chord_days[i].slips[n].times += 1; return }
+    }
+    p.chord_days[i].slips.push(s)
+}
+
+/// Keeps a change that came out clean, `secs` after the chord before it. `first` is whether that took one strum.
+pub fn Progress.remember_change(mut p: Progress, from: u64, to: u64, easy: bool, first: bool, secs: f32, day: i64) {
+    let (a, b) = (chord_key(from), chord_key(to))
+    let at = p.change_days.len()
+    for i in 0..p.change_days.len() {
+        let c = p.change_days[i]
+        if c.day == day && c.easy == easy && c.from == a && c.to == b { at = i }
+    }
+    if at == p.change_days.len() { p.change_days.push(ChangeDay { from: a, to: b, day, easy }) }
+    p.change_days[at].tries += 1
+    if first { p.change_days[at].first += 1 }
+    if secs > 0.0 && secs < PAUSE && p.change_days[at].tenths.len() < TIMES_KEPT { p.change_days[at].tenths.push((secs * 10.0 + 0.5).to_u64()) }
+}
+
+/// One example of each slip is enough, and the oldest is the best one.
+pub fn Progress.keep_example(mut p: Progress, e: Example) {
+    for x in p.examples { if x.chord == e.chord && x.easy == e.easy && x.slip.same(e.slip) { return } }
+    p.examples.push(e.clone())
+}
+
+/// Which low string a strum began on doesn't matter.
+pub fn Slip.same(s: Slip, o: Slip) -> bool { s.kind == o.kind && (s.kind == .LowString || s.string == o.string) }
+
+/// Puts a day that was read from a file with the others. Of two for the same chord, the one with more in it stays.
+pub fn Progress.keep_chord_day(mut p: Progress, d: ChordDay) {
+    let i = p.chord_day(d.chord, d.day, d.easy)
+    let old = p.chord_days[i]
+    if d.strums + d.other + d.unsure >= old.strums + old.other + old.unsure { p.chord_days[i] = d.clone() }
+}
+
+pub fn Progress.keep_change_day(mut p: Progress, d: ChangeDay) {
+    for i in 0..p.change_days.len() {
+        let c = p.change_days[i]
+        if c.day == d.day && c.easy == d.easy && c.from == d.from && c.to == d.to {
+            if d.tries >= c.tries { p.change_days[i] = d.clone() }
+            return
+        }
+    }
+    p.change_days.push(d.clone())
+}
+
+/// Strums or changes a day needs before it's held against another.
+const ENOUGH_STRUMS: u64 = 6
+const ENOUGH_TIMES: u64 = 5
+
+priv fn days_ago(n: i64) -> str { if n == 1 { "yesterday" } else { "$n days ago" } }
+
+/// How often this slip was heard for sure. Which low string a strum began on doesn't matter.
+pub fn ChordDay.sure_of(d: ChordDay, kind: SlipKind, string: u64) -> u64 {
+    let n: u64 = 0
+    for s in d.slips { if s.sure && s.kind == kind && (kind == .LowString || s.string == string) { n += s.times } }
+    n
+}
+
+/// What got better about a chord since the last day there was enough of it, in words, or nothing. A few lucky strums
+/// are no progress: at the old rate there would have been at least three more of the slip today.
+pub fn Progress.better_chord(p: Progress, chord: str, easy: bool, day: i64) -> str {
+    let (said, _) = p.better_from(chord, easy, day, false)
+    said
+}
+
+/// The same with what it was about, held against the last day or the very `first`. Small steps add up, but that stays
+/// true day after day, so it is no news.
+pub fn Progress.better_from(p: Progress, chord: str, easy: bool, day: i64, first: bool) -> (str, Option<Slip>) {
+    let was: Option<u64> = .None
+    let now: Option<u64> = .None
+    for i in 0..p.chord_days.len() {
+        let d = p.chord_days[i]
+        if d.chord != chord || d.easy != easy { continue }
+        if d.day == day { now = .Some(i) }
+        if d.day >= day || d.strums < ENOUGH_STRUMS { continue }
+        if was is .Some(w) { if (p.chord_days[w].day > d.day) != first { continue } }
+        was = .Some(i)
+    }
+    let .Some(w) = was else { return ("", .None) }
+    let .Some(n) = now else { return ("", .None) }
+    let old = p.chord_days[w].clone()
+    let new = p.chord_days[n].clone()
+    let .Some(ix) = chord_of(chord) else { return ("", .None) }
+    let best = ""
+    let about: Option<Slip> = .None
+    let most: f32 = 0.0
+    for s in old.slips {
+        if !s.sure || s.string >= 6 { continue }
+        let before = old.sure_of(s.kind, s.string)
+        let today = new.sure_of(s.kind, s.string)
+        let rate = before.to_f32() / old.strums.to_f32()
+        let expected = rate * new.strums.to_f32()
+        let fewer = expected - today.to_f32()
+        if before > old.strums || before < 3 || rate < 0.3 || fewer < 3.0 || today.to_f32() * 2.0 > expected { continue }
+        if fewer <= most { continue }
+        most = fewer
+        let what = match s.kind {
+            .LowString => "you caught a low string"
+            .RangOpen => "the ${STRING_NAMES[s.string]} rang open"
+            .WrongFret => "the ${STRING_NAMES[s.string]} was on the wrong fret"
+            .NotHeard => continue
+        }
+        let then = if today == 0 { "Today not once in ${new.strums}." } else { "Today in $today of ${new.strums}." }
+        about = .Some(s)
+        best = "${if day - old.day == 1 { "Yesterday" } else { days_ago(day - old.day) }} $what in $before of ${old.strums} ${chord_name(ix)} strums. $then"
+    }
+    (best, about)
+}
+
+/// The time in the middle: half the changes were faster. A pause or two makes no difference to it.
+pub fn ChangeDay.typical(d: ChangeDay) -> u64 {
+    if d.tenths.is_empty() { return 0 }
+    let t = d.tenths.clone()
+    t.sort()
+    t[t.len() / 2]
+}
+
+/// How much faster one direction of a change got, in tenths of a second, and that in words.
+priv fn Progress.faster_way(p: Progress, from: str, to: str, easy: bool, day: i64) -> (u64, str) {
+    p.faster_from(from, to, easy, day, false)
+}
+
+pub fn Progress.faster_since_first(p: Progress, a: str, b: str, easy: bool, day: i64) -> str {
+    let (there, said) = p.faster_from(a, b, easy, day, true)
+    let (back, other) = p.faster_from(b, a, easy, day, true)
+    if back > there { other } else { said }
+}
+
+priv fn Progress.faster_from(p: Progress, from: str, to: str, easy: bool, day: i64, first: bool) -> (u64, str) {
+    let was: Option<u64> = .None
+    let now: Option<u64> = .None
+    for i in 0..p.change_days.len() {
+        let d = p.change_days[i]
+        if d.easy != easy || d.from != from || d.to != to || d.day > day || d.tenths.len() < ENOUGH_TIMES { continue }
+        if d.day == day { now = .Some(i); continue }
+        if was is .Some(w) { if (p.change_days[w].day > d.day) != first { continue } }
+        was = .Some(i)
+    }
+    let .Some(w) = was else { return (0, "") }
+    let .Some(n) = now else { return (0, "") }
+    let (old, new) = (p.change_days[w].typical(), p.change_days[n].typical())
+    // A fifth faster, and enough to feel.
+    if new * 5 > old * 4 || old < new + 4 { return (0, "") }
+    let .Some(x) = chord_of(from) else { return (0, "") }
+    let .Some(y) = chord_of(to) else { return (0, "") }
+    (old - new, "${chord_name(x)} to ${chord_name(y)}: ${old / 10}.${old % 10} seconds ${days_ago(day - p.change_days[w].day)}, ${new / 10}.${new % 10} today.")
+}
+
+/// What to say about a change that got faster since an earlier day: the direction that gained most, or nothing.
+pub fn Progress.faster_change(p: Progress, a: str, b: str, easy: bool, day: i64) -> str {
+    let (there, said) = p.faster_way(a, b, easy, day)
+    let (back, other) = p.faster_way(b, a, easy, day)
+    if back > there { other } else { said }
+}
+
+/// What got better today, for the end of the day: at most one chord and one change.
+pub fn Progress.better_today(p: Progress, easy: bool, day: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in p.chord_days {
+        if d.day != day || d.easy != easy { continue }
+        let said = p.better_chord(d.chord, easy, day)
+        if said != "" { out.push(said); break }
+    }
+    let most: u64 = 0
+    let best = ""
+    for d in p.change_days {
+        if d.day != day || d.easy != easy { continue }
+        let (gain, said) = p.faster_way(d.from, d.to, easy, day)
+        if gain > most { most = gain; best = said }
+    }
+    if best != "" { out.push(best) }
+    out
+}

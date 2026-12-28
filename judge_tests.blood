@@ -1,0 +1,133 @@
+namespace blunder
+
+/// Every judgement that `clips` lead to, with `want` asked for all along.
+priv fn judge_all(mut e: Ear, want: u64, clips: Vec<Vec<f32>>) -> Vec<Judgement> {
+    let j = Judge { hearing: Hearing { strum: e.strums } }
+    let out: Vec<Judgement> = []
+    for c in clips {
+        let at: u64 = 0
+        while at < c.len() {
+            let end = std.num.min(c.len(), at + 800)
+            let n = e.feed(c.view_of()[at..end])
+            if j.follow(e, n, .Some(want)) is .Some(got) { out.push(got) }
+            at = end
+        }
+    }
+    out
+}
+
+/// `c` with its low strings open.
+priv fn from_the_top(c: Chord) -> Chord {
+    let all = Chord { name: c.name.clone(), frets: c.frets, fingers: c.fingers, tip: "" }
+    for s in 0..6u64 { if all.frets[s] < 0 { all.frets[s] = 0 } }
+    all
+}
+
+test "a D with the A string is the chord, but not a clean one" {
+    let ix = chord_index("D") ?? 2
+    for engine_easy in [true, false] {
+        let e = Ear.new()
+        e.easy = engine_easy
+        let d = shape(ix, engine_easy)
+        let with_a = shape(ix, engine_easy)
+        with_a.frets[1] = 0
+        let got = judge_all(mut e, ix, [strum(with_a, 0.7, 5), strum(d, 0.7, 6)])
+        assert got.len() == 2
+        assert got[0].verdict == .Partial && got[0].assessment.strings[1] == .Extra
+        assert got[0].say() == "You've got D. I hear the A too. Start on the D string."
+        assert got[1].verdict == .Clean && got[1].say() == ""
+    }
+}
+
+test "a string that the easy shape only leaves out may ring" {
+    // The full A minor starts on the open A, so playing it is no mistake. The low E still is one.
+    let e = Ear.new()
+    e.easy = true
+    let full = judge_all(mut e, AM, [strum(shape(AM, false), 0.7, 5)])
+    assert full.len() == 1 && full[0].verdict == .Clean
+    let low = judge_all(mut e, AM, [strum(from_the_top(shape(AM, false)), 0.7, 6)])
+    assert low.len() == 1 && low[0].verdict == .Partial && low[0].assessment.strings[0] == .Extra
+}
+
+test "every basic chord played right is clean, and settles once" {
+    for ix in 0..BASICS {
+        for easy in [true, false] {
+            let e = Ear.new()
+            e.easy = easy
+            let got = judge_all(mut e, ix, [strum(shape(ix, easy), 1.2, 3)])
+            assert got.len() == 1 && got[0].verdict == .Clean && got[0].chord == ix
+        }
+    }
+}
+
+test "another chord is wrong, and a single string is nothing to be sure about" {
+    let e = Ear.new()
+    e.easy = false
+    let got = judge_all(mut e, AM, [strum(shape(chord_index("G") ?? 4, false), 0.9, 4)])
+    assert got.len() == 1 && got[0].verdict == .Wrong && got[0].say() != ""
+    let one = Ear.new()
+    let pluck = judge_all(mut one, AM, [render([(50.0, 0.0)], 0.9, 4)])
+    assert pluck.len() == 1 && pluck[0].verdict != .Clean && pluck[0].verdict != .Partial
+}
+
+test "a strum belongs to the chord that was up when it began" {
+    let e = Ear.new()
+    e.easy = false
+    let j = Judge { hearing: Hearing { strum: e.strums } }
+    let sound = strum(shape(AM, false), 0.7, 5)
+    let got: Vec<Judgement> = []
+    let at: u64 = 0
+    while at + 800 <= sound.len() {
+        let n = e.feed(sound.view_of()[at..at + 800])
+        // The next chord comes up while this one is still ringing.
+        let want = if at < 4800 { AM } else { 0u64 }
+        if j.follow(e, n, .Some(want)) is .Some(x) { got.push(x) }
+        at += 800
+    }
+    assert got.len() == 1 && got[0].chord == AM && got[0].verdict == .Clean
+}
+
+test "a drill waits for a clean D, and a song doesn't" {
+    let ix = chord_index("D") ?? 2
+    let slip = Judgement { strum: 1, chord: ix, verdict: .Partial }
+    slip.assessment.strings = [.Present; 6]
+    slip.assessment.strings[1] = .Extra
+    let d = Drill { a: ix, b: AM, changes: 2 }
+    assert !d.take(slip) && d.changes == 2 && d.now() == ix
+    let good = Judgement { strum: 2, chord: ix, verdict: .Clean }
+    assert !d.take(good) && d.changes == 3 && d.now() == AM
+    let s = Session.of(parse_song("D | Am | D | D\n")?, false, .Play, 1.0)
+    for _ in 0..2u64 { s.take(slip) }
+    assert s.slip_tip() == "" && s.wait_hint == ""
+    s.take(slip)
+    assert s.slip_tip() == "3 times in D: I hear the A too. Start on the D string."
+    s.restart(Ear.new())
+    assert s.slip_tip() == ""
+}
+
+test "a strum just ahead of the beat is meant for the next chord" {
+    let s = Session.of(parse_song("bpm: 60\nD | Am\n")?, false, .Play, 1.0)
+    s.running = true
+    s.beat = 3.0
+    assert s.after() == chord_index("D")
+    s.beat = 3.8
+    assert s.after() == .Some(AM)
+}
+
+test "a recording says that a chord was almost right" {
+    let ix = chord_index("D") ?? 2
+    let r = Recorder { on: true, strums: [TakeStrum { at_ms: 0, chord: "D", good: false, note: "" }], seen_strums: 7 }
+    let slip = Judgement { strum: 7, chord: ix, verdict: .Partial }
+    slip.assessment.strings = [.Present; 6]
+    slip.assessment.strings[1] = .Extra
+    r.take(slip)
+    assert !r.strums[0].good && r.strums[0].almost && r.strums[0].note == "I hear the A too. Start on the D string."
+    // A late judgement of another strum leaves this one alone.
+    r.take(Judgement { strum: 6, chord: ix, verdict: .Clean })
+    assert !r.strums[0].good
+    r.take(Judgement { strum: 7, chord: AM, verdict: .Wrong, assessment: Assessment { other: .Some(0) } })
+    assert !r.strums[0].almost && r.strums[0].note == "Sounded like Em"
+    // Recordings from before keep loading.
+    let old = std.json.decode<TakeStrum>("{\"at_ms\":5,\"chord\":\"D\",\"good\":true,\"note\":\"\"}")?
+    assert old.good && !old.almost
+}

@@ -1,0 +1,158 @@
+/// Getting progress back when its file is damaged. Months of practice shouldn't hang on one bad character, so the
+/// file is read piece by piece and only what can't be read is left out. What is missing then comes from the backup,
+/// a copy of the file made each time Blunder starts and can read all of it.
+///
+/// The damaged file is kept next to it as `progress-damaged-1.json`, and so on.
+namespace blunder
+
+priv fn progress_path(home: str) -> str { std.path.join(home, "progress.json") }
+pub fn backup_path(home: str) -> str { std.path.join(home, "progress-backup.json") }
+
+/// The progress to start with, and what to tell the player when something was wrong with it.
+pub fn recover_progress(home: str) -> (Progress, str) needs { std.sys.Fs } {
+    let path = progress_path(home)
+    // No file is a new player, or one who wants to start over.
+    if !(std.sys.Fs.exists(path) ?? true) { return (fresh_progress(), "") }
+    let bytes: Vec<u8> = std.sys.Fs.read(path) catch { _ => [] }
+    let text = std.text.from_utf8(bytes.slice(0, bytes.len())) catch { _ => "" }
+    let whole = read_as<Progress>(text)
+    if whole is .Some(p) {
+        let good = p.clone()
+        good.start_log()
+        // Without a backup everything still works, so this isn't worth a word.
+        std.sys.write_text(backup_path(home), text) catch { _ => {} }
+        return (good, "")
+    }
+    let old = std.sys.Fs.read(backup_path(home)) catch { _ => [] }
+    let p = salvage(bytes, salvage(old, Progress {}))
+    p.start_log()
+    let n: u64 = 1
+    while std.sys.Fs.exists(damaged_path(home, n)) ?? false { n += 1 }
+    // A file that can't even be read can still be moved out of the way.
+    let kept = try {
+        if bytes.is_empty() { std.sys.Fs.rename(path, damaged_path(home, n))? }
+        else { std.sys.Fs.write_atomic(damaged_path(home, n), bytes.view_of())? }
+        save_progress(home, p)?
+        true
+    } catch { _ => false }
+    let said = if p.done.is_empty() && p.log.is_empty() { "I couldn't read your progress." } else { "Your progress file was damaged. I got back what I could." }
+    (p, if kept { "$said The old file is kept." } else { said })
+}
+
+pub fn damaged_path(home: str, n: u64) -> str { std.path.join(home, "progress-damaged-$n.json") }
+
+priv fn fresh_progress() -> Progress { let p = Progress {}; p.start_log(); p }
+
+/// Everything in `b` that can be read, added to `into`.
+pub fn salvage(b: Vec<u8>, into: Progress) -> Progress {
+    let p = into.clone()
+    for t in items(b, "done") { if read_as<str>(t) is .Some(id) { let _ = p.finish(id) } }
+    for t in items(b, "best") { if read_as<Best>(t) is .Some(x) { p.score(x.song, x.percent) } }
+    for t in items(b, "best_changes") { if read_as<Best>(t) is .Some(x) { let _ = p.record_changes(x.song, x.percent) } }
+    for t in items(b, "log") {
+        let went = read_as<Went>(t)
+        if went is .Some(w) { p.note(w.id, w.day, w.well) }
+    }
+    for t in items(b, "chord_days") {
+        let day = read_as<ChordDay>(t)
+        if day is .Some(d) { p.keep_chord_day(d) }
+    }
+    for t in items(b, "change_days") {
+        let day = read_as<ChangeDay>(t)
+        if day is .Some(d) { p.keep_change_day(d) }
+    }
+    if value(b, "full") is .Some(t) { p.full = read_as<bool>(t) ?? p.full }
+    for t in items(b, "examples") {
+        let one = read_as<Example>(t)
+        if one is .Some(e) { p.keep_example(e) }
+    }
+    for t in items(b, "play_days") {
+        let day = read_as<PlayDay>(t)
+        if day is .Some(d) { p.keep_play_day(d.day, d.secs) }
+    }
+    if value(b, "relistened") is .Some(t) { p.relistened = read_as<bool>(t) ?? p.relistened }
+    if value(b, "tapes_off") is .Some(t) { p.tapes_off = read_as<bool>(t) ?? p.tapes_off }
+    if value(b, "club_off") is .Some(t) { p.club_off = read_as<bool>(t) ?? p.club_off }
+    if value(b, "song") is .Some(t) { p.song = read_as<str>(t) ?? p.song }
+    if value(b, "plan") is .Some(t) {
+        let plan = read_as<DayPlan>(t)
+        if plan is .Some(d) { p.plan = d.clone() }
+    }
+    p
+}
+
+pub fn read_as<T: std.Json>(t: str) -> Option<T> {
+    let v = std.json.decode<T>(t) catch { _ => return .None }
+    .Some(move v)
+}
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == ',' || c == ':' }
+
+priv fn skip_blank(b: Vec<u8>, at: u64) -> u64 {
+    let i = at
+    while i < b.len() && blank(b[i]) { i += 1 }
+    i
+}
+
+/// Where the JSON value that starts at `at` ends. None when the file stops first.
+priv fn value_end(b: Vec<u8>, at: u64) -> Option<u64> {
+    let depth: u64 = 0
+    let quoted = false
+    let i = at
+    while i < b.len() {
+        let c = b[i]
+        if quoted {
+            if c == '\\' { i += 1 }
+            else if c == '"' { quoted = false; if depth == 0 { return .Some(i + 1) } }
+        } else if c == '"' { quoted = true }
+        else if c == '[' || c == '{' { depth += 1 }
+        else if c == ']' || c == '}' {
+            if depth == 0 { return .Some(i) }
+            depth -= 1
+            if depth == 0 { return .Some(i + 1) }
+        } else if depth == 0 && blank(c) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn text_of(b: Vec<u8>, from: u64, to: u64) -> str { std.text.from_utf8(b.slice(from, to)) catch { _ => "" } }
+
+/// Where the value of `name` starts, in the outermost object.
+priv fn field(b: Vec<u8>, name: str) -> Option<u64> {
+    let i = skip_blank(b, 0)
+    if i >= b.len() || b[i] != '{' { return .None }
+    i += 1
+    loop {
+        i = skip_blank(b, i)
+        if i >= b.len() || b[i] != '"' { return .None }
+        let .Some(key_end) = value_end(b, i) else { return .None }
+        let here = text_of(b, i, key_end) == "\"$name\""
+        i = skip_blank(b, key_end)
+        if i >= b.len() { return .None }
+        if here { return .Some(i) }
+        let .Some(next) = value_end(b, i) else { return .None }
+        i = next
+    }
+}
+
+priv fn value(b: Vec<u8>, name: str) -> Option<str> {
+    let .Some(at) = field(b, name) else { return .None }
+    let .Some(end) = value_end(b, at) else { return .None }
+    .Some(text_of(b, at, end))
+}
+
+/// The things in the list `name`, up to where it ends or breaks off.
+priv fn items(b: Vec<u8>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(at) = field(b, name) else { return out }
+    if b[at] != '[' { return out }
+    let i = at + 1
+    loop {
+        i = skip_blank(b, i)
+        if i >= b.len() || b[i] == ']' || b[i] == '}' { return out }
+        let .Some(end) = value_end(b, i) else { return out }
+        out.push(text_of(b, i, end))
+        i = end
+    }
+}

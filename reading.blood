@@ -1,0 +1,649 @@
+/// Learning a tune from sheet music, a bit at a time: the notes of a line, each bar with the first note of the next
+/// one, and then the whole line. Every bit is heard, found without a beat, and played in time. A tune the player
+/// knows is played from the book (song_notes.blood).
+namespace blunder
+
+/// One thing to learn.
+@derive(Copy, Eq)
+pub enum TuneBit { Notes(u64), Bar(u64), Line(u64) }
+
+/// Whose turn it is. In `Ready` the tune may start with either: Blunder, when asked, or the player, by just playing.
+@derive(Copy, Eq)
+pub enum Turn { Ready, Hear, Find, Beat, Over }
+
+@derive(Copy)
+pub enum ReadAction {
+    /// Learn the tune of the song that is open.
+    Learn
+    Pick(u64), Hear, Again, Next, Stop
+    Letters(bool)
+    /// Hear one note of the page, by its place on it, and see where it is.
+    Note(u64)
+    /// The song's chords instead, or the whole tune from the book.
+    Chords, Book
+}
+
+/// How many bars are on a line.
+pub const LINE_BARS: u64 = 4
+/// Readings that a wrong note has to hold before anything is said about it. The one before may still be ringing.
+const WRONG_FOR: u64 = 8
+/// The share of a line to get right for it to count as learned.
+pub const LINE_WELL: u64 = 60
+
+pub struct Reading {
+    lines: Vec<(u64, u64)> = []
+    bits: Vec<TuneBit> = []
+    at: u64 = 0
+    turn: Turn = .Ready
+    session: Session = Session {}
+    /// What is on the paper, and which of it each target of the session is.
+    page: Vec<Tone> = []
+    asked: Vec<u64> = []
+    letters: bool = false
+    /// Notes that went wrong, which show their letter from then on.
+    helped: Vec<u64> = []
+    /// The wrong note that was heard for the target it was heard at.
+    wrong: Option<i64> = .None
+    hearing: Option<i64> = .None
+    held: u64 = 0
+    /// The note that was pressed, by its place on the page.
+    pressed: Option<u64> = .None
+    /// Times the bit was played in time since it was opened.
+    rounds: u64 = 0
+    slot: i64 = -100
+}
+
+/// The lines of a tune: up to four bars, and a new one where a section starts. Lines without a note are left out.
+pub fn tune_lines(song: Song) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for (_, start, end) in sections_of(song) {
+        let from = start
+        while from < end {
+            let to = std.num.min(from + LINE_BARS, end)
+            if song.notes_in(from, to) > 0 { out.push((from, to)) }
+            from = to
+        }
+    }
+    out
+}
+
+pub fn Song.notes_in(song: Song, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for t in song.tones { if t.note >= 0 && t.bar >= from && t.bar < to { n += 1 } }
+    n
+}
+
+/// Whether two bars are played the same.
+priv fn Song.same_bar(song: Song, a: u64, b: u64) -> bool {
+    let x: Vec<Tone> = []
+    let y: Vec<Tone> = []
+    for t in song.tones { if t.bar == a { x.push(t) }; if t.bar == b { y.push(t) } }
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if x[i].note != y[i].note || x[i].beats != y[i].beats { return false } }
+    true
+}
+
+/// The different notes of some bars, from low to high.
+priv fn Song.pitches(song: Song, from: u64, to: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for t in song.tones { if t.note >= 0 && t.bar >= from && t.bar < to && !out.contains(t.note) { out.push(t.note) } }
+    out.sort()
+    out
+}
+
+/// The notes a line brings that no line before it had.
+priv fn new_notes(song: Song, lines: Vec<(u64, u64)>, line: u64) -> Vec<i64> {
+    let (from, to) = lines[line]
+    let out: Vec<i64> = []
+    for n in song.pitches(from, to) {
+        let old = false
+        for i in 0..line { let (f, t) = lines[i]; if song.pitches(f, t).contains(n) { old = true } }
+        if !old { out.push(n) }
+    }
+    out
+}
+
+/// What there is to learn, in order. A bar that came before is known, so a line that repeats is only played.
+pub fn tune_bits(song: Song, lines: Vec<(u64, u64)>) -> Vec<TuneBit> {
+    let out: Vec<TuneBit> = []
+    let seen: Vec<u64> = []
+    for i in 0..lines.len() {
+        let (from, to) = lines[i]
+        if !new_notes(song, lines, i).is_empty() { out.push(.Notes(i)) }
+        for b in from..to {
+            if song.notes_in(b, b + 1) == 0 { continue }
+            let old = false
+            for s in seen { if song.same_bar(s, b) { old = true } }
+            // A line of one bar is that bar.
+            if !old { seen.push(b); if to - from > 1 { out.push(.Bar(b)) } }
+        }
+        out.push(.Line(i))
+    }
+    out
+}
+
+pub fn Reading.of(song: Song) -> Reading {
+    let lines = tune_lines(song)
+    let bits = tune_bits(song, lines)
+    Reading { lines: move lines, bits: move bits }
+}
+
+pub fn Reading.bit(r: Reading) -> TuneBit { if r.at < r.bits.len() { r.bits[r.at] } else { .Line(0) } }
+
+/// The line that a bit is on.
+pub fn Reading.line_of(r: Reading, b: TuneBit) -> u64 {
+    match b {
+        .Notes(i) => i
+        .Line(i) => i
+        .Bar(bar) => {
+            for i in 0..r.lines.len() { let (from, to) = r.lines[i]; if bar >= from && bar < to { return i } }
+            0
+        }
+    }
+}
+
+/// Whether the player or Blunder is playing in time, so nothing on the page may make a sound of its own.
+pub fn Reading.moving(r: Reading) -> bool { r.turn == .Hear || r.turn == .Beat }
+
+/// Slow enough to read: about a note a second, and never faster than the book plays it at first.
+priv fn slow_speed(song: Song) -> f32 { std.num.clamp(56.0 / std.num.max(song.bpm, 1.0), 0.35, 0.7) }
+
+/// Puts bit `at` on the page and gets ready to play it.
+pub fn Reading.show(mut r: Reading, song: Song, at: u64, ear: Ear) {
+    if r.bits.is_empty() { return }
+    r.at = std.num.min(at, r.bits.len() - 1)
+    r.page = []
+    r.asked = []
+    r.helped = []
+    r.pressed = .None
+    r.rounds = 0
+    match r.bit() {
+        .Notes(line) => {
+            let i: u64 = 0
+            for n in new_notes(song, r.lines, line) {
+                r.page.push(Tone { note: n, beat: i.to_f32(), beats: 1.0, bar: 0 })
+                r.asked.push(i)
+                i += 1
+            }
+        }
+        _ => {
+            let (from, to) = r.lines[r.line_of(r.bit())]
+            for t in song.tones { if t.bar >= from && t.bar < to { r.page.push(t) } }
+            let next = false
+            for i in 0..r.page.len() {
+                let t = r.page[i]
+                if r.bit() is .Bar(b) {
+                    // The first note of the next bar comes along, so that the bars join up later.
+                    let first = t.bar == b + 1 && !next
+                    if t.bar == b + 1 { next = true }
+                    if t.bar != b && !first { continue }
+                }
+                if t.note >= 0 { r.asked.push(i) }
+            }
+        }
+    }
+    r.begin(song, .Ready, ear)
+}
+
+/// Starts a turn from the first note.
+pub fn Reading.begin(mut r: Reading, song: Song, turn: Turn, ear: Ear) {
+    r.turn = turn
+    r.wrong = .None
+    r.hearing = .None
+    r.held = 0
+    r.slot = -100
+    if turn == .Over { r.session.running = false; return }
+    let s = Session { bpm: song.bpm, meter: song.meter, speed: slow_speed(song), mode: match turn { .Hear => .Listen, .Beat => .Play, _ => .Wait } }
+    let zero = r.zero(song.meter)
+    for i in r.asked {
+        let t = r.page[i]
+        // Of the next bar's note only the start matters.
+        let beats = if r.bit() is .Bar(b) && t.bar != b { std.num.min(t.beats, 1.0) } else { t.beats }
+        s.targets.push(Target { beat: t.beat - zero, beats, bar: t.bar, chord: 0, note: .Some(t.note) })
+        s.total = t.beat - zero + beats
+    }
+    s.marks = Vec.filled(s.targets.len(), Mark.Open)
+    s.theirs = Vec.filled(s.targets.len(), false)
+    s.restart(ear)
+    // Blunder doesn't count itself in.
+    if turn == .Hear { s.beat = -0.4 }
+    r.session = move s
+}
+
+/// The beat of the song where the session's beat 0 is.
+pub fn Reading.zero(r: Reading, m: Meter) -> f32 {
+    match r.bit() {
+        .Notes(_) => 0.0
+        .Bar(b) => m.start(b)
+        .Line(i) => m.start(r.lines[i].0)
+    }
+}
+
+/// The note to look at now, by its place on the page: the one that was pressed, or the one to play. In time the hand
+/// goes to a note a little before it's due.
+pub fn Reading.shown(r: Reading) -> Option<u64> {
+    if r.pressed is .Some(i) { return .Some(i) }
+    let s = r.session
+    if r.asked.is_empty() || r.turn == .Over { return .None }
+    let at = std.num.min(s.at, r.asked.len() - 1)
+    if r.moving() && at + 1 < r.asked.len() {
+        let now = s.targets[at]
+        if s.beat >= now.beat && s.targets[at + 1].beat - s.beat < std.num.min(0.3, now.beats * 0.4) { at += 1 }
+    }
+    .Some(r.asked[at])
+}
+
+/// How the note at `i` on the page went in this turn.
+pub fn Reading.mark(r: Reading, i: u64) -> Mark {
+    if r.turn == .Hear || r.turn == .Ready { return .Open }
+    for k in 0..r.asked.len() { if r.asked[k] == i && k < r.session.marks.len() { return r.session.marks[k] } }
+    .Open
+}
+
+pub fn Reading.lettered(r: Reading, i: u64) -> bool { r.letters || r.helped.contains(i) || r.pressed == .Some(i) || r.bit() is .Notes(_) }
+
+priv fn Reading.help(mut r: Reading, i: u64) { if !r.helped.contains(i) { r.helped.push(i) } }
+
+/// Listens for a clear note that isn't the one asked for.
+pub fn Reading.notice(mut r: Reading, ear: Ear, readings: u64) {
+    let s = r.session
+    if readings == 0 || s.at >= s.targets.len() { return }
+    if ear.strums <= s.seen_strums { r.hearing = .None; r.held = 0; return }
+    let want = s.targets[s.at].note ?? 0
+    let now: Option<i64> = .None
+    if ear.pitch is .Some(p) && ear.clarity >= 0.8 && ear.level >= ear.quiet() {
+        let n = std.f32.floor(p + 0.5)
+        if (p - n).abs() < 0.35 { now = .Some(n.to_i64()) }
+    }
+    if now is .None || now == .Some(want) { r.hearing = now; r.held = 0; return }
+    if now != r.hearing { r.hearing = now; r.held = 0 }
+    r.held += readings
+    if r.held < WRONG_FOR { return }
+    r.wrong = now
+    r.help(r.asked[s.at])
+}
+
+/// Which finger plays a fret where the hand rests at the first four, one finger to a fret.
+pub fn finger_at(fret: i64) -> u8 { if fret <= 0 { 0u8 } else { std.num.min(fret, 4).to_u8() } }
+
+const FINGERS: [str; 5] = ["no", "first", "second", "third", "little"]
+const NUMBERS: [str; 11] = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+
+pub fn number_word(n: u64) -> str { if n < 11 { NUMBERS[n].clone() } else { "$n" } }
+
+/// "F sharp", the way it's said.
+pub fn said_note(note: i64) -> str {
+    let name = note_name(note)
+    let at = name.find("#") ?? name.len()
+    if at < name.len() { return "${part(name, 0, at)} sharp" }
+    if name.len() == 2 && name.ends_with("b") { return "${part(name, 0, 1)} flat" }
+    name
+}
+
+/// The strings by the names a beginner tells them apart by.
+priv fn string_word(s: u64) -> str { match s { 0 => "low E", 5 => "high E", _ => STRING_NAMES[s].clone() } }
+
+/// "G: high E string, fret 3, third finger"
+pub fn where_is(note: i64) -> str {
+    let (s, fret) = place(note)
+    let how = if fret == 0 { "open" } else { "fret $fret, ${FINGERS[finger_at(fret).to_u64()]} finger" }
+    "${said_note(note)}: ${string_word(s)} string, $how"
+}
+
+/// How to get from the note that was played to the one on the page.
+pub fn way_to(note: i64, heard: i64) -> str {
+    let (s, fret) = place(note)
+    let (hs, hf) = place(heard)
+    let name = said_note(note)
+    if (note - heard) % 12 == 0 { return "This $name is on the ${string_word(s)} string, ${if fret == 0 { "open" } else { "fret $fret" }}." }
+    if fret == 0 { return if hs == s { "$name is the same string with no finger on it." } else { "$name is the open ${string_word(s)} string." } }
+    let under = "under your ${FINGERS[finger_at(fret).to_u64()]} finger"
+    if hs != s { return "$name is on the ${string_word(s)} string, fret $fret, $under." }
+    let by = fret - hf
+    let far = by.abs()
+    "$name is ${number_word(far.to_u64()).lower()} ${if far == 1 { "fret" } else { "frets" }} ${if by > 0 { "higher" } else { "lower" }}, $under."
+}
+
+/// A sign on the staff that needs a word the first time it matters.
+priv fn sign_of(t: Tone) -> u64 {
+    if t.note < 0 { return 1 }
+    if t.beats == 1.5 || t.beats == 3.0 { return 2 }
+    if t.beats >= 4.0 { return 3 }
+    if t.beats == 2.0 { return 4 }
+    if t.beats < 1.0 { return 5 }
+    let name = note_name(t.note)
+    if name.contains("#") || name.len() == 2 { 6 } else { 0 }
+}
+
+priv fn sign_words(t: Tone) -> str {
+    match sign_of(t) {
+        1 => "The squiggle or the small block is a silence."
+        2 => if t.beats == 3.0 { "The dot makes the hollow note ring for three beats." } else { "The dot holds the ${said_note(t.note)} a little longer." }
+        3 => "The hollow note without a stem rings for four beats."
+        4 => "The hollow note rings for two beats."
+        5 => "A note with a little flag is quick."
+        6 => "The # makes it ${said_note(t.note)}, one fret higher."
+        _ => ""
+    }
+}
+
+/// What is new to read in bar `b`: the signs no bar before it had, two at most.
+priv fn sign_hint(song: Song, b: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    let told: Vec<u64> = [0]
+    for t in song.tones { if t.bar < b { let k = sign_of(t); if !told.contains(k) { told.push(k) } } }
+    // A flag comes along with a dot, and the dot is the harder of the two.
+    for t in song.tones {
+        let k = sign_of(t)
+        if t.bar != b || told.contains(k) || n == 2 || (k == 5 && n > 0) { continue }
+        told.push(k)
+        if n > 0 { out.push(" ") }
+        out.push(sign_words(t))
+        n += 1
+    }
+    out
+}
+
+/// How a bar of three notes goes, when that says it best.
+priv fn bar_song(song: Song, b: u64) -> str {
+    let t: Vec<f32> = []
+    for x in song.tones { if x.bar == b { t.push(x.beats) } }
+    if t.len() != 3 { return "" }
+    if t[0] > t[1] && t[2] > t[1] { "Long, short, long." } else if t[0] == t[1] && t[2] > t[1] { "Short, short, long." } else { "" }
+}
+
+/// Which fingers the notes take: "Your first finger plays fret 1, your third plays fret 3."
+priv fn finger_hint(notes: Vec<Tone>) -> (u64, str) {
+    let frets: Vec<i64> = []
+    for t in notes { let (_, f) = place(t.note); if f > 0 && !frets.contains(f) { frets.push(f) } }
+    frets.sort()
+    let used: Vec<u8> = []
+    let out = ""
+    for f in frets {
+        let k = finger_at(f)
+        if used.contains(k) { continue }
+        used.push(k)
+        if out != "" { out.push(", ") }
+        out.push(if out == "" { "Your ${FINGERS[k.to_u64()]} finger plays fret $f" } else { "your ${FINGERS[k.to_u64()]} plays fret $f" })
+    }
+    if out != "" { out.push(".") }
+    (used.len(), out)
+}
+
+/// What a bit is called.
+pub fn Reading.bit_name(r: Reading, b: TuneBit) -> str {
+    match b {
+        .Notes(_) => "The notes"
+        .Bar(bar) => "Bar ${bar + 1}"
+        .Line(i) => if r.lines.len() == 1 { "The whole tune" } else { "The whole line" }
+    }
+}
+
+/// The bar of a line where the most notes were missed.
+pub fn Reading.hard_bar(r: Reading) -> Option<u64> {
+    let out: Option<u64> = .None
+    let most: u64 = 0
+    for t in r.session.targets {
+        let n: u64 = 0
+        for i in 0..r.session.targets.len() { if r.session.targets[i].bar == t.bar && r.session.marks[i] == .Missed { n += 1 } }
+        if n > most { most = n; out = .Some(t.bar) }
+    }
+    out
+}
+
+/// The bit that teaches a bar: its own, or that of the bar before it that goes the same.
+pub fn Reading.bit_for(r: Reading, song: Song, bar: u64) -> Option<u64> {
+    for i in 0..r.bits.len() { if r.bits[i] is .Bar(b) { if b == bar || song.same_bar(b, bar) { return .Some(i) } } }
+    .None
+}
+
+/// The two lines on the paper: what to do, and a word of help with it.
+pub fn Reading.words(r: Reading, song: Song) -> (str, str) {
+    let s = r.session
+    if r.wrong is .Some(h) && s.at < s.targets.len() { return ("That was ${said_note(h)}.", way_to(s.targets[s.at].note ?? 0, h)) }
+    let bit = r.bit()
+    match r.turn {
+        .Ready => match bit {
+            .Notes(i) => {
+                let n = r.page.len()
+                let (k, _) = finger_hint(r.page)
+                let notes = if i > 0 { "${number_word(n)} new ${if n == 1 { "note" } else { "notes" }}" } else { "${number_word(n)} ${if n == 1 { "note" } else { "notes" }}" }
+                let fingers = if k == 0 { "no fingers needed" } else { "${number_word(k).lower()} ${if k == 1 { "finger" } else { "fingers" }}" }
+                ("$notes, $fingers.", if n == 1 { "Press it to hear it and see where it lives. Then play it." } else { "Press one to hear it and see where it lives. Then play them, from low to high." })
+            }
+            .Bar(b) => {
+                let shape = bar_song(song, b)
+                let more = r.asked.len() > song.notes_in(b, b + 1)
+                let hint = sign_hint(song, b)
+                (if shape != "" { shape } else if more { "Bar ${b + 1}, and one more note." } else { "Bar ${b + 1}." },
+                 if hint != "" { hint } else if b == r.lines[0].0 { "Notes higher on the page sound higher." } else { "It starts on the note you just reached." })
+            }
+            .Line(i) => ("The whole line, with the club.", "They keep the time. You are the tune.")
+        }
+        .Hear => ("Listen first.", "Follow the notes with your eyes.")
+        .Find => if bit is .Notes(_) { (if s.targets.len() == 1 { "Your turn." } else { "Your turn, from low to high." }, if s.at < s.targets.len() { where_is(s.targets[s.at].note ?? 0) } else { "" }) } else { ("Your turn. No beat yet.", "Take each note when you find it.") }
+        .Beat => if s.beat < 0.0 {
+                let n = s.meter.taps(-s.beat)
+                (if bit is .Line(_) { "Ready in $n. You are the tune." } else if r.rounds > 0 { "Once more, in $n." } else { "Now with the beat, in $n." }, if bit is .Bar(b) { bar_song(song, b) } else { "" })
+            } else { (if bit is .Line(_) { "You are the tune." } else if r.rounds > 0 { "Once more." } else { "Now with the beat." }, if bit is .Bar(b) { bar_song(song, b) } else { "" }) }
+        .Over => r.verdict(song)
+    }
+}
+
+/// What to say when a bit is over.
+priv fn Reading.verdict(r: Reading, song: Song) -> (str, str) {
+    let s = r.session
+    let (good, all) = (s.count(.Good), s.targets.len())
+    match r.bit() {
+        .Notes(i) => { let (_, hint) = finger_hint(r.page); (if i == 0 { "Those are all the notes of this line." } else { "Now you know those too." }, hint) }
+        .Bar(b) => {
+            if good < all {
+                for k in 0..all { if s.marks[k] == .Missed { return ("Nearly. The ${said_note(s.targets[k].note ?? 0)} got away.", "Play it again, or go on: it comes back in the whole line.") } }
+            }
+            ("You read that from the page.", if r.asked.len() > song.notes_in(b, b + 1) { "The last note is where bar ${b + 2} begins." } else { "Now put the bars in a row." })
+        }
+        .Line(_) => {
+            let hard = if r.hard_bar() is .Some(b) { "Bar ${b + 1} was the hard one." } else { "" }
+            let tip = s.timing_tip()
+            if good == all { ("You read a tune, and it sounded like one.", if tip != "" { tip } else { "All $all notes." }) }
+            else if s.percent() >= 80 { ("You read a tune, and it sounded like one.", "$good of $all notes. $hard") }
+            else if s.percent() >= LINE_WELL { ("You kept the tune going.", "$good of $all notes. $hard") }
+            else { ("That line isn't there yet.", "$hard Take it on its own, then come back.") }
+        }
+    }
+}
+
+/// Whether the player can read the whole tune. A song that is only a tune and was played through counts too.
+pub fn App.knows_tune(a: App, i: u64) -> bool {
+    let e = a.songs[i]
+    a.progress.has("read:${e.slug}") || (e.song.hits.is_empty() && a.progress.has("song:${e.slug}"))
+}
+
+/// Whether a line was played well, this day or another.
+pub fn App.line_read(a: App, line: u64) -> bool { a.progress.has("read:${a.songs[a.play.song].slug}:$line") }
+
+/// Opens the lesson for the tune of song `i`, at the first line that isn't learned.
+pub fn App.open_reading(mut a: App, i: u64) {
+    let letters = a.reading.letters
+    a.play.song = i
+    a.play.session.running = false
+    a.play.staged = false
+    a.play.sheet = false
+    a.play.lifted = false
+    a.screen = .Reading
+    a.reading = Reading.of(a.songs[i].song)
+    a.reading.letters = letters
+    let at: u64 = 0
+    for k in 0..a.reading.bits.len() {
+        if a.reading.bits[k] is .Line(n) { if !a.line_read(n) { break }; at = k + 1 }
+    }
+    a.reading.show(a.songs[i].song, if at < a.reading.bits.len() { at } else { 0 }, a.ear)
+}
+
+priv fn App.turn_to(mut a: App, turn: Turn) {
+    a.band.silence()
+    a.reading.pressed = .None
+    a.reading.begin(a.songs[a.play.song].song, turn, a.ear)
+}
+
+pub fn App.read_action(mut a: App, act: ReadAction) {
+    if act is .Learn {
+        a.leave_screen()
+        a.daily.active = false
+        a.play.clear_piece()
+        a.open_reading(a.play.song)
+        return
+    }
+    if a.screen != .Reading { return }
+    match act {
+        .Learn => {}
+        .Pick(i) => { a.band.silence(); a.reading.show(a.songs[a.play.song].song, i, a.ear) }
+        .Hear => a.turn_to(.Hear)
+        // A line is played in time. Everything else starts with finding the notes.
+        .Again => { a.reading.rounds = 0; a.turn_to(if a.reading.bit() is .Line(_) { .Beat } else { .Find }) }
+        .Next => {
+            if a.reading.at + 1 < a.reading.bits.len() { a.band.silence(); a.reading.show(a.songs[a.play.song].song, a.reading.at + 1, a.ear) }
+            else { a.read_from_book() }
+        }
+        .Stop => a.turn_to(.Ready)
+        .Letters(on) => a.reading.letters = on
+        .Note(i) => if i < a.reading.page.len() && a.reading.page[i].note >= 0 && !a.reading.moving() {
+            let n = a.reading.page[i].note
+            let (s, _) = place(n)
+            a.reference(s, n)
+            a.reading.pressed = .Some(i)
+        }
+        .Chords => a.leave_reading(false)
+        .Book => a.read_from_book()
+    }
+}
+
+/// The whole tune, from the book.
+priv fn App.read_from_book(mut a: App) { a.leave_reading(true); a.play.sheet = true }
+
+/// To the song itself, for its tune or its chords.
+priv fn App.leave_reading(mut a: App, tune: bool) {
+    a.leave_screen()
+    a.screen = .Song
+    a.play.melody = tune
+    a.play.lifted = false
+    a.play.sheet = false
+    a.play.session.mode = .Wait
+    a.play.session.speed = 1.0
+    a.reset_session()
+}
+
+pub fn App.tick_reading(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
+    // A note that was pressed stays on the neck while it rings.
+    if a.pluck.left <= 0.0 && !(a.reading.turn == .Ready || a.reading.turn == .Over) { a.reading.pressed = .None }
+    let turn = a.reading.turn
+    if turn == .Over { return }
+    let before = a.reading.session.count(.Good)
+    if turn == .Ready || turn == .Find {
+        a.reading.notice(a.ear, readings)
+        a.reading.session.tick(a.ear, readings, dt)
+        if a.reading.session.count(.Good) > before {
+            a.reading.wrong = .None
+            a.reading.hearing = .None
+            a.reading.held = 0
+            a.reading.pressed = .None
+            // The player went ahead without hearing it first.
+            a.reading.turn = .Find
+        }
+    } else {
+        a.reading.session.tick(a.ear, readings, dt)
+        if a.reading.session.running { a.reading_slot() }
+    }
+    if a.reading.session.done { a.turn_done() }
+}
+
+/// What comes after a turn.
+priv fn App.turn_done(mut a: App) needs { std.sys.Fs } {
+    let bit = a.reading.bit()
+    match a.reading.turn {
+        .Hear => a.turn_to(if bit is .Line(_) { .Ready } else { .Find })
+        .Find => {
+            a.band.chime(bit is .Notes(_))
+            // A line that was found note by note still has to be played in time.
+            if bit is .Notes(_) { a.reading.begin(a.songs[a.play.song].song, .Over, a.ear) } else { a.reading.pressed = .None; a.reading.begin(a.songs[a.play.song].song, .Beat, a.ear) }
+        }
+        .Beat => {
+            let s = a.reading.session.clone()
+            let clean = s.count(.Good) == s.targets.len()
+            for k in 0..s.marks.len() { if s.marks[k] == .Missed { a.reading.help(a.reading.asked[k]) } }
+            // Once more, with the letters of what was missed. After that it's up to the player.
+            if !clean && bit is .Bar(_) && a.reading.rounds == 0 {
+                a.reading.begin(a.songs[a.play.song].song, .Beat, a.ear)
+                a.reading.rounds = 1
+                return
+            }
+            a.band.silence()
+            a.reading.begin(a.songs[a.play.song].song, .Over, a.ear)
+            if clean || s.percent() >= LINE_WELL { a.band.chime(bit is .Line(_)) }
+            if bit is .Line(i) && s.percent() >= LINE_WELL { a.line_done(i) }
+        }
+        _ => {}
+    }
+}
+
+priv fn App.line_done(mut a: App, line: u64) needs { std.sys.Fs } {
+    let slug = a.songs[a.play.song].slug.clone()
+    let _ = a.progress.finish("read:$slug:$line")
+    let all = true
+    for i in 0..a.reading.lines.len() { if !a.line_read(i) { all = false } }
+    if all {
+        let _ = a.progress.finish("read:$slug")
+        let _ = a.progress.finish("song:$slug")
+    }
+    a.save()
+}
+
+/// The clicks, the club, or the tune itself at each new eighth note.
+priv fn App.reading_slot(mut a: App) {
+    let s = a.reading.session
+    let slot = std.f32.floor(s.beat * 2.0).to_i64()
+    if slot == a.reading.slot { return }
+    a.reading.slot = slot
+    let m = s.meter
+    let on_beat = slot % m.pulse.to_i64() == 0
+    if a.reading.turn == .Hear {
+        for t in s.targets { if (t.beat * 2.0 - slot.to_f32()).abs() < 0.5 { play_target(mut a.band, t, a.easy, false) } }
+        return
+    }
+    if slot < 0 { if on_beat { a.band.tick(slot % m.slots.to_i64() == 0) }; return }
+    if a.reading.bit() is .Line(_) && a.backing != .Click {
+        if a.backing == .Band { a.play_band(slot + (a.reading.zero(m) * 2.0).to_i64(), s) } else { a.band.groove_in(m, slot.to_u64() % m.slots) }
+        return
+    }
+    if on_beat { a.band.tick(slot.to_u64() % m.slots == 0) }
+}
+
+/// The pretend player reads along. One that fumbles plays a fret too low the first time, and comes in late now and then.
+pub fn App.ghost_reads(mut a: App) {
+    let r = a.reading
+    let s = r.session
+    if !s.running || s.at >= s.targets.len() || r.turn == .Hear || r.turn == .Ready || a.band.busy > 0 { a.ghost.wait = 0.1; return }
+    if r.turn == .Find {
+        let t = s.targets[s.at]
+        let (string, fret) = place(t.note ?? 0)
+        let slip = a.ghost.fumbles && fret == 3 && r.wrong is .None
+        a.ghost.band.silence()
+        a.ghost.band.pluck(string, ((t.note ?? 0) - (if slip { 1i64 } else { 0i64 })).to_f32(), 0)
+        if slip { a.ghost.wait = 2.6 }
+        return
+    }
+    // In time: on to the next note that hasn't been played.
+    let per = 60.0 / (s.bpm * s.speed)
+    let k: u64 = 0
+    while k < s.targets.len() && s.targets[k].beat < s.beat - 0.05 { k += 1 }
+    if k >= s.targets.len() { a.ghost.wait = 0.2; return }
+    let left = (s.targets[k].beat - s.beat) * per
+    if left > 0.03 { a.ghost.wait = left; return }
+    a.ghost.strums += 1
+    a.ghost.wait = 0.12
+    // It leaves the quick notes out.
+    if a.ghost.fumbles && s.targets[k].beats < 1.0 { return }
+    a.ghost.band.silence()
+    play_target(mut a.ghost.band, s.targets[k], a.easy, false)
+}

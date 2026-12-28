@@ -1,0 +1,100 @@
+namespace blunder
+
+/// A pluck at laptop-mic levels. The peg starts turning a second into
+/// the decay, after the signal has passed below the usual playing gate.
+priv fn tuning_sweep(note: f32) -> Vec<f32> {
+    let signal: Vec<f32> = Vec.with_capacity(192000)
+    let seed: u64 = 365
+    let phase: f32 = 0.0
+    for i in 0..192000u64 {
+        let t = i.to_f32() / RATE_F
+        let pitch = note - 0.23 + 0.46 * std.num.clamp((t - 1.0) / 1.8, 0.0, 1.0)
+        phase += std.f32.TAU * midi_hz(pitch) / RATE_F
+        if phase >= std.f32.TAU { phase -= std.f32.TAU }
+        let tone = std.f32.sin(phase) + 0.8 * std.f32.sin(phase * 2.0) + 0.35 * std.f32.sin(phase * 3.0)
+        seed = (seed * 1664525 + 1013904223) % 4294967296u64
+        let noise = ((seed >> 16).to_f32() / 32768.0 - 1.0) * 0.00065
+        signal.push(0.014 * std.f32.exp(-t * 1.04) * tone + noise)
+    }
+    signal
+}
+
+test "the tuner follows a peg turn through the quiet tail of a single pluck" {
+    for s in [0u64, 1u64, 5u64] {
+        let e = Ear.new()
+        e.tuning = true
+        let note = TUNING[s].to_f32()
+        let audio_in = tuning_sweep(note)
+        for hop in 0..187u64 {
+            let at = hop * 1024
+            let _ = e.feed(audio_in.view_of()[at..at + 1024])
+            if hop < 12 { continue }
+            let t = at.to_f32() / RATE_F
+            let want = note - 0.23 + 0.46 * std.num.clamp((t - 1.0) / 1.8, 0.0, 1.0)
+            assert ((e.tuner.pitch ?? 0.0) - want).abs() < 0.07
+            assert !e.tuner.poly()
+        }
+        assert e.level < QUIET && e.tuner.missed == 0
+    }
+}
+
+test "the needle bridges a brief dropout without scoring and releases in silence" {
+    let e = Ear.new()
+    e.tuning = true
+    let _ = e.feed(render([(45.0, 0.0)], 0.5, 3))
+    assert e.tuner.steady >= 8
+    let silence: Vec<f32> = Vec.filled(24000, 0.0)
+    let _ = e.feed(silence.view_of()[0..5120])
+    assert e.tuner.pitch is .Some(_) && e.tuner.missed > 0 && e.tuner.steady == 0
+    let _ = e.feed(silence)
+    assert e.tuner.pitch is .None && e.tuner.steady == 0
+}
+
+test "the tuner switches strings without carrying over the previous cents or credit" {
+    let e = Ear.new()
+    e.tuning = true
+    for s in 0..6u64 {
+        let note = TUNING[s].to_f32() + (if s % 2 == 0 { 0.32 } else { -0.32 })
+        let _ = e.feed(render([(note, 0.0)], 0.35, 18+s))
+        assert ((e.tuner.pitch ?? 0.0) - note).abs() < 0.06
+        assert e.tuner.steady == 0 && !e.tuner.poly()
+    }
+}
+
+test "low E harmonics stay on one peg as the fundamental fades out" {
+    let e = Ear.new()
+    e.tuning = true
+    let samples: Vec<f32> = []
+    for i in 0..72000u64 {
+        let t = i.to_f32() / RATE_F
+        let phase = std.f32.TAU * 82.407 * t
+        let low = std.num.max(0.0, 1.0 - t) * std.f32.sin(phase)
+        samples.push(0.012 * (low + std.f32.sin(phase * 2.0) + 0.40 * std.f32.sin(phase * 3.0)
+            + 0.32 * std.f32.sin(phase * 4.0)))
+    }
+    for i in 0..70u64 {
+        let _ = e.feed(samples.view_of()[i * 1024..(i+1) * 1024])
+        if i >= 10 {
+            assert ((e.tuner.pitch ?? 0.0) - 40.0).abs() < 0.04
+            assert !e.tuner.poly()
+        }
+    }
+}
+
+test "the tuner releases to room hum instead of jumping to it" {
+    let e = Ear.new()
+    e.tuning = true
+    let signal: Vec<f32> = []
+    for i in 0..144000u64 {
+        let t = i.to_f32() / RATE_F
+        let hum = 0.003 * std.f32.sin(std.f32.TAU * 120.0 * t)
+        let string = 0.024 * std.f32.exp(-t * 2.0) * std.f32.sin(std.f32.TAU * 110.0 * t)
+        signal.push(hum + string)
+    }
+    for i in 0..140u64 {
+        let _ = e.feed(signal.view_of()[i * 1024..(i+1) * 1024])
+        if i == 20 { assert e.tuner.steady >= 8 }
+        if e.tuner.pitch is .Some(p) { assert (p - 45.0).abs() < 0.15 }
+    }
+    assert e.tuner.pitch is .None
+}

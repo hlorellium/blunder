@@ -1,0 +1,293 @@
+/// The same writing tools on a note, a chord sheet and a songbook page.
+namespace blunder
+
+/// Indigo marker for chord names and warm graphite for handwritten directions.
+priv fn club_blue() -> ui.Color { ui.Color.from_rgb(0x304975u32,1.0) }
+priv fn graphite() -> ui.Color { ui.Color.from_rgb(0x514950u32,1.0) }
+priv fn lemon() -> ui.Color { ui.Color.from_rgb(0xffc333u32,0.65) }
+
+/// Fixed samples share one memo per set of marks. Rebuild only when the size,
+/// seed, strength or lift changes. Each painter has its own canvas budget.
+priv fn sample_sheet(mut v: ui.View<Msg>, key: str, w: f32, h: f32, g: f32, lift: f32, seed: u64,
+                     body: |mut ui.View<Msg>, WritingSurface, ui.Size| -> ()) {
+    let size = ui.Size { w: w*g,h: h*g }
+    v.stack(key,ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+        let s = writing_sheet(mut v,size,lift,seed,1.0,g,0.0,.None)
+        if v.begin_memo("writing",ui.Stamp.stamp((size,seed,lift,g))) is .Some(group) {
+            body(mut v,s,size)
+            v.end_memo(move group)
+        }
+    }
+}
+
+/// A reminder in marker with a quick chisel underline and a softer second line.
+priv fn reminder(s: WritingSurface, mut c: ui.canvas.Ctx) {
+    ink_swipe(s,mut c,18.0,41.0,159.0,11.0,lemon())
+    let _ = pen_words(s,mut c,"After school",20.0,21.0,22.0,.Marker,c_ink(),0)
+    let _ = pen_words(s,mut c,"Music room, 4 pm",18.0,74.0,15.6,.Pencil,graphite(),0)
+}
+
+/// Four six-string shapes, low E on the left. Zero is open and -1 muted.
+/// Map every dot and fret into the same local coordinates as the chord name.
+priv fn sample_chord(s: WritingSurface, mut c: ui.canvas.Ctx, x: f32, name: str, frets: [i64;6]) {
+    let y = 110.0f32
+    let ink = c_ink()
+    let _ = pen_words(s,mut c,name,x+if name == "Em" { 3.0f32 } else { 12.0f32 },71.0,17.0,.Marker,club_blue(),0)
+    for i in 0..5u64 {
+        let v = y+13.0*i.to_f32()
+        ink_rule(s,mut c,x,v,x+38.0,v,if i == 0 { 2.4 } else { 1.0 },ink)
+    }
+    for i in 0..6u64 {
+        let u = x+i.to_f32()*7.6
+        ink_rule(s,mut c,u,y,u,y+52.0,0.95,ink)
+        let f = frets[i]
+        if f == 0 {
+            let p = ink_at(s,u,y-7.5)
+            c.arc(p,2.1*s.scale,0.0,std.f32.TAU,pen(1.05*s.scale,ink))
+        } else if f < 0 {
+            ink_rule(s,mut c,u-2.0,y-9.5,u+2.0,y-5.5,1.2,ink)
+            ink_rule(s,mut c,u-2.0,y-5.5,u+2.0,y-9.5,1.2,ink)
+        } else {
+            let v = y+(f.to_f32()-0.5)*13.0
+            let p = ink_at(s,u,v)
+            disc(mut c,p.x,p.y,3.55*s.scale,ink_on(s,u,v,club_blue(),.Print))
+        }
+    }
+}
+
+/// A quarter note in staff coordinates. A short sloping stroke makes an
+/// elliptical head. The stem switches sides at the middle line.
+priv fn printed_note(s: WritingSurface, mut c: ui.canvas.Ctx, x: f32, y: f32, up: bool, scale: f32) {
+    let ink = c_ink()
+    let dir = if up { 1.0f32 } else { -1.0f32 }
+    let stem = x+dir*4.3*scale
+    ink_rule(s,mut c,stem,y-1.0*dir*scale,stem,y-29.0*dir*scale,1.5*scale,ink)
+    ink_rule(s,mut c,x-1.9*scale,y+0.9*scale,x+1.9*scale,y-0.9*scale,7.1*scale,ink)
+}
+
+/// Five lines, a treble clef wrapping the G line and two bars of four beats.
+/// The notation is sampled separately from the staff to leave room for long rules.
+priv fn stave(s: WritingSurface, mut c: ui.canvas.Ctx, y: f32, last: bool) {
+    for i in 0..5u64 {
+        let v = y+i.to_f32()*9.0
+        ink_rule(s,mut c,34.0,v,471.0,v,1.1,c_ink().with_alpha(0.89))
+    }
+    for x in [34.0f32,271.0,471.0] { ink_rule(s,mut c,x,y,x,y+36.0,1.4,c_ink()) }
+    if last { ink_rule(s,mut c,466.0,y,466.0,y+36.0,2.7,c_ink()) }
+}
+
+/// Eight quarter notes and a compact treble clef. Steps count upward from E4.
+priv fn melody(s: WritingSurface, mut c: ui.canvas.Ctx, y: f32, steps: [i64;8], first: bool) {
+    let g = y+27.0
+    let nib = pen(2.2*s.scale,ink_on(s,53.0,g,c_ink(),.Print))
+    c.cubic_bezier(ink_at(s,54.0,g+4.0),ink_at(s,47.0,g+3.0),ink_at(s,48.0,g-8.0),ink_at(s,55.0,g-8.0),nib)
+    c.cubic_bezier(ink_at(s,55.0,g-8.0),ink_at(s,66.0,g-7.0),ink_at(s,65.0,g+11.0),ink_at(s,53.0,g+10.0),nib)
+    c.cubic_bezier(ink_at(s,53.0,g+10.0),ink_at(s,37.0,g+8.0),ink_at(s,40.0,g-12.0),ink_at(s,52.0,g-22.0),nib)
+    c.cubic_bezier(ink_at(s,52.0,g-22.0),ink_at(s,63.0,g-32.0),ink_at(s,58.0,g-46.0),ink_at(s,54.0,g-40.0),nib)
+    c.cubic_bezier(ink_at(s,54.0,g-40.0),ink_at(s,49.0,g-30.0),ink_at(s,55.0,g-4.0),ink_at(s,58.0,g+18.0),nib)
+    c.cubic_bezier(ink_at(s,58.0,g+18.0),ink_at(s,58.0,g+27.0),ink_at(s,48.0,g+26.0),ink_at(s,49.0,g+20.0),nib)
+    if first {
+        for v in [y+2.0,y+20.0] { let _ = pen_words(s,mut c,"4",74.0,v,13.2,.Print,c_ink(),0) }
+    }
+    for i in 0..8u64 {
+        let x = if i < 4 { 108.0+42.0*i.to_f32() } else { 298.0+46.0*(i-4).to_f32() }
+        printed_note(s,mut c,x,y+36.0-steps[i].to_f32()*4.5,steps[i]<4,1.0)
+    }
+}
+
+/// The printed song and a player's two interventions, a highlighted change
+/// and a pencilled reminder running into the lift of the lower right corner.
+priv fn song_study(mut v: ui.View<Msg>, s: WritingSurface, size: ui.Size) {
+    v.canvas_static("title",size) { mut c =>
+        let _ = pen_words(s,mut c,"MUSIC CLUB",35.0,27.0,11.0,.Print,club_blue(),0)
+        let _ = pen_words(s,mut c,"01",449.0,27.0,11.0,.Print,club_blue(),0)
+        ink_rule(s,mut c,34.0,51.0,471.0,51.0,1.1,club_blue())
+        let _ = pen_words(s,mut c,"Last bell",35.0,72.0,38.0,.Marker,c_ink(),0)
+        printed_note(s,mut c,391.0,103.0,true,0.72)
+        ink_rule(s,mut c,404.0,94.0,414.0,94.0,1.5,c_ink())
+        ink_rule(s,mut c,404.0,100.0,414.0,100.0,1.5,c_ink())
+        let _ = pen_words(s,mut c,"84",424.0,88.0,17.0,.Print,c_ink(),0)
+    }
+    v.canvas_static("bars-a",size) { mut c => stave(s,mut c,191.0,false) }
+    v.canvas_static("music-a",size) { mut c =>
+        melody(s,mut c,191.0,[2,4,6,4,3,6,5,3],true)
+        let _ = pen_words(s,mut c,"G",101.0,148.0,19.0,.Marker,club_blue(),0)
+        let _ = pen_words(s,mut c,"D",291.0,148.0,19.0,.Marker,club_blue(),0)
+    }
+    surface_text(mut v,"one",s,size,"The last bell rings across the yard,",72.0,249.0,18.0,.Print,c_ink(),LYRIC_FACE)
+    surface_text(mut v,"two",s,size,"A bike rolls down the hill.",72.0,275.0,18.0,.Print,c_ink(),LYRIC_FACE)
+    v.canvas_static("bars-b",size) { mut c => stave(s,mut c,365.0,true) }
+    v.canvas_static("music-b",size) { mut c =>
+        ink_swipe(s,mut c,88.0,319.0,55.0,26.0,lemon())
+        melody(s,mut c,365.0,[0,2,4,2,5,4,2,5],false)
+        let _ = pen_words(s,mut c,"Em",98.0,322.0,19.0,.Marker,club_blue(),0)
+        let _ = pen_words(s,mut c,"C",291.0,322.0,19.0,.Marker,club_blue(),0)
+    }
+    surface_text(mut v,"three",s,size,"We play the part we almost know",72.0,423.0,18.0,.Print,c_ink(),LYRIC_FACE)
+    surface_text(mut v,"four",s,size,"Until the room goes still.",72.0,449.0,18.0,.Print,c_ink(),LYRIC_FACE)
+    v.canvas_static("pencil",size) { mut c =>
+        let _ = pen_words(s,mut c,"let it ring",349.0,506.0,19.5,.Pencil,graphite(),0)
+        let nib = pen(1.65*s.scale,graphite().with_alpha(0.83))
+        c.quad_bezier(ink_at(s,410.0,493.0),ink_at(s,464.0,460.0),ink_at(s,437.0,415.0),nib)
+        c.line(ink_at(s,437.0,415.0),ink_at(s,434.0,428.0),nib)
+        c.line(ink_at(s,437.0,415.0),ink_at(s,448.0,422.0),nib)
+    }
+}
+
+/// Staff lines, barline, highlight swipe and strum arrows on a torn strip.
+priv fn strum_marks(s: WritingSurface, mut c: ui.canvas.Ctx, w: f32, strum: str, swipe_w: f32) {
+    let staff_y = 44.0f32
+    for j in 0..4u64 {
+        let y = staff_y + j.to_f32() * 8.5
+        ink_rule(s, mut c, 14.0, y, w - 14.0, y, 0.95, ui.Color.from_rgb(0xb68a65u32, 0.34))
+    }
+    ink_rule(s, mut c, w * 0.5, 36.0, w * 0.5, 76.0, 1.1, ui.Color.from_rgb(0x996e55u32, 0.40))
+    ink_swipe(s, mut c, 14.0, 14.0, swipe_w, 15.0, lemon())
+    let step = (w - 36.0) / 8.0
+    for i in 0..8u64 {
+        let x = 18.0 + step * (i.to_f32() + 0.5)
+        let ch = strum.byte(i)
+        if ch == 'D' || ch == 'U' {
+            let d: f32 = if ch == 'D' { 1.0 } else { -1.0 }
+            let col = if i == 2 || i == 5 { club_blue() } else { c_ink() }
+            ink_rule(s, mut c, x, 57.0 - 10.5 * d, x, 57.0 + 10.5 * d, 2.0, col)
+            ink_rule(s, mut c, x - 5.2, 57.0 + 3.8 * d, x, 57.0 + 10.5 * d, 2.0, col)
+            ink_rule(s, mut c, x + 5.2, 57.0 + 3.8 * d, x, 57.0 + 10.5 * d, 2.0, col)
+        } else {
+            let p = ink_at(s, x, 57.0)
+            disc(mut c, p.x, p.y, 1.8 * s.scale, ui.Color.from_rgb(0x9b795du32, 0.85))
+        }
+    }
+}
+
+/// Marker title and pencilled practice note on a torn strip, on their own canvas.
+priv fn strum_words(s: WritingSurface, mut c: ui.canvas.Ctx, title: str, note: str) {
+    let _ = pen_words(s, mut c, title, 17.0, 14.0, 15.0, .Marker, c_ink(), 0)
+    let _ = pen_words(s, mut c, note, 14.0, 83.0, 12.5, .Pencil, graphite(), 0)
+}
+
+/// Fixed torn strip sample sharing one memo for its written marks.
+priv fn sample_torn(mut v: ui.View<Msg>, key: str, w: f32, h: f32, g: f32, lift: f32, seed: u64,
+                    body: |mut ui.View<Msg>, WritingSurface, ui.Size| -> ()) {
+    let size = ui.Size { w: w * g, h: h * g }
+    v.stack(key, ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+        let s = writing_torn(mut v, size, lift, seed, 0.72, g, 0.0)
+        if v.begin_memo("torn-writing", ui.Stamp.stamp((size, seed, lift, g))) is .Some(group) {
+            body(mut v, s, size)
+            v.end_memo(move group)
+        }
+    }
+}
+
+/// The note rests on the table, the little sheet lifts, the torn strip sits below
+/// them, and the page is held up. Keep the entire page in view down to 860 by 600.
+pub fn draw_workshop(a: App, mut v: ui.View<Msg>) {
+    if !a.easy { paper_gallery(mut v); return }
+    let g = std.num.min(grown(v.width(),v.height()),std.num.min(v.width()/930.0,v.height()/660.0))
+    let left = (v.width()-865.0*g)*0.5+38.0*g
+    let top = (v.height()-552.0*g)*0.5-10.0*g
+    v.row("sheets",ui.Box { h: .Fill, gap: 72.0*g, pad: ui.Insets { left,top,right: 0.0,bottom: 0.0 } }) { mut v =>
+        v.col("loose",ui.Box { w: .Fixed { pt: 270.0*g }, gap: 26.0*g, align: .Center }) { mut v =>
+            sample_sheet(mut v,"note",220.0,120.0,g,0.0,7) { mut v,s,size =>
+                v.canvas_static("reminder",size) { mut c => reminder(s,mut c) }
+            }
+            sample_sheet(mut v,"sheet",270.0,196.0,g,0.38,29) { mut v,s,size =>
+                v.canvas_static("name",size) { mut c =>
+                    let _ = pen_words(s,mut c,"Last bell",21.0,20.0,24.0,.Marker,c_ink(),0)
+                    ink_rule(s,mut c,21.0,57.0,249.0,57.0,1.0,club_blue())
+                }
+                v.canvas_static("left",size) { mut c =>
+                    sample_chord(s,mut c,22.0,"G",[3,2,0,0,0,3])
+                    sample_chord(s,mut c,84.0,"D",[-1,-1,0,2,3,2])
+                }
+                v.canvas_static("right",size) { mut c =>
+                    sample_chord(s,mut c,146.0,"Em",[0,2,2,0,0,0])
+                    sample_chord(s,mut c,208.0,"C",[-1,3,2,0,1,0])
+                }
+            }
+            sample_torn(mut v,"strip",270.0,108.0,g,0.16,61) { mut v,s,size =>
+                v.canvas_static("marks",size) { mut c => strum_marks(s,mut c,270.0,"D.DU.UD.",58.0) }
+                v.canvas_static("words",size) { mut c => strum_words(s,mut c,"Island","keep the wrist loose") }
+            }
+        }
+        sample_sheet(mut v,"page",505.0,552.0,g,1.0,43) { mut v,s,size => song_study(mut v,s,size) }
+    }
+}
+
+/// Eight cut sheets, three torn strips with different seeded edges and writing,
+/// and three poses of sheet 11. Open with --open workshop --full.
+priv fn paper_gallery(mut v: ui.View<Msg>) {
+    let g = std.num.min(v.width()/1180.0,v.height()/780.0)
+    let x = (v.width()-974.0*g)*0.5+48.0*g
+    let y = (v.height()-648.0*g)*0.5-14.0*g
+    v.col("collection",ui.Box { gap: 34.0*g, pad: ui.Insets { left: x,top: y,right: 0.0,bottom: 0.0 } }) { mut v =>
+        for row in 0..2u64 {
+            v.row_ix(row,ui.Box { gap: 38.0*g, h: .Fixed { pt: 137.0*g } }) { mut v =>
+                for col in 0..4u64 {
+                    let seed = 1+row*4+col
+                    let size = ui.Size { w: 215.0*g,h: 137.0*g }
+                    v.stack_ix(seed,ui.Box { w: .Fixed { pt: size.w },h: .Fixed { pt: size.h } }) { mut v =>
+                        let s = writing_sheet(mut v,size,0.28,seed,1.0,g,0.0,.None)
+                        let label = if seed < 10 { "0$seed" } else { "$seed" }
+                        surface_text(mut v,"seed",s,size,label,19.0,16.0,17.0,.Marker,c_ink(),MARKER_FACE)
+                    }
+                }
+            }
+        }
+        v.row("torn-row",ui.Box { gap: 39.0*g, h: .Fixed { pt: 122.0*g } }) { mut v =>
+            let seeds: [u64; 3] = [61, 73, 89]
+            let names: [str; 3] = ["Island", "Folk", "Waltz"]
+            let strums: [str; 3] = ["D.DU.UD.", "D.D.DU.U", "D.DU.D.."]
+            let notes: [str; 3] = ["keep wrist loose", "accent beat two", "soft on three"]
+            let swipes: [f32; 3] = [58.0, 44.0, 54.0]
+            for i in 0..3u64 {
+                sample_torn(mut v,"t-$i",298.0,112.0,g,if i == 1 { 0.34 } else { 0.14 },seeds[i]) { mut v,s,size =>
+                    v.canvas_static("marks",size) { mut c => strum_marks(s,mut c,298.0,strums[i],swipes[i]) }
+                    v.canvas_static("words",size) { mut c => strum_words(s,mut c,names[i],notes[i]) }
+                }
+            }
+        }
+        v.row("variants",ui.Box { pad: ui.Insets { left: 140.0*g,top: 0.0,right: 0.0,bottom: 0.0 },gap: 39.0*g,h: .Fixed { pt: 137.0*g } }) { mut v =>
+            for i in 0..3u64 {
+                let size = ui.Size { w: 252.0*g,h: 137.0*g }
+                v.stack_ix(i,ui.Box { w: .Fixed { pt: size.w },h: .Fixed { pt: size.h } }) { mut v =>
+                    let (lift,strength) = study_pose(i)
+                    let s = writing_sheet(mut v,size,lift,11,strength,g,0.0,.None)
+                    if v.begin_memo("music",ui.Stamp.stamp((size,lift,strength))) is .Some(group) {
+                        v.canvas_static("sample",size) { mut c => short_study(s,mut c) }
+                        v.canvas_static("notes",size) { mut c => short_music(s,mut c) }
+                        v.end_memo(move group)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Height and bend strength, from fully supported to held by one edge.
+priv fn study_pose(i: u64) -> (f32,f32) {
+    if i == 0 { (0.0,0.0) } else if i == 1 { (0.28,0.82) } else { (1.0,1.55) }
+}
+
+/// Exactly the same short study in three poses. The writing and the outer
+/// notes extend onto the rolled edges of sheet 11.
+priv fn short_study(s: WritingSurface, mut c: ui.canvas.Ctx) {
+    let _ = pen_words(s,mut c,"Last bell",17.0,15.0,16.0,.Marker,c_ink(),0)
+    ink_swipe(s,mut c,175.0,15.0,33.0,17.0,lemon())
+    let _ = pen_words(s,mut c,"Em",180.0,16.0,13.0,.Print,club_blue(),0)
+    let _ = pen_words(s,mut c,"let it ring",14.0,106.0,14.0,.Pencil,graphite(),0)
+}
+
+/// Five rules and eight notes on their own canvas, below the stroke limit.
+priv fn short_music(s: WritingSurface, mut c: ui.canvas.Ctx) {
+    for i in 0..5u64 {
+        let y = 55.0+6.5*i.to_f32()
+        ink_rule(s,mut c,13.0,y,237.0,y,0.92,c_ink())
+    }
+    for i in 0..8u64 {
+        let steps: [i64;8] = [2,4,6,4,0,2,4,2]
+        let step = steps[i]
+        printed_note(s,mut c,27.0+i.to_f32()*28.0,81.0-step.to_f32()*3.25,step<4,0.76)
+    }
+    for x in [13.0f32,125.0,237.0] { ink_rule(s,mut c,x,55.0,x,81.0,1.1,c_ink()) }
+}
