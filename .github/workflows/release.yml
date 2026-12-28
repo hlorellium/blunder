@@ -1,0 +1,59 @@
+# Tests Blunder and builds the DMG.
+# - Push a tag such as v0.1.0 to get a draft release with the DMG. Nobody sees it until you publish it.
+# - Or run it by hand from the Actions tab, to get just the DMG.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BLOOD: "0.0.25" # the same as in package.lock
+
+jobs:
+  dmg:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag is the app's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw native/Info.plist)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || {
+            echo "::error::The tag is $GITHUB_REF_NAME, but native/Info.plist says $version."
+            exit 1
+          }
+
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$BLOOD"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: blood test --release
+
+      - name: Build the DMG
+        run: ./make-dmg.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Blunder
+          path: build/*.dmg
+          if-no-files-found: error
+
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/*.dmg --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --draft --generate-notes --title "Blunder ${GITHUB_REF_NAME#v}"

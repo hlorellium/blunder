@@ -40,6 +40,14 @@ Am | C D | Am | G
 [Adding your own songs](docs/songs.md) explains the rest, and [song providers](docs/providers.md) connect a catalog of
 your own.
 
+## Get it
+
+Download the DMG from [Releases](https://github.com/hlorellium/blunder/releases), open it and drag Blunder onto
+Applications. You need a Mac with an Apple silicon chip and macOS 15 or later.
+
+Apple hasn't checked this app, so macOS stops it the first time. Try to open it once, then go to **System Settings →
+Privacy & Security** and choose **Open Anyway**. macOS also asks for the microphone, so that Blunder can hear you.
+
 ## Build it
 
 You need a Mac with macOS 15 or later, Apple's command line tools (`xcode-select --install`) and
@@ -66,7 +74,10 @@ To look around without a guitar, let a pretend player do the strumming:
 build/Blunder.app/Contents/MacOS/blunder --pretend
 ```
 
-Run the tests with `blood test --release`.
+Run the tests with `blood test --release`. `./make-dmg.sh` packs the app into a DMG.
+
+To make a release, set the version in `native/Info.plist`, then push a tag with the same number, such as `v0.1.0`. GitHub
+runs the tests and drafts a release with the DMG.
 
 ## Privacy
 
