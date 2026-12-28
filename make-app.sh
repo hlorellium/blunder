@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 PATH="$HOME/.blood/bin:$PATH"
 app=build/Blunder.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+blood pkg fetch # the packages in package.lock, if they aren't here yet
 blood build --release -o "$app/Contents/MacOS/blunder"
 cp native/Info.plist "$app/Contents/Info.plist"
 rm -rf "$app/Contents/Resources/nmp.mlpackage" "$app/Contents/Resources/nmp.mlmodelc"

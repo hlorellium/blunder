@@ -74,7 +74,7 @@ To look around without a guitar, let a pretend player do the strumming:
 build/Blunder.app/Contents/MacOS/blunder --pretend
 ```
 
-Run the tests with `blood test --release`. `./make-dmg.sh` packs the app into a DMG.
+Run the tests with `blood test --release`, after the first build. `./make-dmg.sh` packs the app into a DMG.
 
 To make a release, set the version in `native/Info.plist`, then push a tag with the same number, such as `v0.1.0`. GitHub
 runs the tests and drafts a release with the DMG.
