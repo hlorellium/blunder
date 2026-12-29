@@ -1,0 +1,113 @@
+namespace blunder
+
+test "high G follows physical order and aligns with the full chord book" {
+    assert UKE_CHORDS.len == CHORDS.len
+    for i in 0..CHORDS.len {
+        assert UKE_CHORDS[i].name == CHORDS[i].name
+        let c = shape_for(.HighG, i, false)
+        assert c.kind == .HighG && c.strings_used() == 4
+        assert c.note(4) is .None && c.note(5) is .None
+    }
+    let c = shape_for(.HighG, C_MAJOR, false)
+    assert c.note(0) == .Some(67) && c.note(1) == .Some(60)
+    assert c.note(2) == .Some(64) && c.note(3) == .Some(72)
+    assert shape(0, false).note(0) == .Some(40)
+    assert Strings.HighG.nearest(67.0).0 == 0
+    assert nearest_string(67.0).0 == 5
+    let b = Band.for_strings(.HighG)
+    b.strum(c, true)
+    assert b.waits[3] < b.waits[2] && b.waits[1] < b.waits[0]
+    assert b.notes.len() == 4 && b.strings.len() == 4
+    b.silence()
+    b.bass_pluck(c, 0)
+    assert b.notes[1] == 60.0 && b.notes[0] < 0.0
+}
+
+test "high G synthetic strums are recognized by the unified ear" {
+    for ix in 0..BASICS {
+        let c = shape_for(.HighG, ix, false)
+        let b = Band.for_strings(.HighG)
+        b.strum(c, false)
+        let e = Ear.new()
+        e.instrument = .HighG
+        e.easy = false
+        let _ = e.feed(b.mix(14336))
+        assert e.is_chord(ix)
+    }
+}
+
+test "unified tuner hears all four ukulele strings" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("", [], Progress {}, .Pretend)
+        a.update(.SetInstrument(.HighG), 0.0)
+        a.update(.Open(.Tune), 0.0)
+        for _ in 0..1600u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.tuner.all_tuned(.HighG) { break }
+        }
+        assert a.tuner.all_tuned(.HighG) && a.progress.has("tune")
+        a.update(.SetInstrument(.Guitar), 0.0)
+        assert !a.progress.has("tune")
+    }
+}
+
+test "ukulele chord lesson, song playback and guitar progress stay separate" {
+    provide { std.sys.Host, Sound, Network } {
+        let sailor = Entry { slug: "sailor", path: "", song: parse_song(SAILOR)?, text: "" }
+        let a = App.new("", [sailor], Progress {}, .Pretend)
+        a.update(.SetInstrument(.HighG), 0.0)
+        assert a.instrument == .HighG && a.band.strings.len() == 4 && a.ghost.band.strings.len() == 4
+        // Learn C on ukulele (4 strings + 4 strums) through the unified Learn screen.
+        a.update(.Open(.Learn(C_MAJOR)), 0.0)
+        for _ in 0..2400u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.lesson.done { break }
+        }
+        assert a.lesson.done && a.progress.has("learn:C")
+        // Play Drunken Sailor on ukulele through the unified Song screen.
+        a.progress.note("learn:Em", a.daily.today, true)
+        a.progress.note("learn:D", a.daily.today, true)
+        a.update(.Open(.Song("sailor", false)), 0.0)
+        for _ in 0..3600u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.play.session.done { break }
+        }
+        assert a.play.session.at == a.play.session.targets.len()
+        assert a.play.session.done
+        assert a.progress.has("song:sailor")
+        // Switch back to guitar: ukulele completions must not leak into guitar progress.
+        a.update(.SetInstrument(.Guitar), 0.0)
+        assert a.instrument == .Guitar && a.band.strings.len() == 6 && a.ghost.band.strings.len() == 6
+        assert !a.progress.has("learn:C") && !a.progress.has("song:sailor")
+        a.update(.Open(.Learn(0)), 0.0)
+        for _ in 0..1800u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.lesson.done { break }
+        }
+        assert a.lesson.done && a.progress.has("learn:Em")
+        // Switch back to ukulele: ukulele progress is still intact.
+        a.update(.SetInstrument(.HighG), 0.0)
+        assert a.progress.has("learn:C") && a.progress.has("song:sailor") && !a.progress.has("learn:Em")
+    }
+}
+
+test "fresh ukulele user starts on C and Ode to Joy while guitar starts on Em and Drunken Sailor" {
+    provide { std.sys.Host } {
+        let songs: Vec<Entry> = [
+            Entry { slug: "1-drunken-sailor", path: "", song: parse_song(SAILOR)?, text: "" },
+            Entry { slug: "2-when-the-saints", path: "", song: parse_song(SAINTS)?, text: "" },
+            Entry { slug: "3-ode-to-joy", path: "", song: parse_song(ODE)?, text: "" },
+        ]
+        let a = App.new("", move songs, Progress {}, .Listening)
+        a.see_day(100)
+        assert a.daily_song() == .Some(0) && a.progress.plan.parts[0].id == "learn:Em"
+        a.set_instrument(.HighG)
+        assert a.daily_song() == .Some(2) && a.progress.plan.parts[0].id == "learn:C"
+        // Blunder's fill-in chords during a ukulele song actually sound on the 4-string band.
+        a.open_piece("play:3-ode-to-joy:Theme", false)
+        a.play.session.theirs[0] = true
+        a.play.session.beat = 0.05
+        a.play_theirs()
+        assert a.band.busy > 0
+    }
+}

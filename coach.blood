@@ -215,7 +215,9 @@ pub fn Session.hardest_bars(s: Session, total_bars: u64) -> Option<(u64, u64)> {
 /// Whether the ear hears `t` right now.
 pub fn Target.heard(t: Target, ear: Ear) -> bool {
     if t.note is .Some(n) {
-        return if ear.pitch is .Some(p) { (p - n.to_f32()).abs() < 0.45 } else { false }
+        let (s, f) = ear.instrument.place(n)
+        let want = ear.instrument.open_note(s) + f
+        return if ear.pitch is .Some(p) { (p - want.to_f32()).abs() < 0.45 } else { false }
     }
     ear.is_chord(t.chord)
 }
@@ -362,7 +364,7 @@ pub fn Session.slip_tip(s: Session) -> str {
         }
         if n > most { most = n; best = .Some(j) }
     }
-    if best is .Some(j) { "$most times in ${chord_name(j.chord)}: ${j.advice().hint(shape(j.chord, j.easy))}" } else { "" }
+    if best is .Some(j) { "$most times in ${chord_name(j.chord)}: ${j.advice().hint(shape_for(j.kind, j.chord, j.easy))}" } else { "" }
 }
 
 /// While waiting for the player, Blunder's own chords still pass in time.
@@ -426,9 +428,10 @@ pub enum Pluck {
 
 /// Learning one chord: each string alone, then the whole chord four times.
 pub struct Lesson {
+    kind: Strings = .Guitar
     chord: u64
     easy: bool
-    /// The string being checked; 6 once all of them rang.
+    /// The string being checked; `kind.count()` once all of them rang.
     string: u64 = 0
     rang: [bool; 6] = [false; 6]
     last: Pluck = .Nothing
@@ -442,28 +445,37 @@ pub struct Lesson {
     sounded: bool = false
     muted_ticks: u64 = 0
     strums: u64 = 0
+    goal: u64 = STRUMS_TO_PASS
+    /// Short pause between sets of a new chord (seconds); never blocks a strum.
+    rest: f32 = 0.0
     seen_strums: u64 = 0
     done: bool = false
 }
 
 pub const STRUMS_TO_PASS: u64 = 4
+/// Brief hand-off pause between sets for micro-offline consolidation.
+pub const MICRO_REST: f32 = 8.0
+
+pub fn Lesson.checking_strings(l: Lesson) -> bool { l.string < l.kind.count() }
 
 pub fn Lesson.new(chord: u64, easy: bool, ear: Ear) -> Lesson {
-    let l = Lesson { chord, easy, seen_strums: ear.strums }
+    let l = Lesson { kind: ear.instrument, chord, easy, seen_strums: ear.strums }
     l.skip_muted()
     l
 }
 
 priv fn Lesson.skip_muted(mut l: Lesson) {
-    let c = shape(l.chord, l.easy)
-    while l.string < 6 && c.frets[l.string] < 0 { l.string += 1 }
+    let c = shape_for(l.kind, l.chord, l.easy)
+    let count = l.kind.count()
+    while l.string < count && c.frets[l.string] < 0 { l.string += 1 }
 }
 
 /// What a sound at MIDI note `p` says about string `s` of `c`.
 pub fn judge(c: Chord, s: u64, p: f32) -> Pluck {
-    let want = TUNING[s] + c.frets[s]
+    let open = c.kind.open_note(s)
+    let want = open + c.frets[s]
     if (p - want.to_f32()).abs() < 0.45 { return .Right }
-    let fret = std.f32.floor(p + 0.5).to_i64() - TUNING[s]
+    let fret = std.f32.floor(p + 0.5).to_i64() - open
     if fret == 0 { return .RangOpen }
     // Close enough to the wanted fret to be a slip on the same string, not another string.
     if fret > 0 && fret <= 5 && (fret - c.frets[s]).abs() <= 2 { return .Fret(fret) }
@@ -481,7 +493,7 @@ pub fn Lesson.resume(mut l: Lesson, id: u64, confirmed: bool) {
     if confirmed { l.teaching.verified = l.teaching.repair }
     l.teaching.repair = .None
     l.teaching.rest_until = l.teaching.count + 3
-    l.string = 6
+    l.string = l.kind.count()
     l.last = .Nothing
     l.seen_strums = id
     l.tries = 0
@@ -490,7 +502,7 @@ pub fn Lesson.resume(mut l: Lesson, id: u64, confirmed: bool) {
 
 /// Checks one string at a time. Strums of the whole chord come to `Lesson.take`.
 pub fn Lesson.tick(mut l: Lesson, ear: Ear, readings: u64) {
-    if l.done || l.string == 6 || readings == 0 || ear.strums <= l.seen_strums { return }
+    if l.done || !l.checking_strings() || readings == 0 || ear.strums <= l.seen_strums { return }
     if ear.strums != l.attempt {
         l.attempt = ear.strums
         l.sounded = false
@@ -498,7 +510,7 @@ pub fn Lesson.tick(mut l: Lesson, ear: Ear, readings: u64) {
         l.muted_ticks = 0
         l.last = .Nothing
     }
-    let c = shape(l.chord, l.easy)
+    let c = shape_for(l.kind, l.chord, l.easy)
     // Wait for the pick attack to settle. Judge once so the decay of a
     // wrong note cannot turn a useful fret correction into "muted".
     if ear.since_strum < 3 { return }
@@ -539,7 +551,7 @@ pub fn Lesson.tick(mut l: Lesson, ear: Ear, readings: u64) {
 /// Takes in a strum of the whole chord, with its sound. Only a clean one earns a star. A string that is hard to hear keeps its star,
 /// and is looked at by itself when it happens again.
 pub fn Lesson.take(mut l: Lesson, j: Judgement, clip: Vec<f32>) {
-    if l.done || l.string != 6 || j.chord != l.chord { return }
+    if l.done || l.checking_strings() || j.chord != l.chord { return }
     l.seen_strums = j.strum
     l.heard = j
     let tip = j.advice()
@@ -547,7 +559,9 @@ pub fn Lesson.take(mut l: Lesson, j: Judgement, clip: Vec<f32>) {
     l.teaching.clip = if j.earns_credit() || tip.focus is .Some(_) { clip.clone() } else { [] }
     if j.earns_credit() {
         l.strums += 1
-        l.done = l.strums >= STRUMS_TO_PASS
+        l.rest = 0.0
+        l.done = l.strums >= l.goal
+        if !l.done && l.goal > STRUMS_TO_PASS && l.strums == STRUMS_TO_PASS { l.rest = MICRO_REST }
     }
     if l.done { l.teaching.repair = .None }
     if l.teaching.repair is .Some(s) { l.string = s }
@@ -562,6 +576,8 @@ pub struct Drill {
     seen_strums: u64 = 0
     /// Seconds into the current set of `CHANGES_TO_PASS` changes, and changes a minute in the last one.
     set_secs: f32 = 0.0
+    /// Short hand-off pause after a completed set; pauses the pace timer without blocking strums.
+    rest: f32 = 0.0
     pace: u64 = 0
     new_best: bool = false
 }
@@ -577,7 +593,14 @@ pub fn Drill.passed(d: Drill) -> bool { d.clean() >= CHANGES_TO_PASS }
 /// The chord to play now.
 pub fn Drill.now(d: Drill) -> u64 { if d.changes % 2 == 0 { d.a } else { d.b } }
 
-pub fn Drill.tick(mut d: Drill, dt: f32) { if d.changes > 0 { d.set_secs += dt } }
+pub fn Drill.tick(mut d: Drill, dt: f32) {
+    if d.changes > 0 { d.set_secs += dt }
+    if d.rest > 0.0 {
+        d.rest = std.num.max(0.0, d.rest - dt)
+        // Only reset the set clock if the player actually completed the micro-rest.
+        if d.rest <= 0.0 { d.set_secs = 0.0 }
+    }
+}
 
 /// Takes in a strum. Only a clean one moves on to the other chord. Returns whether that completed a set of
 /// `CHANGES_TO_PASS` clean changes.
@@ -585,19 +608,17 @@ pub fn Drill.take(mut d: Drill, j: Judgement) -> bool {
     if !j.earns_credit() || j.chord != d.now() { return false }
     d.changes += 1
     d.seen_strums = j.strum
+    d.rest = 0.0
     if d.clean() == 0 || d.clean() % CHANGES_TO_PASS != 0 { return false }
     d.pace = (CHANGES_TO_PASS.to_f32() * 60.0 / std.num.max(d.set_secs, 1.0)).to_u64()
     d.set_secs = 0.0
+    d.rest = MICRO_REST
     true
 }
 
 /// The string nearest to `p` and how many cents `p` is from it.
 pub fn nearest_string(p: f32) -> (u64, f32) {
-    let best: u64 = 0
-    for s in 0..6u64 {
-        if (p - TUNING[s].to_f32()).abs() < (p - TUNING[best].to_f32()).abs() { best = s }
-    }
-    (best, (p - TUNING[best].to_f32()) * 100.0)
+    Strings.Guitar.nearest(p)
 }
 
 /// How a strum landed relative to the groove.

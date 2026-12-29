@@ -61,7 +61,7 @@ pub fn Ear.learn_tone(mut e: Ear, s: u64, note: i64) {
     if e.profile.learned == e.strums || e.stroke.frames == 0 || e.clarity < 0.88 { return }
     let .Some(pitch) = e.pitch else { return }
     if (pitch - note.to_f32()).abs() > 0.24 { return }
-    let slot = if note == TUNING[s] { s } else { s + 6 }
+    let slot = if note == e.instrument.open_note(s) { s } else { s + 6 }
     let old = e.profile.voices[slot]
     let t = if old.note == note { old } else { Timbre { note } }
     let frame = e.stroke.frames - 1
@@ -111,10 +111,11 @@ pub fn Ear.voices(e: Ear, c: Chord) -> [Voice; 6] {
     let out: [Voice; 6] = [Voice {}; 6]
     if e.stroke.frames < 3 { return out }
     let r = e.stroke
+    let count = c.kind.count()
     let bins: [f32; 6] = [0.0; 6]
     let tones: [Timbre; 6] = [Timbre {}; 6]
-    for s in 0..6u64 {
-        let midi = (c.note(s) ?? TUNING[s]) + e.capo
+    for s in 0..count {
+        let midi = (c.note(s) ?? c.kind.open_note(s)) + e.capo
         bins[s] = midi_hz(midi.to_f32()) * FFT_N.to_f32() / RATE_F
         out[s].fundamental = r.partial(2, bins[s])
         let middle = r.partial(1, bins[s])
@@ -131,7 +132,7 @@ pub fn Ear.voices(e: Ear, c: Chord) -> [Voice; 6] {
     }
     // If a tuned lower string predicts the entire upper fundamental in
     // both settled windows, a high model score may just be its overtone.
-    for s in 0..6u64 {
+    for s in 0..count {
         for low in 0..s {
             if !out[low].calibrated || c.frets[low] < 0 || (bins[s] - 2.0 * bins[low]).abs() > 0.1 { continue }
             let matches = true
@@ -145,7 +146,7 @@ pub fn Ear.voices(e: Ear, c: Chord) -> [Voice; 6] {
     }
     let gram: [f32; 36] = [0.0; 36]
     let rhs: [f32; 18] = [0.0; 18]
-    for s in 0..6u64 {
+    for s in 0..count {
         let x: [f32; 24] = [0.0; 24]
         for h in 0..PARTIALS {
             let bin = bins[s] * (h + 1).to_f32()
@@ -153,7 +154,7 @@ pub fn Ear.voices(e: Ear, c: Chord) -> [Voice; 6] {
             for frame in 0..3u64 { x[frame * PARTIALS + h] = r.partial(frame, bin) }
             let row: [f32; 6] = [0.0; 6]
             let duplicate = false
-            for other in 0..6u64 {
+            for other in 0..count {
                 let k = std.num.clamp((bin / bins[other] + 0.5).to_u64(), 1, 12)
                 if (bin - k.to_f32() * bins[other]).abs() >= 2.0 + 0.012 * bin { continue }
                 if other != s { x[18 + h] += out[other].fundamental / k.to_f32() }
@@ -165,9 +166,9 @@ pub fn Ear.voices(e: Ear, c: Chord) -> [Voice; 6] {
                 row[other] = base + (tone.partial[k - 1] - base) * blend
             }
             if duplicate { continue }
-            for i in 0..6u64 {
+            for i in 0..count {
                 if row[i] == 0.0 { continue }
-                for j in 0..6u64 { gram[i * 6 + j] += row[i] * row[j] }
+                for j in 0..count { gram[i * 6 + j] += row[i] * row[j] }
                 for frame in 0..3u64 { rhs[frame * 6 + i] += row[i] * x[frame * PARTIALS + h] }
             }
         }
@@ -175,9 +176,9 @@ pub fn Ear.voices(e: Ear, c: Chord) -> [Voice; 6] {
     }
     for frame in 0..3u64 {
         for _ in 0..8u64 {
-            for s in 0..6u64 {
+            for s in 0..count {
                 let residual = rhs[frame * 6 + s]
-                for i in 0..6u64 { if i != s { residual -= gram[s * 6 + i] * out[i].fitted[frame] } }
+                for i in 0..count { if i != s { residual -= gram[s * 6 + i] * out[i].fitted[frame] } }
                 out[s].fitted[frame] = std.num.max(0.0, residual / (gram[s * 6 + s] + 0.01))
             }
         }
@@ -193,10 +194,11 @@ pub enum Sustain { Unknown, Ringing, Quiet, Faded, NoPitch, Lingering }
 pub fn Heard.extend(mut h: Heard, e: Ear) {
     if e.strums != h.strum || !h.listening.complete || h.listening.engine == .Chroma || e.stroke.late == 0 { return }
     let r = e.stroke
-    let c = shape(h.chord, h.easy)
+    let c = shape_for(h.kind, h.chord, h.easy)
+    let count = c.kind.count()
     let early: [f32; 6] = [0.0; 6]
     let bins: [f32; 6] = [0.0; 6]
-    for s in 0..6u64 {
+    for s in 0..count {
         let .Some(m) = c.note(s) else {
             if h.strings[s].onset == .Lingering { h.strings[s].sustain = .Lingering }
             continue
@@ -210,18 +212,18 @@ pub fn Heard.extend(mut h: Heard, e: Ear) {
         if reference <= 0.0 { return }
         let holding: u64 = 0
         let ratio: [f32; 6] = [0.0; 6]
-        for s in 0..6u64 {
+        for s in 0..count {
             if early[s] <= 0.0 { continue }
             ratio[s] = r.partial(f, bins[s]) * r.peak[f] / early[s]
             if early[s] >= reference * 0.12 && ratio[s] >= 0.35 { holding += 1 }
         }
         if holding == 0 { continue }
-        for s in 0..6u64 {
+        for s in 0..count {
             let x = h.strings[s]
             if bins[s] == 0.0 || x.presence == .Unknown { continue }
             if x.fret is .Some(k) && k != c.frets[s] { continue }
             let masked = false
-            for t in 0..6u64 {
+            for t in 0..count {
                 if t == s || bins[t] == 0.0 { continue }
                 for k in 1..6u64 {
                     if (bins[s] - bins[t] * k.to_f32()).abs() < 2.0 { masked = true }

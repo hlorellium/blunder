@@ -14,7 +14,7 @@ test "the starter songs parse" {
 test "songs and progress survive a restart" {
     provide { std.sys.MemFs } {
         let songs = load_songs("/h")?
-        assert songs.len() == 3
+        assert songs.len() == STARTER_SONGS.len
         assert songs[0].song.title == "Drunken Sailor" && songs[0].error == ""
         let p = load_progress("/h")
         assert p.finish("tune") && !p.finish("tune")
@@ -55,8 +55,8 @@ test "progress saved before the choice existed keeps everything and starts easy"
 test "a starter song that was deleted stays deleted" {
     provide { std.sys.MemFs } {
         load_songs("/h")?
-        std.sys.Fs.remove("/h/songs/2-when-the-saints.song")?
-        assert load_songs("/h")?.len() == 2
+        std.sys.Fs.remove("/h/songs/03-when-the-saints.song")?
+        assert load_songs("/h")?.len() == STARTER_SONGS.len - 1
     }
 }
 
@@ -78,6 +78,6 @@ test "songs come in from files and folders, and nothing is written over" {
         assert all.wrong[0].starts_with("bad.song, line 2: I don't know the chord Zed")
         assert std.sys.Fs.read_text("/h/songs/one.song")?.contains("title: One")
         assert std.sys.Fs.read_text("/h/songs/one-2.song")?.contains("Another one")
-        assert load_songs("/h")?.len() == 6
+        assert load_songs("/h")?.len() == STARTER_SONGS.len + 3
     }
 }

@@ -1,6 +1,6 @@
 # How beginners learn guitar: what the research says
 
-Collected on 2026-12-26 to shape Blunder's daily practice.
+Collected on 2026-12-26 to shape Blunder's daily practice. See also [practice-duration-research.md](practice-duration-research.md) for the follow-up review on session length, block duration, micro-rests, and interleaving.
 
 **In short:** nobody seems to have tested the best daily routine for adult guitar beginners. The nearest studies are small, or use other instruments or tasks. They support short, regular sessions, few new things at once, practising the exact changes a song needs, real songs from early on, and progress the player can see. Exact numbers, such as minutes a day or days until something is "solid", are our own choices.
 

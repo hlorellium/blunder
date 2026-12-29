@@ -10,6 +10,7 @@ namespace blunder
 /// A chord shape. `frets` and `fingers` go from the low E string to the high E string.
 /// Fret -1 means the string isn't played; finger 0 means open.
 pub struct Chord {
+    kind: Strings = .Guitar
     name: str
     frets: [i64; 6]
     fingers: [u8; 6]
@@ -32,7 +33,7 @@ pub struct Known {
 pub const BASICS: u64 = 9
 
 /// Easiest first. Progress is kept by name, so a line can move but shouldn't be renamed.
-pub const CHORDS: [Known; 41] = [
+pub const CHORDS: [Known; 51] = [
     Known { name: "Em", full: "022000 023000", tip: "Two fingers, every string rings. The friendliest chord there is." },
     Known { name: "Am", full: "x02210 002310", easy: "xx2210 002310", tip: "Start your strum on the A string.", easy_tip: "Strum the four thinnest strings." },
     Known { name: "D", full: "xx0232 000132", tip: "Only the four thinnest strings." },
@@ -76,6 +77,75 @@ pub const CHORDS: [Known; 41] = [
     Known { name: "Bb", full: "x13331 012341" },
     Known { name: "B", full: "x24442 012341" },
     Known { name: "F#", full: "244322 134211" },
+    // Blues & jazz voicings.
+    Known { name: "F7", full: "131211 131211" },
+    Known { name: "Fm", full: "xx3111 003111" },
+    Known { name: "Em7b5", full: "012030 012030" },
+    Known { name: "Bm7b5", full: "x2323x 013240" },
+    Known { name: "Am7b5", full: "x0101x 001020" },
+    Known { name: "Cdim7", full: "x3424x 023140" },
+    Known { name: "C6", full: "x32210 042310" },
+    Known { name: "G6", full: "320000 210000" },
+    Known { name: "C9", full: "x32333 021333" },
+    Known { name: "G9", full: "300201 300201" },
+]
+
+/// Standard re-entrant concert ukulele voicings, aligned 1-to-1 with `CHORDS`.
+pub const UKE_CHORDS: [Known; 51] = [
+    Known { name: "Em", full: "0432 0321", tip: "Step up one fret at a time from A." },
+    Known { name: "Am", full: "2000 2000", tip: "Middle finger on high G, fret 2." },
+    Known { name: "D", full: "2220 1230", tip: "Three fingertips in a row. Leave A open." },
+    Known { name: "C", full: "0003 0003", tip: "Ring finger on A, fret 3." },
+    Known { name: "G", full: "0232 0132", tip: "Make a triangle. Let high G ring." },
+    Known { name: "F", full: "2010 2010", tip: "Keep Am down and add index on E." },
+    Known { name: "Bm", full: "4222 3111", tip: "Barre fret 2 across C, E and A, with ring on high G." },
+    Known { name: "E", full: "4442 2341", tip: "Index on A, fret 2, and three fingers on fret 4." },
+    Known { name: "A", full: "2100 2100", tip: "Start with Am and add index on C." },
+    // Open chords.
+    Known { name: "Em7", full: "0202 0102" },
+    Known { name: "Am7", full: "0000 0000", tip: "All four strings open." },
+    Known { name: "Dm", full: "2210 2310", tip: "Start with F and add ring finger on C." },
+    Known { name: "E7", full: "1202 1203", tip: "Keep the E string open." },
+    Known { name: "A7", full: "0100 0100", tip: "Index on C, fret 1." },
+    Known { name: "D7", full: "2223 1112" },
+    Known { name: "G7", full: "0212 0213", tip: "Index on E, fret 1. Curve your fingers." },
+    Known { name: "C7", full: "0001 0001", tip: "Index on A, fret 1." },
+    Known { name: "B7", full: "2322 1211" },
+    Known { name: "Dm7", full: "2213 2213" },
+    Known { name: "Bm7", full: "2222 1111" },
+    Known { name: "Cmaj7", full: "0002 0002" },
+    Known { name: "Fmaj7", full: "2410 2410" },
+    Known { name: "Amaj7", full: "1100 1200" },
+    Known { name: "Dmaj7", full: "2224 1113" },
+    Known { name: "Gmaj7", full: "0222 0123" },
+    Known { name: "Cadd9", full: "0203 0103" },
+    Known { name: "Asus2", full: "2402 1302" },
+    Known { name: "Asus4", full: "2200 2300" },
+    Known { name: "Dsus2", full: "2200 1200" },
+    Known { name: "Dsus4", full: "0230 0120" },
+    Known { name: "Esus4", full: "2402 1302" },
+    Known { name: "G/B", full: "0232 0132" },
+    Known { name: "D/F#", full: "2220 1230" },
+    // Barre chords.
+    Known { name: "F#m", full: "2120 2130" },
+    Known { name: "Gm", full: "0231 0231" },
+    Known { name: "Cm", full: "0333 0123" },
+    Known { name: "C#m", full: "1444 1234" },
+    Known { name: "G#m", full: "4342 3241" },
+    Known { name: "Bb", full: "3211 3211" },
+    Known { name: "B", full: "4322 3211" },
+    Known { name: "F#", full: "3121 3121" },
+    // Blues & jazz voicings.
+    Known { name: "F7", full: "2310 2310" },
+    Known { name: "Fm", full: "1013 1023" },
+    Known { name: "Em7b5", full: "0201 0201" },
+    Known { name: "Bm7b5", full: "2212 2213" },
+    Known { name: "Am7b5", full: "2333 1234" },
+    Known { name: "Cdim7", full: "2323 1324" },
+    Known { name: "C6", full: "0000 0000" },
+    Known { name: "G6", full: "0202 0102" },
+    Known { name: "C9", full: "0201 0201" },
+    Known { name: "G9", full: "0210 0210" },
 ]
 
 /// What can follow the root in a chord's name. A song's own chord is stored by its place here.
@@ -199,7 +269,20 @@ pub fn chord_index(name: str) -> Option<u64> {
     .None
 }
 
-pub fn shape(ix: u64, easy: bool) -> Chord {
+pub fn shape(ix: u64, easy: bool) -> Chord { shape_for(.Guitar, ix, easy) }
+
+pub fn shape_for(kind: Strings, ix: u64, easy: bool) -> Chord {
+    if kind == .HighG {
+        if ix < UKE_CHORDS.len {
+            let k = UKE_CHORDS[ix]
+            let (frets, fingers, _) = read_shape("${k.full[0..4]}xx", "${k.full[5..9]}00")
+            return Chord { kind: .HighG, name: k.name.clone(), frets, fingers, tip: if k.tip == "" { "Strum all four strings." } else { k.tip.clone() } }
+        }
+        // Song-defined custom chord: fall back to a matching book chord by name if available.
+        let name = chord_name(ix)
+        if chord_index(name) is .Some(b) { return shape_for(.HighG, b, easy) }
+        return Chord { kind: .HighG, name, frets: [0, 0, 0, 0, -1, -1], fingers: [0; 6], tip: "Strum all four strings." }
+    }
     if ix < CHORDS.len {
         let small = easy && has_easy(ix)
         let line = if small { CHORDS[ix].easy.clone() } else { CHORDS[ix].full.clone() }
@@ -210,7 +293,7 @@ pub fn shape(ix: u64, easy: bool) -> Chord {
             let (whole, _, _) = read_shape(CHORDS[ix].full[0..6].clone(), CHORDS[ix].full[7..13].clone())
             for s in 0..6u64 { spare[s] = frets[s] < 0 && whole[s] == 0 }
         }
-        return Chord { name: CHORDS[ix].name.clone(), frets, fingers, tip: if tip == "" { strum_tip(frets) } else { tip }, spare }
+        return Chord { kind: .Guitar, name: CHORDS[ix].name.clone(), frets, fingers, tip: if tip == "" { strum_tip(frets) } else { tip }, spare }
     }
     let frets: [i64; 6] = [0; 6]
     let fingers: [u8; 6] = [0; 6]
@@ -218,7 +301,7 @@ pub fn shape(ix: u64, easy: bool) -> Chord {
         frets[s] = ((ix >> (18 + 5 * (5 - s))) & 31).to_i64() - 1
         fingers[s] = ((ix >> (3 * (5 - s))) & 7).to_u8()
     }
-    Chord { name: chord_name(ix), frets, fingers, tip: strum_tip(frets) }
+    Chord { kind: .Guitar, name: chord_name(ix), frets, fingers, tip: strum_tip(frets) }
 }
 
 /// The first fret a diagram with room for `rows` frets has to show.
@@ -237,6 +320,8 @@ priv fn strum_tip(frets: [i64; 6]) -> str {
 
 /// Whether the chord has a smaller shape for beginners. Em and D are played whole from the start.
 pub fn has_easy(ix: u64) -> bool { ix < CHORDS.len && CHORDS[ix].easy != "" }
+
+pub fn has_easy_for(kind: Strings, ix: u64) -> bool { kind == .Guitar && has_easy(ix) }
 
 /// The bass note under the chord, as a MIDI note in the lowest octave of the guitar.
 pub fn chord_root(ix: u64) -> i64 {

@@ -60,7 +60,7 @@ priv fn part_result(a: App, p: Part) -> str {
 priv fn draw_day_over(a: App, mut v: ui.View<Msg>) {
     v.stack("over", ui.Box { h: .Fill }) { mut v =>
         paper_foot(mut v, a.lands(0), .Center) { mut v =>
-            paper_btn(mut v, "finish", "Put the guitar down", true, -0.8, .Go(.Home))
+            paper_btn(mut v, "finish", "Put the ${a.instrument.name()} down", true, -0.8, .Go(.Home))
             if a.song_learned() { paper_btn(mut v, "pick", "Pick the next song →", false, 0.6, .SetTab(.Songs)) }
             paper_btn(mut v, "more", "Play more →", false, 0.6, .PlayMore)
         }
@@ -153,17 +153,20 @@ pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
         paper_foot(mut v, a.lands(0), .End) { mut v => listening_note(a, mut v) }
         board_page(mut v) { mut v, p =>
             let _ = p.write(mut v, "title", "Blunder", 2.0, 26.0, 286.0, 74.0, .Chalk, c_chalk())
-            p.guitar_doodle(mut v, 294.0, 6.0)
-            let _ = p.write(mut v, "motto", "Play, get it wrong, play it again.", 2.0, 114.0, BOARD_W, 17.5, .Chalk, c_chalk_dim())
+            p.instrument_doodle(mut v, a.instrument, 294.0, 6.0)
+            let _ = p.write(mut v, "motto", "Play, get it wrong, play it again.", 2.0, 108.0, BOARD_W, 17.0, .Chalk, c_chalk_dim())
+            p.press(mut v, "inst-guitar", "Guitar", 2.0, 134.0, 19.0, .Chalk, if a.instrument == .Guitar { c_chalk() } else { c_chalk_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
+            let _ = p.write(mut v, "inst-dot", "·", 78.0, 134.0, 18.0, 19.0, .Chalk, c_chalk_dim())
+            p.press(mut v, "inst-uke", "Ukulele", 96.0, 134.0, 19.0, .Chalk, if a.instrument == .HighG { c_chalk() } else { c_chalk_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
             let over = !a.progress.plan.parts.is_empty() && a.part_left() is .None
             let begun = false
             for part in a.progress.plan.parts { if part.done { begun = true } }
-            let tw = p.write(mut v, "today", "Today", 2.0, 149.0, 130.0, 27.0, .Chalk, c_chalk_yellow())
-            let _ = p.write(mut v, "day", "day ${a.progress.day_number(a.daily.today)}", tw + 12.0, 157.0, 90.0, 16.0, .Marker, c_chalk_dim())
+            let tw = p.write(mut v, "today", "Today", 2.0, 166.0, 130.0, 27.0, .Chalk, c_chalk_yellow())
+            let _ = p.write(mut v, "day", "day ${a.progress.day_number(a.daily.today)}", tw + 12.0, 174.0, 90.0, 16.0, .Marker, c_chalk_dim())
             let daily_lbl = if over { "all done →" } else if begun { "carry on →" } else { "start →" }
             let daily_w = line_width(mut v, daily_lbl, 24.5, .Chalk)
-            p.press(mut v, "daily", daily_lbl, BOARD_W - daily_w - 4.0, 150.0, 24.5, .Chalk, c_chalk_yellow(), false, .StartDaily)
-            let y = 194.0f32
+            p.press(mut v, "daily", daily_lbl, BOARD_W - daily_w - 4.0, 167.0, 24.5, .Chalk, c_chalk_yellow(), false, .StartDaily)
+            let y = 210.0f32
             let parts = a.progress.plan.parts
             for i in 0..parts.len() {
                 let part = parts[i]
@@ -176,26 +179,27 @@ pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
                         m.bow(32.0, y + 10.5, 32.0 + lw * 0.5, y + 8.5, 34.0 + lw, y + 9.5, 1.7, c_chalk_dim().with_alpha(0.78))
                     }
                 }
-                y += 28.0
+                y += 27.0
             }
-            y += 10.0
+            y += 8.0
             p.rule(mut v, "opening", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))
-            y += 18.0
+            y += 16.0
             p.press(mut v, "tune", "Tune up", 2.0, y, 25.5, .Chalk, c_chalk(), false, .Open(.Tune))
             p.press(mut v, "rhythm", "Rhythm", 176.0, y, 25.5, .Chalk, c_chalk(), false, .Open(.Rhythm(a.next_rhythm())))
-            y += 42.0
+            y += 38.0
             p.press(mut v, "chords", "Chords", 2.0, y, 25.5, .Chalk, c_chalk(), false, .SetTab(.Chords))
             p.press(mut v, "songs", "Songs", 176.0, y, 25.5, .Chalk, c_chalk(), false, .SetTab(.Songs))
-            y += 42.0
+            y += 38.0
             p.press(mut v, "study", "Changes", 2.0, y, 25.5, .Chalk, c_chalk(), false, .StudyChange)
             p.press(mut v, "jam", "Jam", 176.0, y, 25.5, .Chalk, c_chalk(), false, .Go(.Jam))
-            y += 38.0
-            p.rule(mut v, "shelf", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))
-            y += 16.0
-            p.press(mut v, "takes", "recordings", 2.0, y, 20.0, .Chalk, c_chalk_blue(), false, .SetTab(.Takes))
-            p.press(mut v, "diary", "diary", 126.0, y, 20.0, .Chalk, c_chalk_blue(), false, .SetTab(.Diary))
-            p.press(mut v, "club", if a.progress.club_off { "music off" } else { "music on" }, 212.0, y, 20.0, .Chalk, if a.progress.club_off { c_chalk_dim() } else { c_chalk_blue() }, false, .ToggleClub)
             y += 36.0
+            p.rule(mut v, "shelf", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))
+            y += 15.0
+            p.press(mut v, "takes", "recordings", 2.0, y, 19.0, .Chalk, c_chalk_blue(), false, .SetTab(.Takes))
+            p.press(mut v, "diary", "diary", 114.0, y, 19.0, .Chalk, c_chalk_blue(), false, .SetTab(.Diary))
+            p.press(mut v, "path", "path", 178.0, y, 19.0, .Chalk, c_chalk_blue(), false, .SetTab(.Path))
+            p.press(mut v, "club", if a.progress.club_off { "music off" } else { "music on" }, 236.0, y, 19.0, .Chalk, if a.progress.club_off { c_chalk_dim() } else { c_chalk_blue() }, false, .ToggleClub)
+            y += 34.0
             known_chords_page(a, p, mut v, y)
         }
     }

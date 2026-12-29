@@ -1,11 +1,29 @@
-/// Free Jam & Chord Explorer: play your guitar live or click chords/strings to explore with a groove.
+/// Free Jam & Chord Progression Vamps: play live over drums and bass on one chord or a 4-bar vamp.
 namespace blunder
 
 /// The speeds round the knob on the amp, in beats a minute.
 pub const JAM_SPEEDS: [f32; 4] = [75.0, 85.0, 95.0, 110.0]
 
+pub struct Vamp {
+    name: str
+    chords: [u64; 4]
+    bpm: f32
+}
+
+/// Five amp progressions: Free (follows the player) plus Pop, Folk, Blues, and Jazz ii-V-I.
+pub const VAMPS: [Vamp; 5] = [
+    Vamp { name: "Free", chords: [0, 0, 0, 0], bpm: 85.0 },
+    Vamp { name: "Pop", chords: [3, 1, 5, 4], bpm: 85.0 },
+    Vamp { name: "Folk", chords: [0, 2, 3, 2], bpm: 95.0 },
+    Vamp { name: "Blues", chords: [13, 14, 12, 13], bpm: 95.0 },
+    Vamp { name: "Jazz", chords: [18, 15, 20, 10], bpm: 110.0 },
+]
+
 pub struct JamState {
     chord: u64 = 0
+    vamp: u64 = 0
+    bar: u64 = 0
+    scale: Option<u64> = .None
     bpm: f32 = 85.0
     beat: f32 = 0.0
     running: bool = false
@@ -17,9 +35,21 @@ pub fn JamState.stop(mut j: JamState) {
     j.slot = -100
 }
 
+pub fn JamState.set_vamp(mut j: JamState, ix: u64) {
+    let v = std.num.min(ix, VAMPS.len - 1)
+    j.vamp = v
+    j.bar = 0
+    j.beat = 0.0
+    j.slot = -100
+    if v > 0 {
+        j.chord = VAMPS[v].chords[0]
+        j.bpm = VAMPS[v].bpm
+    }
+}
+
 pub fn App.tick_jam(mut a: App, dt: f32) {
-    // Follow the player's live chord on the fretboard if the mic hears a clear chord.
-    if a.ear.live.current is .Some(ix) && a.band.busy == 0 {
+    // In Free mode, follow the player's live chord on the fretboard.
+    if a.jam.vamp == 0 && a.ear.live.current is .Some(ix) && a.band.busy == 0 {
         a.jam.chord = ix
     }
     if !a.jam.running { return }
@@ -28,6 +58,11 @@ pub fn App.tick_jam(mut a: App, dt: f32) {
     if slot != a.jam.slot {
         a.jam.slot = slot
         let s8 = (slot % 8).to_u64()
+        if a.jam.vamp > 0 {
+            let bar = ((slot / 8) % 4).to_u64()
+            a.jam.bar = bar
+            a.jam.chord = VAMPS[a.jam.vamp].chords[bar]
+        }
         let beat_secs = 60.0 / a.jam.bpm
         match a.backing {
             .Band => {

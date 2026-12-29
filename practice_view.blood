@@ -4,8 +4,8 @@ namespace blunder
 priv fn lesson_advice(l: Lesson, c: Chord) -> (str, ui.Color) {
     let t = l.teaching
     let s = l.string
-    if s < 6 {
-        let name = STRING_NAMES[s]
+    if l.checking_strings() {
+        let name = c.kind.string_name(s)
         if l.tries >= 2 { return (adjustment(c, s, l.tries), c_amber()) }
         match l.last {
             .RangOpen => { return ("The $name rang open. Try finger ${c.fingers[s]} at fret ${c.frets[s]}.", c_amber()) }
@@ -21,39 +21,41 @@ priv fn lesson_advice(l: Lesson, c: Chord) -> (str, ui.Color) {
         }
         return (if c.frets[s] == 0 { "Leave this string open and let it ring." } else { "Finger ${c.fingers[s]} presses just behind fret ${c.frets[s]}." }, c_muted())
     }
-    if t.restored is .Some(i) { return ("There's the ${STRING_NAMES[i]} string in your ${c.name}. Keep that shape!", c_good()) }
-    if l.done { return ("You played ${c.name} $STRUMS_TO_PASS times. Nicely done.", c_good()) }
-    if t.verified is .Some(i) && t.count + 3 == t.rest_until { return ("The ${STRING_NAMES[i]} rings now. Keep that shape for the whole chord.", c_good()) }
+    if t.restored is .Some(i) { return ("There's the ${c.kind.string_name(i)} string in your ${c.name}. Keep that shape!", c_good()) }
+    if l.done { return ("You played ${c.name} ${l.goal} times. Nicely done.", c_good()) }
+    if l.rest > 0.0 { return ("Shake out your hand (${std.f32.ceil(l.rest).to_u64()}s) — short breaks lock the shape in faster.", c_good()) }
+    if t.verified is .Some(i) && t.count + 3 == t.rest_until { return ("The ${c.kind.string_name(i)} rings now. Keep that shape for the whole chord.", c_good()) }
     if t.count + 3 == t.rest_until { return ("Try the whole chord again when you're ready.", c_muted()) }
     let words = if t.count > 0 { l.heard.say() } else { "" }
     if words != "" { return (words, c_amber()) }
-    ("${l.strums} of $STRUMS_TO_PASS strums. Lift your hand and set it back between tries.", c_text())
+    ("${l.strums} of ${l.goal} strums. Lift your hand and set it back between tries.", c_text())
 }
 
 pub fn draw_learn(a: App, mut v: ui.View<Msg>) {
     let l = a.lesson
-    let c = shape(l.chord, a.easy)
+    let c = shape_for(a.instrument, l.chord, a.easy)
     let s = l.string
+    let checking = l.checking_strings()
     let t = l.teaching
     let repair = t.repair is .Some(_)
     let phase = if l.done { "DONE" }
-        else if repair { "STRING CHECK  ·  ${l.strums} OF $STRUMS_TO_PASS STRUMS KEPT" }
-        else if s < 6 { "STEP 1 OF 2  ·  ONE STRING AT A TIME" }
+        else if repair { "STRING CHECK  ·  ${l.strums} OF ${l.goal} STRUMS KEPT" }
+        else if checking { "STEP 1 OF 2  ·  ONE STRING AT A TIME" }
         else { "STEP 2 OF 2  ·  STRUM THE WHOLE CHORD" }
     let head = if l.done { "You can play ${c.name}!" }
-        else if s < 6 { "Hold ${c.name} and pluck only the ${STRING_NAMES[s]} string" }
+        else if checking { "Hold ${c.name} and pluck only the ${c.kind.string_name(s)} string" }
         else { "Now strum ${c.name}" }
     let (hint, color) = lesson_advice(l, c)
     practice(a, mut v, l.chord, 600.0, l.done) { mut n =>
         n.line(phase, 15.0, .Pencil, c_ink_dim())
         n.line(head, 28.0, .Marker, c_ink())
         if a.band.comparing {
-            n.line(if t.last().focus is .Some(i) && c.frets[i] >= 0 { "Your strum, then ${c.name}, then the ${STRING_NAMES[i]} string." } else { "Your strum, then ${c.name}." }, 19.0, .Marker, club_blue())
+            n.line(if t.last().focus is .Some(i) && c.frets[i] >= 0 { "Your strum, then ${c.name}, then the ${c.kind.string_name(i)} string." } else { "Your strum, then ${c.name}." }, 19.0, .Marker, club_blue())
         } else { n.line(hint, 19.0, .Marker, on_paper(color)) }
         let better = if l.done { a.progress.better_chord(chord_key(l.chord), a.easy, a.daily.today) } else { "" }
         if better != "" { n.line(better, 16.0, .Pencil, c_ink_green()) }
-        if s < 6 { string_steps(l, c, mut n) } else { n.stars(l.strums, STRUMS_TO_PASS, a.flow.hit_age) }
-        let show = s < 6 && demo_finger(c, s) > 0
+        if checking { string_steps(l, c, mut n) } else { n.stars(l.strums, l.goal, a.flow.hit_age) }
+        let show = checking && demo_finger(c, s) > 0
         let compare = !t.clip.is_empty() && a.mic.active() && !a.band.comparing
         if show { n.press("Show finger", 16.0, .ShowFinger) }
         if compare { if show { n.gap(); n.beside() }; n.press("▶ Compare", 16.0, .CompareStrum) }
@@ -64,25 +66,26 @@ pub fn draw_learn(a: App, mut v: ui.View<Msg>) {
 /// The strings to pluck in order, so it's clear that they come one by one.
 priv fn string_steps(l: Lesson, c: Chord, mut n: Note) {
     let first = true
-    for i in 0..6u64 {
+    for i in 0..c.kind.count() {
         if c.frets[i] < 0 { continue }
         let now = i == l.string
         n.beside_if(!first)
         first = false
-        n.cell(if l.rang[i] && !now { "✓ ${STRING_NAMES[i]}" } else { STRING_NAMES[i].clone() }, 50.0, 16.0, if now { c_ink() } else if l.rang[i] { c_ink_green() } else { c_ink_dim() }, now)
+        let name = c.kind.string_name(i)
+        n.cell(if l.rang[i] && !now { "✓ $name" } else { name }, 50.0, 16.0, if now { c_ink() } else if l.rang[i] { c_ink_green() } else { c_ink_dim() }, now)
     }
 }
 
 /// The one line to read. A correction waits there until the next strum, and otherwise it's how to get here.
 priv fn change_line(a: App) -> (str, ui.Color) {
     let d = a.drill
-    let now = shape(d.now(), a.easy)
+    let now = shape_for(a.instrument, d.now(), a.easy)
     if !a.mic.active() { return mic_line(a.mic) }
     if a.band.busy > 0 && a.mic == .Listening { return ("Playing it for you", c_amber()) }
     if a.flow.fix != "" { return (a.flow.fix.clone(), if a.flow.verdict == .Wrong { c_bad() } else { c_amber() }) }
     if d.changes == 0 { return ("Strum ${now.name} to start", c_text()) }
     if a.flow.hit_age < 1.1 { return ("Clean!", c_good()) }
-    let tip = move_tip(shape(d.next(), a.easy), now)
+    let tip = move_tip(shape_for(a.instrument, d.next(), a.easy), now)
     (if tip.is_empty() { now.tip.clone() } else { tip }, c_text())
 }
 
@@ -104,15 +107,15 @@ pub fn listening_slip(a: App, mut v: ui.View<Msg>, want: u64) {
     let busy = a.band.busy > 0 && a.mic == .Listening
     let lit = if a.mic.active() { std.num.min(1.0, a.ear.level * 14.0) } else { 0.0 }
     let (status, _) = mic_line(a.mic)
-    let correcting = (a.screen == .Learn && (a.lesson.string < 6 || a.lesson.teaching.last().focus is .Some(_) || !a.lesson.heard.earns_credit())) ||
-        (a.screen == .Change && a.flow.fix != "") || a.screen == .Reading
+    let correcting = (a.screen == .Learn && (a.lesson.checking_strings() || a.lesson.teaching.last().focus is .Some(_) || !a.lesson.heard.earns_credit())) ||
+        (a.screen == .Change && a.flow.fix != "") || a.screen == .Reading || a.screen == .Scale
     note(mut v, "slip", 0.0, 0.5) { mut n =>
         if !a.mic.active() { n.line(status, 16.0, .Marker, c_ink_red()); n.beside() }
         else if !busy && !correcting && a.ear.level >= a.ear.quiet() && a.ear.live.current is .Some(ix) {
             n.line("I hear ${chord_name(ix)}", 16.0, .Marker, if ix == want { c_ink_green() } else { c_ink_dim() })
             n.beside()
         }
-        if a.screen == .Reading && a.mic.active() && !busy && a.ear.level >= a.ear.quiet() && a.ear.clarity >= 0.8 && a.ear.pitch is .Some(p) {
+        if (a.screen == .Reading || a.screen == .Scale) && a.mic.active() && !busy && a.ear.level >= a.ear.quiet() && a.ear.clarity >= 0.8 && a.ear.pitch is .Some(p) {
             n.line("I hear ${note_name(std.f32.floor(p + 0.5).to_i64())}", 16.0, .Marker, c_ink_dim())
             n.beside()
         }
@@ -140,7 +143,7 @@ pub fn draw_options(a: App, mut v: ui.View<Msg>) {
         if a.screen != .Jam && !watching { n.press("Start over", 16.0, .Restart) }
         n.press(if a.neck.hand { "Hide hand" } else { "Show hand" }, 16.0, .ToggleHand)
         if a.neck.hand && a.screen != .Jam && !watching { n.press(if a.neck.follow { "✓ Hand follows what I play" } else { "Hand follows what I play" }, 16.0, .ToggleFollow) }
-        if watching { n.line("Drag the guitar to turn it", 16.0, .Pencil, c_ink_dim()) }
+        if watching { n.line("Drag the ${a.instrument.name()} to turn it", 16.0, .Pencil, c_ink_dim()) }
         n.press("Reset view", 16.0, .ResetView)
         if !a.recorder.on { n.press("Hide everything (Esc to return)", 16.0, .ToggleFocus) }
     }
@@ -163,7 +166,7 @@ priv fn practice(a: App, mut v: ui.View<Msg>, chord: u64, note_w: f32, well: boo
     }, { mut v =>
         // In a wide panel a tuning peg is under the name, and there is room beside it.
         let under = a.paged() && v.width() < 1.56 * v.height()
-        chalk_head(mut v, chord, a.easy, under) { mut v => neck_back(a, mut v) }
+        chalk_head(mut v, a.instrument, chord, a.easy, under) { mut v => neck_back(a, mut v) }
     })
 }
 
@@ -219,7 +222,9 @@ pub fn draw_panels(a: App, mut v: ui.View<Msg>) {
         // Today's set is what counts in a day, however well it went before. Otherwise a drill passed once stays passed.
         let well = if a.daily.active { a.part_well() } else { d.passed() || a.progress.has(Step.Change(d.a, d.b).id()) }
         practice(a, mut v, d.now(), std.num.min(560.0, inner - 40.0), well) { mut n =>
-            let (line, color) = if a.flow.set_shown() && a.flow.fix == "" { ("Set complete!", c_good()) } else { change_line(a) }
+            let (line, color) = if a.flow.set_shown() && a.flow.fix == "" {
+                if d.rest > 0.0 { ("Set complete! Shake out your hand (${std.f32.ceil(d.rest).to_u64()}s)", c_good()) } else { ("Set complete!", c_good()) }
+            } else { change_line(a) }
             n.line(line, 28.0, .Marker, on_paper(color))
             n.stars(d.in_set(), CHANGES_TO_PASS, a.flow.hit_age)
             n.line(set_words(a), 16.0, .Pencil, c_ink_dim())
@@ -241,8 +246,8 @@ pub fn draw_panels(a: App, mut v: ui.View<Msg>) {
 pub fn draw_watch(a: App, mut v: ui.View<Msg>) {
     let n = a.neck
     let d = a.drill
-    let ca = shape(d.a, a.easy)
-    let cb = shape(d.b, a.easy)
+    let ca = shape_for(a.instrument, d.a, a.easy)
+    let cb = shape_for(a.instrument, d.b, a.easy)
     at_the_neck(a, mut v, { mut v =>
         let w = std.num.min(516.0, v.width() / grown(v.width(), v.height()) - 330.0)
         note(mut v, "pair", w, -0.6) { mut n =>
@@ -271,7 +276,7 @@ pub fn draw_watch(a: App, mut v: ui.View<Msg>) {
             n.line(chord_name(shown), 38.0, .Marker, club_blue())
             n.gap()
             n.beside()
-            n.chord(shape(shown, a.easy), 84.0)
+            n.chord(shape_for(a.instrument, shown, a.easy), 84.0)
             n.cell("hold", 38.0, 16.0, c_ink_dim(), false)
             n.beside()
             n.choice(ca.name, 46.0, 18.0, a.neck.paused && a.neck.position() == 0.0, .HoldShape(false))
@@ -282,5 +287,5 @@ pub fn draw_watch(a: App, mut v: ui.View<Msg>) {
             n.beside()
             n.press(if a.neck.slow { "✓ slowly" } else { "slowly" }, 16.0, .SlowChange)
         }
-    }, { mut v => chalk_pair(mut v, d.a, d.b, a.easy) { mut v => neck_back(a, mut v) } })
+    }, { mut v => chalk_pair(mut v, a.instrument, d.a, d.b, a.easy) { mut v => neck_back(a, mut v) } })
 }

@@ -25,8 +25,8 @@ pub fn TunerState.clear_trace(mut t: TunerState) {
     t.trace_at = .None
 }
 
-pub fn TunerState.all_tuned(t: TunerState) -> bool {
-    for ok in t.tuned { if !ok { return false } }
+pub fn TunerState.all_tuned(t: TunerState, kind: Strings) -> bool {
+    for s in 0..kind.count() { if !t.tuned[s] { return false } }
     true
 }
 
@@ -37,7 +37,7 @@ pub const TRACE_EVERY: f32 = 0.066
 pub fn App.tick_tuner(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
     let cents = a.ear.tuner.cents()
     if a.ear.tuner.pitch is .Some(p) {
-        let (s, _) = nearest_string(p)
+        let (s, _) = a.instrument.nearest(p)
         if a.tuner.trace_string != .Some(s) {
             a.tuner.trace_string = .Some(s)
             a.tuner.trace_at = .None
@@ -48,8 +48,9 @@ pub fn App.tick_tuner(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
             if a.ear.tuner.steady >= 8 {
                 a.tuner.tuned[s] = true
                 if !a.ear.tuner.poly() && a.ear.clarity >= 0.8 {
-                    a.ear.learn_tone(s, TUNING[s])
-                    a.ear.profile.sample(s, a.ear.strums, a.ear.since_strum, a.ear.level, (p - TUNING[s].to_f32()) * 100.0)
+                    let open = a.instrument.open_note(s)
+                    a.ear.learn_tone(s, open)
+                    a.ear.profile.sample(s, a.ear.strums, a.ear.since_strum, a.ear.level, (p - open.to_f32()) * 100.0)
                 }
             }
             if a.ear.tuner.off_target >= 8 { a.tuner.tuned[s] = false }
@@ -66,10 +67,11 @@ pub fn App.tick_tuner(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
             a.tuner.pitch_trace = move kept
         }
     }
-    if a.tuner.all_tuned() { a.finish(Step.Tune.id()); a.progress.plan.tuned = true }
+    if a.tuner.all_tuned(a.instrument) { a.finish(Step.Tune.id()); a.progress.plan.tuned = true }
 }
 
 pub struct Tuner {
+    instrument: Strings = .Guitar
     pitch: Option<f32> = .None
     candidate: Option<f32> = .None
     repeats: u64 = 0
@@ -85,7 +87,7 @@ pub fn Tuner.poly(t: Tuner) -> bool { t.multi >= 4 }
 
 pub fn Tuner.cents(t: Tuner) -> Option<f32> {
     if t.pitch is .Some(p) {
-        let (_, cents) = nearest_string(p)
+        let (_, cents) = t.instrument.nearest(p)
         return .Some(cents)
     }
     .None
@@ -143,7 +145,7 @@ pub fn Tuner.observe(mut t: Tuner, raw: Option<f32>, clarity: f32, mag: [f32], r
     // Require a coherent period and a matching spectral peak to acquire a
     // new string. Don't average the cents of two different pegs together.
     if next is .None && !t.poly() && clarity >= 0.75 && raw is .Some(p) {
-        let (_, cents) = nearest_string(p)
+        let (_, cents) = t.instrument.nearest(p)
         if cents.abs() <= 180.0 && follow_pitch(mag, relative, p) is .Some(q) {
             if (q - (t.candidate ?? 0.0)).abs() > 0.25 { t.repeats = 0 }
             t.candidate = .Some(q)
@@ -178,8 +180,8 @@ pub fn Tuner.observe(mut t: Tuner, raw: Option<f32>, clarity: f32, mag: [f32], r
         let smooth = p + alpha * (q - p)
         t.pitch = .Some(smooth)
         t.missed = 0
-        let (_, cents) = nearest_string(smooth)
-        let (_, measured) = nearest_string(q)
+        let (_, cents) = t.instrument.nearest(smooth)
+        let (_, measured) = t.instrument.nearest(q)
         t.steady = if cents.abs() <= 10.0 && measured.abs() <= 10.0 { t.steady + 1 } else { 0 }
         t.off_target = if cents.abs() > 14.0 && measured.abs() > 14.0 { t.off_target + 1 } else { 0 }
     } else {

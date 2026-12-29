@@ -8,6 +8,7 @@ pub struct Best { song: str, percent: u64 }
 
 @derive(std.Json)
 pub struct Progress {
+    instrument: Strings = .Guitar
     done: Vec<str> = []
     best: Vec<Best> = []
     best_changes: Vec<Best> = []
@@ -21,6 +22,11 @@ pub struct Progress {
     /// and today's plan.
     log: Vec<Went> = []
     song: str = ""
+    /// Pinned target songs (ordered) and configurable five-axis emphasis.
+    targets: Vec<TargetSong> = []
+    compass: Compass = Compass {}
+    /// Skills the player explicitly marked as already known.
+    known: Vec<str> = []
     plan: DayPlan = DayPlan {}
     /// What let each chord down on each day, and how long each change took (see `memory.blood`).
     chord_days: Vec<ChordDay> = []
@@ -160,7 +166,7 @@ pub fn load_songs(home: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.
     let dir = std.path.join(home, "songs")
     if !std.sys.Fs.exists(dir)? {
         std.sys.Fs.make_dir_all(dir)?
-        for (slug, text) in [("1-drunken-sailor", SAILOR), ("2-when-the-saints", SAINTS), ("3-ode-to-joy", ODE)] {
+        for (slug, text) in STARTER_SONGS {
             std.sys.write_text(std.path.join(dir, "${slug}.song"), text)?
         }
     }
@@ -172,11 +178,38 @@ pub fn load_songs(home: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.
     out
 }
 
+/// Adds any missing built-in starter songs without overwriting existing files.
+pub fn restore_starter_songs(home: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(home, "songs")
+    std.sys.Fs.make_dir_all(dir)?
+    let existing = load_songs(home)?
+    let titles: Vec<str> = []
+    for e in existing { titles.push(e.song.title.lower()) }
+    let added: u64 = 0
+    for (slug, text) in STARTER_SONGS {
+        let p = std.path.join(dir, "${slug}.song")
+        if std.sys.Fs.exists(p)? { continue }
+        let title = (parse_song(text) catch { _ => Song {} }).title.lower()
+        if !title.is_empty() && titles.contains(title) { continue }
+        std.sys.write_text(p, text)?
+        added += 1
+    }
+    added
+}
+
 /// See `recover_progress`, which also says when something was wrong.
 pub fn load_progress(home: str) -> Progress needs { std.sys.Fs } { recover_progress(home).0 }
 
+pub fn progress_filename(kind: Strings) -> str {
+    match kind { .Guitar => "progress.json", .HighG => "ukulele-progress.json" }
+}
+
 pub fn save_progress(home: str, p: Progress) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text(std.path.join(home, "progress.json"), std.json.encode(p))?
+    save_progress_for(home, .Guitar, p)?
+}
+
+pub fn save_progress_for(home: str, kind: Strings, p: Progress) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(home, progress_filename(kind)), std.json.encode(p))?
 }
 
 /// What came of adding songs: the titles of the new ones, how many were here already, and what's wrong with the rest.

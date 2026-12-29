@@ -165,7 +165,7 @@ pub struct Light {
 }
 
 /// The lessons where the hand fills the window and the words fit around it.
-pub fn App.close_up(a: App) -> bool { a.screen == .Learn || a.screen == .Change || a.screen == .Check || a.screen == .Reading }
+pub fn App.close_up(a: App) -> bool { a.screen == .Learn || a.screen == .Change || a.screen == .Check || a.screen == .Reading || a.screen == .Scale }
 
 /// How far along the day is: as far as the player has come in what they're doing.
 priv fn App.hour(a: App) -> f32 {

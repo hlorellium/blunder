@@ -51,7 +51,7 @@ pub fn NeckLesson.advance(mut n: NeckLesson, dt: f32, hit: bool) {
 }
 
 /// One instrument and camera, shared across every practice mode.
-/// Each six-string array runs from low E to high E.
+/// Six slots per shape, in downstroke order. Ukulele uses the first four.
 pub const HAND_VIEW: i32 = 0i32
 pub const STUDIO_VIEW: i32 = 1i32
 pub const PEG_VIEW: i32 = 2i32
@@ -87,6 +87,7 @@ pub struct Instrument {
 
 /// Complete, pure description of one 3D scene frame before crossing the native FFI boundary.
 pub struct NeckFrame {
+    kind: Strings
     rect: [f32; 4]
     heard: [i64; 6]
     light: [f32; 4]
@@ -127,9 +128,9 @@ pub fn App.live_hand(a: App) -> Option<u64> {
     if a.band.busy > 0 || a.neck.watching { return .None }
     if a.screen == .Home || a.screen == .Jam { return a.ear.live.current }
     if !a.neck.follow || !a.neck.hand { return .None }
-    if a.screen == .Learn && a.lesson.string < 6 { return .None }
+    if a.screen == .Learn && a.lesson.checking_strings() { return .None }
     // The hand says what to hold, also when that is wrong on purpose.
-    if a.screen == .Check || a.screen == .Reading { return .None }
+    if a.screen == .Check || a.screen == .Reading || a.screen == .Scale { return .None }
     if a.screen == .Song && a.play.session.mode == .Listen { return .None }
     a.ear.live.current
 }
@@ -138,6 +139,8 @@ pub fn App.live_hand(a: App) -> Option<u64> {
 /// the home screen. Do not assign arbitrary fretted notes to a specific string.
 pub fn instrument(a: App) -> Instrument {
     let g = Instrument {}
+    let kind = a.instrument
+    let n_strings = kind.count()
     let sounding = a.ear.level >= a.ear.quiet()
     let volume = if sounding { std.num.min(1.0, a.ear.level * 15.0) } else { 0.0 }
     match a.screen {
@@ -146,10 +149,10 @@ pub fn instrument(a: App) -> Instrument {
             g.pulse = volume
             if a.live_hand() is .Some(ix) {
                 g.hand = a.home_tab == .Studio
-                g.hold(shape(ix, a.easy))
+                g.hold(shape_for(kind, ix, a.easy))
             } else {
                 if a.ear.pitch is .Some(p) {
-                    let (s, cents) = nearest_string(p)
+                    let (s, cents) = kind.nearest(p)
                     if cents.abs() <= 50.0 { g.energy[s] = volume }
                 }
                 return g
@@ -157,25 +160,25 @@ pub fn instrument(a: App) -> Instrument {
         }
         .Tuner => {
             g.camera = PEG_VIEW
-            for s in 0..6u64 { if a.tuner.tuned[s] { g.tint[s] = TINT_CORRECT } }
+            for s in 0..n_strings { if a.tuner.tuned[s] { g.tint[s] = TINT_CORRECT } }
             if a.ear.tuner.poly() {
-                for s in 0..6u64 {
+                for s in 0..n_strings {
                     if a.ear.poly_cents[s] is .Some(cents) {
                         g.tint[s] = if cents.abs() <= 12.0 { TINT_CORRECT } else { TINT_TARGET }
                         g.energy[s] = std.num.min(1.0, a.ear.level * 15.0)
                     }
                 }
             } else if a.ear.tuner.pitch is .Some(p) {
-                let (s, cents) = nearest_string(p)
+                let (s, cents) = kind.nearest(p)
                 g.tint[s] = if cents.abs() <= 10.0 { TINT_CORRECT } else { TINT_TARGET }
                 g.energy[s] = std.num.min(1.0, a.ear.level * 15.0)
             }
         }
         .Learn => {
-            let target = shape(a.lesson.chord, a.easy)
+            let target = shape_for(kind, a.lesson.chord, a.easy)
             g.hold(target)
-            for s in 0..6u64 {
-                if a.lesson.string == 6 && a.lesson.teaching.count > 0 {
+            for s in 0..n_strings {
+                if !a.lesson.checking_strings() && a.lesson.teaching.count > 0 {
                     let last = a.lesson.teaching.last()
                     if last.strings[s] == .Present { g.tint[s] = TINT_CORRECT }
                     if !a.lesson.done && last.issue() == .Extra {
@@ -192,9 +195,9 @@ pub fn instrument(a: App) -> Instrument {
         .Change => {
             if a.neck.watching { g.camera = HAND_VIEW }
             g.pulse = a.neck.success
-            g.hold(shape(a.neck.chord(a.drill), a.easy))
-            let fixed = anchor_strings(shape(a.drill.a, a.easy), shape(a.drill.b, a.easy))
-            for s in 0..6u64 {
+            g.hold(shape_for(kind, a.neck.chord(a.drill), a.easy))
+            let fixed = anchor_strings(shape_for(kind, a.drill.a, a.easy), shape_for(kind, a.drill.b, a.easy))
+            for s in 0..n_strings {
                 if fixed[s] { g.tint[s] = TINT_PLANTED }
                 if a.flow.wrong[s] && !a.neck.watching { g.tint[s] = TINT_RETRY }
             }
@@ -204,12 +207,12 @@ pub fn instrument(a: App) -> Instrument {
                 // While Blunder plays, the hand is already on the player's next chord.
                 let theirs = a.play.session.is_theirs(a.play.session.at) && a.play.session.mode != .Listen
                 let t = a.play.session.targets[a.song_shown()]
-                g.hold(shape(t.chord, a.easy))
+                g.hold(shape_for(kind, t.chord, a.easy))
                 if !theirs && t.heard(a.ear) {
                     g.tint = [TINT_CORRECT; 6]
                     let j = a.judge.last
                     if j.strum == a.ear.strums && j.chord == t.chord && j.assessment.supported() {
-                        for s in 0..6u64 { if j.assessment.strings[s] == .Extra { g.tint[s] = TINT_RETRY } }
+                        for s in 0..n_strings { if j.assessment.strings[s] == .Extra { g.tint[s] = TINT_RETRY } }
                     }
                 }
             }
@@ -218,11 +221,21 @@ pub fn instrument(a: App) -> Instrument {
             // One finger on one string, or none when the string is open.
             if a.reading.shown() is .Some(i) {
                 let note = a.reading.page[i].note
-                let (s, fret) = place(note)
+                let (s, fret) = kind.place(note)
+                let want = kind.open_note(s) + fret
+                g.frets[s] = fret
+                g.fingers[s] = finger_at(fret)
+                let rings = a.ear.level >= a.ear.quiet() && a.ear.pitch is .Some(p) && (p - want.to_f32()).abs() < 0.45
+                g.tint[s] = if a.reading.wrong is .Some(_) { TINT_RETRY } else if rings && (a.reading.moving() || a.ear.strums > a.reading.session.seen_strums) { TINT_CORRECT } else { TINT_TARGET }
+            }
+        }
+        .Scale => {
+            if a.scale.current() is .Some(note) {
+                let (s, fret) = kind.place(note)
                 g.frets[s] = fret
                 g.fingers[s] = finger_at(fret)
                 let rings = a.ear.level >= a.ear.quiet() && a.ear.pitch is .Some(p) && (p - note.to_f32()).abs() < 0.45
-                g.tint[s] = if a.reading.wrong is .Some(_) { TINT_RETRY } else if rings && (a.reading.moving() || a.ear.strums > a.reading.session.seen_strums) { TINT_CORRECT } else { TINT_TARGET }
+                g.tint[s] = if a.scale.wrong is .Some(_) { TINT_RETRY } else if rings { TINT_CORRECT } else { TINT_TARGET }
             }
         }
         .Review => { g.camera = STUDIO_VIEW; return g }
@@ -234,10 +247,10 @@ pub fn instrument(a: App) -> Instrument {
         }
         .Jam => {
             g.camera = AMP_VIEW
-            let c = shape(a.live_hand() ?? a.jam.chord, a.easy)
+            let c = shape_for(kind, a.live_hand() ?? a.jam.chord, a.easy)
             g.hold(c)
             let rings = a.ear.chord_rings(c)
-            for s in 0..6u64 { if rings[s] { g.tint[s] = TINT_CORRECT } }
+            for s in 0..n_strings { if rings[s] { g.tint[s] = TINT_CORRECT } }
         }
         .Rhythm => {
             g.camera = STRUM_VIEW
@@ -252,17 +265,17 @@ pub fn instrument(a: App) -> Instrument {
     if g.camera == FRET_VIEW || g.camera == HAND_VIEW || g.camera == AMP_VIEW {
         g.hand = a.neck.hand
         if a.screen != .Jam && a.live_hand() is .Some(ix) {
-            let heard = shape(ix, a.easy)
-            for s in 0..6u64 {
+            let heard = shape_for(kind, ix, a.easy)
+            for s in 0..n_strings {
                 if g.frets[s] != heard.frets[s] || g.fingers[s] != heard.fingers[s] { g.tint[s] = TINT_NATURAL }
             }
             g.hold(heard)
         }
     }
-    for s in 0..6u64 {
+    for s in 0..n_strings {
         if g.frets[s] < 0 { continue }
         if sounding && g.camera != PEG_VIEW && g.camera != STRUM_VIEW {
-            let strength = a.ear.note_energy(TUNING[s] + g.frets[s])
+            let strength = a.ear.note_energy(kind.open_note(s) + g.frets[s])
             if strength > 0.16 { g.energy[s] = volume * strength }
         }
         // Only explicit reference playback adds synthetic vibration. It never
@@ -275,24 +288,25 @@ pub fn instrument(a: App) -> Instrument {
 }
 
 pub extern service NeckView {
-    fn show(host: u64, frame: [f32], light: [f32], chalk: [f32], shapes: [i64], camera: i32, corner: i32, near: f32, fingers: [u8], tint: [u8], energy: [f32],
+    fn show(host: u64, frame: [f32], light: [f32], chalk: [f32], shapes: [i64], camera: i32, strings: i32, corner: i32, near: f32, fingers: [u8], tint: [u8], energy: [f32],
             pose: f32, pulse: f32, phase: f32, stroke: i32, hand: i32, full: i32, focus: i32, covered: i32, reset: u64, split: f32, heard: [i64]) -> i32 = "blunder_neck_show"
     fn close() = "blunder_neck_close"
     fn calm() -> i32 = "blunder_neck_calm"
     fn ready(corner: i32) -> i32 = "blunder_neck_ready"
     /// Where the hand presses each string in two shapes, and where the frets are, in centimetres from the nut.
-    fn place(frets: [i64], fingers: [u8], mut at: [f32], mut wire: [f32]) -> i32 = "blunder_neck_place"
+    fn place(strings: i32, frets: [i64], fingers: [u8], mut at: [f32], mut wire: [f32]) -> i32 = "blunder_neck_place"
 }
 
 /// Projects `App` into a complete, testable 3D frame description.
 pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
+    let kind = a.instrument
     let frame: [f32; 4] = if has_surface && a.screen != .Home { rect } else { [0.0; 4] }
     let g = instrument(a)
-    // The guitar belongs to the place that shows, which on the way isn't yet the one its screen is at.
+    // The instrument belongs to the place that shows, which on the way isn't yet the one its screen is at.
     let here = a.eye.sees()
     if here == .Amp && a.screen != .Jam {
         g = Instrument { camera: AMP_VIEW, hand: a.neck.hand }
-        g.hold(shape(a.jam.chord, a.easy))
+        g.hold(shape_for(kind, a.jam.chord, a.easy))
     } else if here != .Amp && (!has_surface || a.screen == .Home || a.screen == .Jam) {
         g.camera = if a.on_shelf() && a.station() == .Board { AWAY_VIEW } else { STUDIO_VIEW }
         g.hand = g.hand && a.screen == .Home
@@ -304,8 +318,8 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
     let fingers: [u8; 12] = [0; 12]
     let pose: f32 = -1.0
     if g.camera == HAND_VIEW {
-        let first = shape(a.drill.a, a.easy)
-        let second = shape(a.drill.b, a.easy)
+        let first = shape_for(kind, a.drill.a, a.easy)
+        let second = shape_for(kind, a.drill.b, a.easy)
         pose = a.neck.position()
         for s in 0..6u64 {
             frets[s] = first.frets[s]
@@ -316,23 +330,24 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
     } else {
         for s in 0..6u64 { frets[s] = g.frets[s]; fingers[s] = g.fingers[s] }
     }
-    if a.screen == .Learn && g.camera == FRET_VIEW && a.lesson.show > 0.0 && a.lesson.string < 6 {
-        let finger = demo_finger(shape(a.lesson.chord, a.easy), a.lesson.string)
+    let show = if a.screen == .Learn { a.lesson.show } else { 0.0f32 }
+    if g.camera == FRET_VIEW && show > 0.0 {
+        let finger = demo_finger(shape_for(kind, a.lesson.chord, a.easy), a.lesson.string)
         if finger > 0 {
             for s in 0..6u64 {
                 frets[6 + s] = g.frets[s]
                 fingers[6 + s] = g.fingers[s]
                 if g.fingers[s] == finger { frets[6 + s] = 0; fingers[6 + s] = 0u8 }
             }
-            let t = std.num.clamp((1.0 - (a.lesson.show - 1.0).abs()) * 1.5, 0.0, 1.0)
+            let t = std.num.clamp((1.0 - (show - 1.0).abs()) * 1.5, 0.0, 1.0)
             pose = t * t * (3.0 - 2.0 * t)
         }
     }
     let tint: [u8; 12] = [TINT_NATURAL; 12]
     for s in 0..6u64 { if !a.neck.focus { tint[s] = g.tint[s] } }
     if a.paged() {
-        let next = shape(a.drill.next(), a.easy)
-        let fixed = anchor_strings(shape(a.drill.now(), a.easy), next)
+        let next = shape_for(kind, a.drill.next(), a.easy)
+        let fixed = anchor_strings(shape_for(kind, a.drill.now(), a.easy), next)
         for s in 0..6u64 {
             frets[6 + s] = next.frets[s]
             fingers[6 + s] = next.fingers[s]
@@ -345,7 +360,7 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
     let heard: [i64; 6] = [-1; 6]
     if a.screen == .Learn && !a.neck.focus && !a.lesson.done && a.lesson.show <= 0.0 && a.live_hand() is .None {
         let l = a.lesson
-        if l.string < 6 {
+        if l.checking_strings() {
             if l.last is .Fret(f) { heard[l.string] = f }
             if l.last == .RangOpen { heard[l.string] = 0 }
         } else if l.teaching.verified is .None {
@@ -358,6 +373,7 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
     }
     let marks = a.chalk_marks()
     NeckFrame {
+        kind
         rect: frame
         heard
         light: a.light_now()
@@ -400,15 +416,16 @@ pub fn sync_neck(mut r: ui.app.Runner<u64, Msg>, mut a: App, mut next: Option<Ne
         let f = next ?? coming
         next = .Some(coming)
         let picked = NeckView.show(
-            win.sh.host_handle(), f.rect, f.light, f.chalk, f.frets, f.camera, f.corner, f.near, f.fingers, f.tint, f.energy,
+            win.sh.host_handle(), f.rect, f.light, f.chalk, f.frets, f.camera, f.kind.count().to_i32(), f.corner, f.near, f.fingers, f.tint, f.energy,
             f.pose, f.pulse, f.phase, f.stroke,
             if f.hand { 1i32 } else { 0i32 }, if f.full { 1i32 } else { 0i32 },
             if f.focus { 1i32 } else { 0i32 }, if f.covered { 1i32 } else { 0i32 },
             f.reset, f.split, f.heard,
         )
-        if picked >= 0 && picked < 6 {
+        if a.instrument == f.kind && picked >= 0 && picked < f.kind.count().to_i32() {
             let s = picked.to_u64()
-            if f.frets[s] >= 0 { a.reference(s, TUNING[s] + f.frets[s]) }
+            let fret = f.frets[if f.pose >= 0.5 { 6 + s } else { s }]
+            if fret >= 0 { a.reference(s, f.kind.open_note(s) + fret) }
         }
     }
 }

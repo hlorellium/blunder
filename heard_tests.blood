@@ -103,7 +103,7 @@ test "the same sound has the same note evidence under different targets" {
     let b = e.heard(C_MAJOR, false)
     assert a.listening.enough && a.listening.candidate == b.listening.candidate
     assert a.listening.open == b.listening.open && a.listening.levels == b.listening.levels
-    assert a.listening.at(39) == 0.0 && b.listening.at(72) == 0.0
+    assert a.listening.at(39) == 0.0 && b.listening.at(LOWEST + NOTES.to_i64()) == 0.0
 }
 
 test "a saved strum can be regraded independently of old decisions" {

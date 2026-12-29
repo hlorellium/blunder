@@ -51,11 +51,16 @@ priv fn chords_board(a: App, mut v: ui.View<Msg>, mine: u64) {
     chalk(mut v, "sub", if n == 0 { "Start with the first card." } else if n == 1 { "You know one of them." } else { "You know $n of them." }, 18.0, c_chalk_dim())
     v.spacer("air", .Hug, .Fixed { pt: 10.0 })
     chalk_rule(mut v, "r1", 344.0, c_chalk().with_alpha(0.55))
+    song_line(mut v, "inst-guitar", "Guitar", "", a.instrument == .Guitar, .SetInstrument(.Guitar))
+    song_line(mut v, "inst-uke", "Ukulele", "", a.instrument == .HighG, .SetInstrument(.HighG))
+    chalk_rule(mut v, "r1b", 344.0, c_chalk().with_alpha(0.55))
     song_line(mut v, "mine", if a.songs.is_empty() { "To start with" } else { "For my songs" }, "$mine", !a.all_chords, .AllChords(false))
     song_line(mut v, "all", "All of them", "${a.chord_list().len()}", a.all_chords, .AllChords(true))
-    chalk_rule(mut v, "r2", 344.0, c_chalk().with_alpha(0.55))
-    song_line(mut v, "easy", "Easy shapes", "", a.easy, .SetEasy(true))
-    song_line(mut v, "full", "Full shapes", "", !a.easy, .SetEasy(false))
+    if a.instrument == .Guitar {
+        chalk_rule(mut v, "r2", 344.0, c_chalk().with_alpha(0.55))
+        song_line(mut v, "easy", "Easy shapes", "", a.easy, .SetEasy(true))
+        song_line(mut v, "full", "Full shapes", "", !a.easy, .SetEasy(false))
+    }
 }
 
 /// How a sheet lies: a little askew, each its own way.
@@ -185,7 +190,7 @@ priv fn chord_cards(a: App, mut v: ui.View<Msg>, all: Vec<u64>, room: f32, g: f3
 }
 
 priv fn chord_card(a: App, mut v: ui.View<Msg>, ix: u64, nth: u64, w: f32, g: f32, next: Option<u64>) {
-    let c = shape(ix, a.easy)
+    let c = shape_for(a.instrument, ix, a.easy)
     let n = c.fingers_used()
     let k = Sheet { w: w / g, h: 214.0, g, seed: 101 + ix, stock: .Card(.Cream), lean: askew(nth) }
     sheet(mut v, "chord", ix, k, .Some(.Open(.Learn(ix)))) { mut v, p =>
@@ -194,7 +199,7 @@ priv fn chord_card(a: App, mut v: ui.View<Msg>, ix: u64, nth: u64, w: f32, g: f3
         else if next == .Some(ix) { end = p.tag(mut v, "next", "next", k.w - 13.0, 21.0, 15.0) }
         let _ = p.write(mut v, "n", c.name, 16.0, 17.0, end - 20.0, 35.0, .Marker, club_blue())
         p.chord(mut v, c, k.w * 0.5, 56.0, std.num.min(118.0, k.w - 40.0))
-        let how = if has_easy(ix) && a.easy { "easy, ${fingers_words(n)}" } else { fingers_words(n) }
+        let how = if has_easy_for(a.instrument, ix) && a.easy { "easy, ${fingers_words(n)}" } else { fingers_words(n) }
         let _ = p.write(mut v, "f", how, 16.0, 188.0, k.w - 32.0, 15.5, .Pencil, c_ink_dim())
         p.hang(mut v, k.seed)
     }

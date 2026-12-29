@@ -12,7 +12,7 @@ pub struct Listening {
     open: bool = false
     enough: bool = false
     complete: bool = false
-    levels: [f32; 32] = [0.0; 32]
+    levels: [f32; 38] = [0.0; 38]
 }
 
 pub fn Listening.at(l: Listening, midi: i64) -> f32 {
@@ -43,6 +43,7 @@ pub struct StringObservation {
 
 @derive(Copy)
 pub struct Heard {
+    kind: Strings = .Guitar
     strum: u64 = 0
     chord: u64 = 0
     easy: bool = false

@@ -1,0 +1,221 @@
+/// The Path notebook on the club table: a five-axis hand-drawn compass (radar) and target songs
+/// on the left leaf, and the transparent roadmap ahead with consolidation dots on the right leaf.
+namespace blunder
+
+pub fn draw_path(a: App, mut v: ui.View<Msg>) {
+    let (w, h) = (v.width(), v.height())
+    let g = std.num.min(grown(w, h), std.num.min((w - 40.0) / 860.0, (h - 40.0) / 610.0))
+    v.col("path", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
+            sheet(mut v, "compass", 0, Sheet { w: 420.0, h: 600.0, g, seed: 71, stock: .Leaf(.Left), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => compass_page(a, mut v, p) }
+            sheet(mut v, "roadmap", 0, Sheet { w: 420.0, h: 600.0, g, seed: 72, stock: .Leaf(.Right), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => roadmap_page(a, mut v, p) }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Home))
+}
+
+priv fn radar_pt(cx: f32, cy: f32, r: f32, axis: u64, frac: f32) -> (f32, f32) {
+    let angle = -std.f32.TAU * 0.25 + axis.to_f32() * std.f32.TAU / 5.0
+    (cx + std.f32.cos(angle) * r * frac, cy + std.f32.sin(angle) * r * frac)
+}
+
+priv fn compass_page(a: App, mut v: ui.View<Msg>, p: Page) {
+    let left: f32 = 34.0
+    let room: f32 = 352.0
+    p.press(mut v, "back", "← blunder", left, 20.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
+    p.press(mut v, "inst-guitar", "Guitar", left + 218.0, 20.0, 15.5, .Marker, if a.instrument == .Guitar { c_ink() } else { c_ink_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
+    let _ = p.write(mut v, "inst-dot", "·", left + 271.0, 20.0, 14.0, 15.5, .Marker, c_ink_dim())
+    p.press(mut v, "inst-uke", "Ukulele", left + 284.0, 20.0, 15.5, .Marker, if a.instrument == .HighG { c_ink() } else { c_ink_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
+    let _ = p.write(mut v, "t", "Path", left, 46.0, 180.0, 40.0, .Marker, c_ink())
+    let _ = p.write(mut v, "sub", "Click an axis to shift what Today focuses on.", left, 90.0, room, 15.0, .Pencil, c_ink_dim())
+
+    let cx: f32 = 210.0
+    let cy: f32 = 228.0
+    let r: f32 = 74.0
+    let earned = a.radar_scores()
+    let target = a.progress.compass.weights()
+
+    p.draw(mut v, "radar") { mut m =>
+        // Three light concentric pentagons + five spokes.
+        for ring in [0.33f32, 0.66f32, 1.0f32] {
+            for i in 0..5u64 {
+                let (x0, y0) = radar_pt(cx, cy, r, i, ring)
+                let (x1, y1) = radar_pt(cx, cy, r, (i + 1) % 5, ring)
+                m.line(x0, y0, x1, y1, 0.9, c_ink_dim().with_alpha(0.28))
+            }
+        }
+        for i in 0..5u64 {
+            let (x1, y1) = radar_pt(cx, cy, r, i, 1.0)
+            m.line(cx, cy, x1, y1, 0.9, c_ink_dim().with_alpha(0.32))
+        }
+        // Earned progress polygon (soft warm gold wash + solid border).
+        let wash = c_paper_gold().with_alpha(0.34)
+        for step in [0.35f32, 0.62f32, 0.85f32] {
+            for i in 0..5u64 {
+                let e0 = std.num.max(0.08, earned[i]) * step
+                let e1 = std.num.max(0.08, earned[(i + 1) % 5]) * step
+                let (x0, y0) = radar_pt(cx, cy, r, i, e0)
+                let (x1, y1) = radar_pt(cx, cy, r, (i + 1) % 5, e1)
+                m.line(x0, y0, x1, y1, 4.0, wash)
+            }
+        }
+        for i in 0..5u64 {
+            let e0 = std.num.max(0.08, earned[i])
+            let e1 = std.num.max(0.08, earned[(i + 1) % 5])
+            let (x0, y0) = radar_pt(cx, cy, r, i, e0)
+            let (x1, y1) = radar_pt(cx, cy, r, (i + 1) % 5, e1)
+            m.line(x0, y0, x1, y1, 2.2, c_paper_gold())
+            m.dot(x0, y0, 3.6, c_paper_gold())
+        }
+        // Configurable emphasis polygon (hand-sketched blue outline + vertex rings).
+        for i in 0..5u64 {
+            let (x0, y0) = radar_pt(cx, cy, r, i, target[i])
+            let (x1, y1) = radar_pt(cx, cy, r, (i + 1) % 5, target[(i + 1) % 5])
+            // Dashed hand-sketched segments between vertices.
+            for seg in 0..4u64 {
+                let t0 = seg.to_f32() * 0.25 + 0.03
+                let t1 = t0 + 0.14
+                m.line(x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0, x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1, 1.8, club_blue().with_alpha(0.85))
+            }
+            m.ring(x0, y0, 4.0, 1.6, club_blue())
+        }
+    }
+
+    // Five clickable axis labels placed around the pentagon.
+    let pos: [(f32, f32); 5] = [
+        (210.0, 120.0),  // Chords (top)
+        (334.0, 190.0),  // Changes (top right)
+        (304.0, 304.0),  // Rhythm (bottom right)
+        (116.0, 304.0),  // Reading (bottom left)
+        (86.0, 190.0),   // Scales (top left)
+    ]
+    for i in 0..5u64 {
+        let lvl = a.progress.compass.axis(i)
+        let col = if lvl == 2 { club_blue() } else if lvl == 1 { c_ink() } else { c_ink_dim() }
+        p.press_mid(mut v, "ax$i", AXIS_NAMES[i], pos[i].0, pos[i].1, 15.5, .Marker, col, lvl == 2, .CycleCompass(i))
+        p.write_mid(mut v, "axl$i", Compass.level_word(lvl), pos[i].0, pos[i].1 + 17.0, 88.0, 12.5, .Pencil, c_ink_dim())
+    }
+
+    // Legend + quick presets.
+    let _ = p.write(mut v, "leg", "gold = earned   ·   blue = focus", left, 344.0, room, 13.5, .Pencil, c_ink_dim())
+    let presets: [(str, CompassPreset, f32); 4] = [
+        ("Balanced", .Balanced, left),
+        ("Songs", .Songs, left + 90.0),
+        ("Sheet music", .Reading, left + 162.0),
+        ("Jazz", .Jazz, left + 272.0),
+    ]
+    for i in 0..presets.len {
+        let (lbl, pr, px) = presets[i]
+        let on = a.progress.compass == Compass.preset(pr)
+        p.press(mut v, "pr$i", lbl, px, 366.0, 15.0, .Marker, if on { club_blue() } else { c_ink_dim() }, on, .SetCompass(pr))
+    }
+
+    p.draw(mut v, "div") { mut m => m.pencil_line(left, 398.0, left + room, 398.0, 77, c_ink_dim().with_alpha(0.45)) }
+
+    // Target songs section.
+    let _ = p.write(mut v, "tg-head", "Target songs", left, 408.0, 210.0, 21.0, .Marker, c_ink())
+    p.press(mut v, "all-songs", "Songbook →", left + 252.0, 412.0, 15.5, .Marker, club_blue(), false, .SetTab(.Songs))
+
+    let y: f32 = 440.0
+    if a.progress.targets.is_empty() {
+        if a.daily_song() is .Some(i) {
+            let e = a.songs[i]
+            let mode = a.active_goal_mode(i)
+            p.press(mut v, "def-song", e.song.title, left, y, 17.0, .Marker, c_ink(), false, .Open(.Song(e.slug.clone(), false)))
+            if !e.song.hits.is_empty() && !e.song.tones.is_empty() {
+                p.press(mut v, "def-mode", mode.label(), left + 216.0, y + 1.0, 14.5, .Marker, club_blue(), false, .CycleSongGoal(e.slug.clone()))
+            } else {
+                let _ = p.write(mut v, "def-m", mode.label(), left + 216.0, y + 2.0, 120.0, 14.5, .Pencil, c_ink_dim())
+            }
+            let _ = p.write(mut v, "def-note", "Picked as your starting song. Pin any song from the Songbook to build your own queue.", left, y + 30.0, room, 14.5, .Pencil, c_ink_dim())
+        } else {
+            let _ = p.write(mut v, "no-song", "No songs in your library yet.", left, y, room, 15.5, .Pencil, c_ink_dim())
+        }
+    } else {
+        let shown = std.num.min(a.progress.targets.len(), 4)
+        for k in 0..shown {
+            let t = a.progress.targets[k]
+            let title = t.slug.clone()
+            let has_both = false
+            if a.song_ix(t.slug) is .Some(i) {
+                title = a.songs[i].song.title.clone()
+                has_both = !a.songs[i].song.hits.is_empty() && !a.songs[i].song.tones.is_empty()
+            }
+            let ry = y + k.to_f32() * 32.0
+            p.press(mut v, "pin$k", title, left, ry, 16.5, .Marker, if k == 0 { c_ink() } else { c_ink_dim() }, false, .Open(.Song(t.slug.clone(), false)))
+            if has_both {
+                p.press(mut v, "pm$k", t.mode.label(), left + 210.0, ry + 1.0, 14.0, .Marker, club_blue(), false, .CycleSongGoal(t.slug.clone()))
+            } else {
+                let _ = p.write(mut v, "pm$k", t.mode.label(), left + 210.0, ry + 2.0, 110.0, 14.0, .Pencil, c_ink_dim())
+            }
+            p.press(mut v, "un$k", "×", left + 332.0, ry, 17.0, .Marker, c_ink_dim(), false, .UnpinSong(t.slug.clone()))
+        }
+    }
+}
+
+priv fn roadmap_page(a: App, mut v: ui.View<Msg>, p: Page) {
+    let left: f32 = 34.0
+    let room: f32 = 352.0
+    let heading = if a.daily_song() is .Some(i) { a.songs[i].song.title.clone() } else { "${a.instrument.title()} fundamentals" }
+    let sub_tag = if a.daily_song() is .Some(i) { a.active_goal_mode(i).label() } else { "Starter road" }
+    let _ = p.write(mut v, "tag", "ROADMAP  ·  ${sub_tag.upper()}", left, 22.0, room, 13.5, .Pencil, c_ink_dim())
+    let _ = p.write(mut v, "head", heading, left, 42.0, room, 28.0, .Marker, c_ink())
+    let (solid, total) = a.roadmap_progress()
+    let _ = p.write(mut v, "stat", "$solid of $total solid  ·  click any step to jump in", left, 76.0, room, 14.5, .Pencil, c_ink_dim())
+
+    let steps = a.roadmap()
+    // Center the window around the first unfinished step so the player sees recent wins + what's ahead.
+    let next_ix: Option<u64> = .None
+    for i in 0..steps.len() {
+        let s = steps[i]
+        let ok = if s is .Song(_, _) { a.did(s) } else { a.progress.good_days(s.skill()) >= DAYS_TO_MOVE_ON }
+        if !ok { next_ix = .Some(i); break }
+    }
+    let max_rows: u64 = 11
+    let start: u64 = if next_ix is .Some(n) && n > 2 { std.num.min(n - 2, if steps.len() > max_rows { steps.len() - max_rows } else { 0u64 }) } else { 0u64 }
+    let end = std.num.min(steps.len(), start + max_rows)
+
+    let top: f32 = 112.0
+    let row_h: f32 = 36.0
+    p.draw(mut v, "dots") { mut m =>
+        for idx in start..end {
+            let s = steps[idx]
+            let ry = top + (idx - start).to_f32() * row_h + 11.0
+            if s is .Song(_, _) {
+                if a.did(s) { m.star(left + 12.0, ry, 7.5) }
+                else { m.ring(left + 12.0, ry, 6.0, 1.4, c_ink_dim()) }
+            } else {
+                let good = std.num.min(a.progress.good_days(s.skill()), DAYS_TO_SOLID)
+                for d in 0..DAYS_TO_SOLID {
+                    let dx = left + 5.0 + d.to_f32() * 13.0
+                    if d < good { m.dot(dx, ry, 4.2, if good >= DAYS_TO_SOLID { c_ink_green() } else { c_paper_gold() }) }
+                    else { m.ring(dx, ry, 4.0, 1.3, c_ink_dim().with_alpha(0.65)) }
+                }
+            }
+        }
+    }
+
+    for idx in start..end {
+        let s = steps[idx]
+        let ry = top + (idx - start).to_f32() * row_h
+        let is_song = s is .Song(_, _)
+        let good = if is_song { 0u64 } else { a.progress.good_days(s.skill()) }
+        let is_solid = if is_song { a.did(s) } else { good >= DAYS_TO_SOLID }
+        let is_next = next_ix == .Some(idx)
+        let (title, _) = step_title(a, s)
+        let col = if is_next { club_blue() } else if is_solid { c_ink_dim() } else { c_ink() }
+        p.press(mut v, "st$idx", title, left + 46.0, ry + 1.0, 16.5, .Marker, col, is_next, .Open(s.clone()))
+        if !is_song && !is_solid {
+            p.press(mut v, "mk$idx", "know it", left + 294.0, ry + 3.0, 13.5, .Pencil, c_ink_dim(), false, .MarkKnown(s.skill()))
+        }
+    }
+
+    if end < steps.len() {
+        let _ = p.write(mut v, "more", "and ${steps.len() - end} more steps ahead", left + 46.0, top + (end - start).to_f32() * row_h + 2.0, room - 46.0, 14.0, .Pencil, c_ink_dim())
+    }
+
+    p.draw(mut v, "foot-rule") { mut m => m.pencil_line(left, 526.0, left + room, 526.0, 83, c_ink_dim().with_alpha(0.45)) }
+    let _ = p.write(mut v, "explain", "Dots = good days toward solid (moves on at 2, solid at 3).", left, 536.0, room, 13.5, .Pencil, c_ink_dim())
+    p.press(mut v, "go-today", "Start today's practice →", left, 560.0, 17.5, .Marker, club_blue(), false, .StartDaily)
+    p.press(mut v, "go-scales", "Scales →", left + 266.0, 560.0, 17.0, .Marker, c_ink(), false, .Open(.Scale(0)))
+}

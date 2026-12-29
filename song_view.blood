@@ -58,9 +58,16 @@ priv fn draw_song_plan(a: App, mut v: ui.View<Msg>) {
             v.row("by", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center }) { mut v =>
                 chalk(mut v, "artist", song.artist, 18.0, c_chalk_dim())
                 v.space()
-                if !a.daily.active && !song.hits.is_empty() {
-                    if a.daily_song() == .Some(a.play.song) { chalk(mut v, "mine", "learning this", 16.0, c_chalk_yellow()) }
-                    else { chalk_btn(mut v, "learn", "learn this one", 16.0, c_chalk_blue(), .DailySong(e.slug.clone())) }
+                if !a.daily.active && (!song.hits.is_empty() || !song.tones.is_empty()) {
+                    if a.daily_song() == .Some(a.play.song) {
+                        if !song.hits.is_empty() && !song.tones.is_empty() {
+                            chalk_btn(mut v, "goal-mode", "learning: ${a.active_goal_mode(a.play.song).label().lower()}", 15.5, c_chalk_yellow(), .CycleSongGoal(e.slug.clone()))
+                        } else {
+                            chalk(mut v, "mine", "learning this", 16.0, c_chalk_yellow())
+                        }
+                    } else {
+                        chalk_btn(mut v, "learn", "learn this one", 16.0, c_chalk_blue(), .DailySong(e.slug.clone()))
+                    }
                 }
             }
             v.spacer("air", .Hug, .Fixed { pt: 8.0 })
@@ -312,7 +319,7 @@ priv fn draw_song_playing(a: App, mut v: ui.View<Msg>) {
                     n.line("next", 15.0, .Pencil, c_ink_dim())
                     n.line(chord_name(c), 35.0, .Marker, club_blue())
                     n.beside()
-                    n.chord(shape(c, a.easy), 84.0)
+                    n.chord(shape_for(a.instrument, c, a.easy), 84.0)
                 }
                 break
             } }
@@ -388,7 +395,7 @@ priv fn song_strip(a: App, mut v: ui.View<Msg>, song: Song, w: f32, big: f32) {
             if a.play.aids.open {
                 book_aids(a, mut n, true)
                 let chord = s.targets[a.song_shown()].chord
-                if has_easy(chord) { n.beside(); n.press(other_version(chord, a.easy), 16.0, .SetEasy(!a.easy)) }
+                if has_easy_for(a.instrument, chord) { n.beside(); n.press(other_version(chord, a.easy), 16.0, .SetEasy(!a.easy)) }
             }
             if a.fair_try() && s.mode == .Wait { n.beside_if(a.play.aids.open); n.press("Leave it for tomorrow →", 16.0, .NextStep) }
         }

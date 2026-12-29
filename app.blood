@@ -2,10 +2,10 @@
 namespace blunder
 
 @derive(Copy, Eq)
-pub enum Screen { Home, Tuner, Learn, Change, Rhythm, Song, Reading, Jam, Review, Check }
+pub enum Screen { Home, Tuner, Learn, Change, Rhythm, Song, Reading, Scale, Jam, Review, Check }
 
 @derive(Copy, Eq)
-pub enum HomeTab { Studio, Songs, Chords, Takes, Diary }
+pub enum HomeTab { Studio, Songs, Chords, Takes, Diary, Path }
 
 /// Where a lesson was picked, and so where the way back from it leads. A song is named by its file.
 pub enum Place { Studio, Chords, Song(str) }
@@ -19,23 +19,35 @@ pub enum Step {
     Learn(u64)
     Change(u64, u64)
     Rhythm(u64)
+    /// Learn line `line` of the melody of song `slug`.
+    Read(str, u64)
+    /// Practice scale `ix` up and down.
+    Scale(u64)
     /// Play the song with this file name; `true` means in time.
     Song(str, bool)
 }
 
 pub enum Msg {
     Tick
+    SetInstrument(Strings)
     Go(Screen)
     SetTab(HomeTab)
     AllChords(bool)
     /// Pick songs to add, or open the folder they are in.
     AddSongs
+    RestoreStarters
     GetLyrics
     ShowSongs
     Open(Step)
     StartDaily
     /// Makes this song the one the days are about.
     DailySong(str)
+    PinSong(str)
+    UnpinSong(str)
+    CycleSongGoal(str)
+    CycleCompass(u64)
+    SetCompass(CompassPreset)
+    MarkKnown(str)
     PlayMore
     StudyChange
     WatchChange
@@ -70,6 +82,8 @@ pub enum Msg {
     PluckString(u64)
     PluckChordString(u64, u64)
     JamChord(u64)
+    JamVamp(u64)
+    JamScale(u64)
     JamBpm(f32)
     JamToggle
     RetryMic
@@ -137,6 +151,8 @@ pub fn PluckState.tick(mut p: PluckState, dt: f32) {
 }
 
 pub struct App {
+    instrument: Strings = .Guitar
+    other_progress: Progress = Progress {}
     home: str
     screen: Screen = .Home
     home_tab: HomeTab = .Studio
@@ -179,6 +195,7 @@ pub struct App {
     rhythm_slot: i64 = -100
     play: SongPlay = SongPlay {}
     reading: Reading = Reading {}
+    scale: ScaleState = ScaleState {}
     daily: DailyState = DailyState {}
     jam: JamState = JamState {}
     note: str = ""
@@ -208,7 +225,7 @@ pub fn App.path(a: App) -> Vec<Step> {
     let left: Vec<u64> = []
     for i in 0..a.songs.len() { if a.songs[i].error == "" { left.push(i) } }
     if a.daily_song() is .None {
-        for s in first_steps() { seen.push(s.skill()); out.push(s.clone()) }
+        for s in a.instrument.first_steps() { seen.push(s.skill()); out.push(s.clone()) }
     }
     while !left.is_empty() {
         let best: u64 = 0
@@ -240,7 +257,7 @@ pub fn App.sooner(a: App, i: u64, j: u64) -> bool {
     let (x, y) = (a.songs[i].song.chords(), a.songs[j].song.chords())
     // A song with only single notes comes after the ones with chords.
     if x.is_empty() || y.is_empty() { return !x.is_empty() && y.is_empty() }
-    let (p, q) = (std.num.min(x[0], BASICS), std.num.min(y[0], BASICS))
+    let (p, q) = (a.instrument.chord_rank(x[0]), a.instrument.chord_rank(y[0]))
     if p != q { return p < q }
     x.len() < y.len()
 }
@@ -269,6 +286,8 @@ pub fn Step.id(s: Step) -> str {
         .Learn(c) => "learn:${chord_key(c)}"
         .Change(a, b) => "change:${chord_key(a)}-${chord_key(b)}"
         .Rhythm(p) => "rhythm:$p"
+        .Read(slug, line) => "read:$slug:$line"
+        .Scale(ix) => "scale:${SCALES[std.num.min(ix, SCALES.len - 1)].slug}"
         .Song(slug, in_time) => if in_time { "time:$slug" } else { "song:$slug" }
     }
 }
@@ -326,7 +345,7 @@ pub fn App.open(mut a: App, step: Step) {
             a.ear.tuner = Tuner {}
             // Carry an already ringing open string across from the studio.
             if a.ear.pitch is .Some(p) && a.ear.clarity >= 0.8 {
-                let (_, cents) = nearest_string(p)
+                let (_, cents) = a.instrument.nearest(p)
                 if cents.abs() <= 100.0 { a.ear.tuner.pitch = .Some(p) }
             }
             a.screen = .Tuner
@@ -334,6 +353,13 @@ pub fn App.open(mut a: App, step: Step) {
         .Learn(c) => { a.lesson = Lesson.new(c, a.easy, a.ear); a.screen = .Learn }
         .Change(x, y) => { a.start_drill(x, y); a.screen = .Change }
         .Rhythm(p) => { a.rhythm = RhythmDrill.new(p, a.ear); a.rhythm_slot = -100; a.screen = .Rhythm }
+        .Read(slug, line) => {
+            if a.song_ix(slug) is .Some(i) { a.open_reading_line(i, line) }
+        }
+        .Scale(ix) => {
+            a.scale = ScaleState.new(a.instrument, ix, a.ear)
+            a.screen = .Scale
+        }
         .Song(slug, in_time) => {
             if a.song_ix(slug) is .Some(i) {
                 // A tune is learned a bit at a time first. The book is for tunes the player knows.
@@ -366,7 +392,45 @@ pub fn App.open_song(mut a: App, i: u64, in_time: bool) {
 pub fn App.save(mut a: App) needs { std.sys.Fs } {
     a.unsaved = false
     a.save_in = SAVE_EVERY
-    save_progress(a.home, a.progress) catch { std.sys.IoError { .. } => { a.note = "I couldn't save your progress." } }
+    save_progress_for(a.home, a.instrument, a.progress) catch { std.sys.IoError { .. } => { a.note = "I couldn't save your progress." } }
+}
+
+/// Switches the club room between guitar and ukulele, keeping each instrument's progress separate.
+pub fn App.set_instrument(mut a: App, next: Strings) needs { std.sys.Fs } {
+    if a.instrument == next { return }
+    let club_off = a.progress.club_off
+    let tapes_off = a.progress.tapes_off
+    a.progress.instrument = next
+    if !a.home.is_empty() {
+        save_progress_for(a.home, a.instrument, a.progress) catch { _ => {} }
+    }
+    let old = a.progress.clone()
+    a.progress = a.other_progress.clone()
+    a.other_progress = move old
+    a.progress.club_off = club_off
+    a.progress.tapes_off = tapes_off
+    a.progress.instrument = next
+    a.other_progress.club_off = club_off
+    a.other_progress.tapes_off = tapes_off
+    a.other_progress.instrument = next
+    a.instrument = next
+    a.easy = if next == .HighG { false } else { !a.progress.full }
+    a.leave_screen()
+    if a.screen != .Home { a.screen = .Home; a.home_tab = .Studio }
+    a.ear.forget()
+    a.ear.instrument = next
+    a.ear.easy = a.easy
+    a.band = Band.for_strings(next)
+    if a.mic == .Pretend { a.ghost.band = Band.for_strings(next) }
+    a.jam.chord = next.default_chord()
+    let (da, db) = next.default_pair()
+    a.drill = Drill { a: da, b: db }
+    a.lesson = Lesson.new(next.default_chord(), a.easy, a.ear)
+    a.plan_day()
+    if !a.home.is_empty() {
+        save_progress_for(a.home, next, a.progress) catch { _ => {} }
+        if next == .HighG { save_progress_for(a.home, .Guitar, a.other_progress) catch { _ => {} } }
+    }
 }
 
 /// Seconds between saves while playing. A crash costs no more than this.
@@ -420,6 +484,7 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
     }
     match move msg {
         .Tick => a.tick(dt)
+        .SetInstrument(next) => a.set_instrument(next)
         .Go(s) => {
             if s == .Home { a.home_tab = .Studio }
             a.place = .Studio
@@ -441,6 +506,11 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
         }
         .AllChords(all) => { a.all_chords = all }
         .AddSongs => { a.choosing = true }
+        .RestoreStarters => {
+            let added = restore_starter_songs(a.home) catch { _ => 0u64 }
+            a.refresh_songs()
+            a.note = if added == 0 { "All starter songs are already in your library." } else if added == 1 { "Added 1 starter song." } else { "Added $added starter songs." }
+        }
         .GetLyrics => { if !a.fetching_lyrics { a.get_lyrics = true } }
         .ShowSongs => {
             let cmd = std.sys.command("/usr/bin/open")
@@ -456,7 +526,8 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
         }
         .StudyChange => {
             a.daily.active = false
-            a.open(.Change(AM, C_MAJOR))
+            let (x, y) = a.instrument.default_pair()
+            a.open(.Change(x, y))
             a.neck.watching = true
         }
         .WatchHarder(reverse) => {
@@ -507,13 +578,38 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
             a.go_on()
         }
         .DailySong(slug) => {
-            a.progress.song = slug
+            a.pin_song(slug)
+            a.save()
+        }
+        .PinSong(slug) => {
+            a.pin_song(slug)
+            a.save()
+        }
+        .UnpinSong(slug) => {
+            a.unpin_song(slug)
+            a.save()
+        }
+        .CycleSongGoal(slug) => {
+            a.cycle_song_goal(slug)
+            a.save()
+        }
+        .CycleCompass(axis) => {
+            a.progress.compass.cycle(axis)
             a.plan_day()
             a.save()
         }
+        .SetCompass(preset) => {
+            a.progress.compass = Compass.preset(preset)
+            a.plan_day()
+            a.save()
+        }
+        .MarkKnown(id) => {
+            a.mark_known(id)
+            a.save()
+        }
         .PlayMore => {
-            a.daily.active = false
-            if a.daily_song() is .Some(i) { a.open_piece("play:${a.songs[i].slug}:", false) }
+            a.play_more()
+            a.save()
         }
         .NextStep => {
             if a.daily.active {
@@ -565,6 +661,7 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
                 a.lesson = Lesson.new(a.lesson.chord, a.easy, a.ear)
             }
             if a.screen == .Reading { a.read_action(.Pick(a.reading.at)) }
+            if a.screen == .Scale { a.scale = ScaleState.new(a.instrument, a.scale.scale, a.ear) }
             if a.screen == .Change { a.start_drill(a.drill.a, a.drill.b) }
             if a.screen == .Rhythm { a.rhythm.restart(a.ear); a.rhythm_slot = -100 }
         }
@@ -643,18 +740,30 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
             a.backing = match a.backing { .Band => .Drums, .Drums => .Click, .Click => .Band }
         }
         .SetBacking(b) => { a.backing = b }
-        .PluckString(s) => if s < 6 { a.reference(s, TUNING[s]) }
+        .PluckString(s) => if s < a.instrument.count() { a.reference(s, a.instrument.open_note(s)) }
         .PluckChordString(chord_ix, s) => {
-            if s < 6 {
-                if shape(chord_ix, a.easy).note(s) is .Some(n) { a.reference(s, n) }
+            if s < a.instrument.count() {
+                if shape_for(a.instrument, chord_ix, a.easy).note(s) is .Some(n) { a.reference(s, n) }
             }
         }
         .JamChord(c) => {
             a.jam.chord = c
             a.band.silence()
-            a.band.strum(shape(c, a.easy), false)
+            a.band.strum(shape_for(a.instrument, c, a.easy), false)
             a.pluck.left = 0.65
             a.pluck.string = .None
+        }
+        .JamVamp(v) => {
+            a.jam.set_vamp(v)
+            if v == 0 { a.jam.scale = .None }
+        }
+        .JamScale(sc) => {
+            let ix = std.num.min(sc, SCALES.len - 1)
+            a.leave_screen()
+            a.jam.set_vamp(SCALES[ix].vamp)
+            a.jam.scale = .Some(ix)
+            a.jam.running = true
+            a.screen = .Jam
         }
         .JamBpm(bpm) => { a.jam.bpm = bpm }
         .JamToggle => {
@@ -680,9 +789,9 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
         }
         .CompareStrum => if a.screen == .Learn && a.mic.active() {
             let t = a.lesson.teaching
-            a.band.compare(t.clip, shape(a.lesson.chord, a.easy), t.last().focus)
+            a.band.compare(t.clip, shape_for(a.instrument, a.lesson.chord, a.easy), t.last().focus)
         }
-        .ShowFinger => if a.screen == .Learn && a.lesson.string < 6 {
+        .ShowFinger => if a.screen == .Learn && a.lesson.checking_strings() {
             a.neck.hand = true
             a.lesson.show = 2.0
         }
@@ -816,7 +925,7 @@ pub fn App.sync_board_wipe(mut a: App, dt: f32) {
 /// The chord the player is asked for now, if there is one to judge.
 priv fn App.wanted(a: App) -> Option<u64> {
     match a.screen {
-        .Learn => if a.lesson.string == 6 && !a.lesson.done && !a.band.comparing { .Some(a.lesson.chord) } else { .None }
+        .Learn => if !a.lesson.checking_strings() && !a.lesson.done && !a.band.comparing { .Some(a.lesson.chord) } else { .None }
         .Change => if a.neck.watching { .None } else { .Some(a.drill.now()) }
         .Song => a.play.session.after()
         _ => .None
@@ -885,27 +994,34 @@ priv fn App.hear_it(mut a: App) {
     a.pluck.left = 0.75
     a.pluck.string = .None
     if a.screen == .Learn {
-        let c = shape(a.lesson.chord, a.easy)
+        let c = shape_for(a.instrument, a.lesson.chord, a.easy)
         let s = a.lesson.string
-        if s < 6 { if c.note(s) is .Some(n) { a.reference(s, n) } } else { a.band.strum(c, false) }
+        if a.lesson.checking_strings() { if c.note(s) is .Some(n) { a.reference(s, n) } } else { a.band.strum(c, false) }
     }
     if a.screen == .Change {
-        a.band.strum(shape(a.neck.chord(a.drill), a.easy), false)
+        a.band.strum(shape_for(a.instrument, a.neck.chord(a.drill), a.easy), false)
+    }
+    if a.screen == .Scale {
+        if a.scale.current() is .Some(n) {
+            let (s, _) = a.instrument.place(n)
+            a.reference(s, n)
+        }
     }
     if a.screen == .Song && a.play.session.at < a.play.session.targets.len() { play_target(mut a.band, a.play.session.targets[a.play.session.at], a.easy, false) }
 }
 
-/// The string and fret for a melody note: the thinnest string that reaches it.
+/// The string and fret for a melody note on guitar: the thinnest string that reaches it.
 pub fn place(note: i64) -> (u64, i64) {
     for i in 0..6u64 { if TUNING[5 - i] <= note { return (5 - i, note - TUNING[5 - i]) } }
     (0, 0)
 }
 
 pub fn play_target(mut b: Band, t: Target, easy: bool, up: bool) {
+    let kind = if b.strings.len() == 4 { Strings.HighG } else { Strings.Guitar }
     if t.note is .Some(n) {
-        let (s, _) = place(n)
-        b.pluck(s, n.to_f32(), 0)
-    } else { b.strum(shape(t.chord, easy), up) }
+        let (s, fret) = kind.place(n)
+        b.pluck(s, (kind.open_note(s) + fret).to_f32(), 0)
+    } else { b.strum(shape_for(kind, t.chord, easy), up) }
 }
 
 priv fn App.tick(mut a: App, dt: f32) needs { std.sys.Fs, std.sys.Clock, Sound, Network } {
@@ -928,13 +1044,14 @@ priv fn App.tick(mut a: App, dt: f32) needs { std.sys.Fs, std.sys.Clock, Sound, 
             let prev_strums = a.lesson.strums
             let was_done = a.lesson.done
             a.lesson.show = std.num.max(0.0, a.lesson.show - dt)
+            if a.lesson.rest > 0.0 { a.lesson.rest = std.num.max(0.0, a.lesson.rest - dt) }
             if !a.band.comparing { a.lesson.tick(a.ear, readings) }
             if judged is .Some(j) { a.lesson.take(j, a.ear.last_clip()) }
-            if refined && !a.band.comparing && a.lesson.string == 6 && !a.lesson.done && a.lesson.heard.strum == a.judge.last.strum {
+            if refined && !a.band.comparing && !a.lesson.checking_strings() && !a.lesson.done && a.lesson.heard.strum == a.judge.last.strum {
                 a.lesson.refine(a.judge.last, a.ear.last_clip())
             }
-            if prev_s < 6 && a.lesson.string > prev_s {
-                if shape(a.lesson.chord, a.easy).note(prev_s) is .Some(m) { a.ear.learn_tone(prev_s, m) }
+            if prev_s < a.instrument.count() && a.lesson.string > prev_s {
+                if shape_for(a.instrument, a.lesson.chord, a.easy).note(prev_s) is .Some(m) { a.ear.learn_tone(prev_s, m) }
             }
             if prev_s != a.lesson.string { a.lesson.show = 0.0 }
             if a.lesson.string > prev_s || a.lesson.strums > prev_strums { a.band.chime(a.lesson.done && !was_done); a.flow.hit_age = 0.0 }
@@ -960,10 +1077,20 @@ priv fn App.tick(mut a: App, dt: f32) needs { std.sys.Fs, std.sys.Clock, Sound, 
             a.tick_song(readings, dt)
         }
         .Reading => a.tick_reading(readings, dt)
+        .Scale => {
+            if a.scale.tick(a.ear, readings) {
+                a.band.chime(a.scale.done)
+                if a.scale.done { a.passed(.Scale(a.scale.scale)) }
+            }
+        }
         .Jam => a.tick_jam(dt)
         .Review => {}
         .Check => {}
     }
+    a.after_practice(judged, dt)
+}
+
+priv fn App.after_practice(mut a: App, judged: Option<Judgement>, dt: f32) needs { std.sys.Fs, std.sys.Clock, Sound } {
     a.tick_light(dt)
     a.tick_recorder(judged, dt)
     a.tick_memory(judged, dt)
@@ -980,6 +1107,7 @@ pub fn App.reset_input(mut a: App) needs { std.sys.Fs, std.sys.Clock } {
     a.recorder.on = false
     let fresh = Ear.new()
     fresh.engine = a.ear.engine
+    fresh.instrument = a.ear.instrument
     fresh.network_fails = a.ear.network_fails
     fresh.strums = a.ear.strums
     fresh.easy = a.easy
@@ -1003,7 +1131,7 @@ pub fn App.reset_input(mut a: App) needs { std.sys.Fs, std.sys.Clock } {
 
 /// Feeds the ear from the microphone, or from the pretend player.
 priv fn App.listen(mut a: App, dt: f32) -> u64 needs { std.sys.Fs, std.sys.Clock, Sound, Network } {
-    a.ear.keep_clip = a.screen == .Learn && a.lesson.string == 6 && !a.lesson.done
+    a.ear.keep_clip = a.screen == .Learn && !a.lesson.checking_strings() && !a.lesson.done
     a.ear.tuning = a.screen == .Tuner
     if a.mic == .Pretend {
         a.ghost.wait -= dt

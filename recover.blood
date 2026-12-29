@@ -5,12 +5,17 @@
 /// The damaged file is kept next to it as `progress-damaged-1.json`, and so on.
 namespace blunder
 
-priv fn progress_path(home: str) -> str { std.path.join(home, "progress.json") }
-pub fn backup_path(home: str) -> str { std.path.join(home, "progress-backup.json") }
+priv fn progress_path(home: str, kind: Strings) -> str { std.path.join(home, progress_filename(kind)) }
+pub fn backup_path(home: str) -> str { backup_path_for(home, .Guitar) }
+pub fn backup_path_for(home: str, kind: Strings) -> str {
+    std.path.join(home, match kind { .Guitar => "progress-backup.json", .HighG => "ukulele-progress-backup.json" })
+}
 
 /// The progress to start with, and what to tell the player when something was wrong with it.
-pub fn recover_progress(home: str) -> (Progress, str) needs { std.sys.Fs } {
-    let path = progress_path(home)
+pub fn recover_progress(home: str) -> (Progress, str) needs { std.sys.Fs } { recover_progress_for(home, .Guitar) }
+
+pub fn recover_progress_for(home: str, kind: Strings) -> (Progress, str) needs { std.sys.Fs } {
+    let path = progress_path(home, kind)
     // No file is a new player, or one who wants to start over.
     if !(std.sys.Fs.exists(path) ?? true) { return (fresh_progress(), "") }
     let bytes: Vec<u8> = std.sys.Fs.read(path) catch { _ => [] }
@@ -20,10 +25,10 @@ pub fn recover_progress(home: str) -> (Progress, str) needs { std.sys.Fs } {
         let good = p.clone()
         good.start_log()
         // Without a backup everything still works, so this isn't worth a word.
-        std.sys.write_text(backup_path(home), text) catch { _ => {} }
+        std.sys.write_text(backup_path_for(home, kind), text) catch { _ => {} }
         return (good, "")
     }
-    let old = std.sys.Fs.read(backup_path(home)) catch { _ => [] }
+    let old = std.sys.Fs.read(backup_path_for(home, kind)) catch { _ => [] }
     let p = salvage(bytes, salvage(old, Progress {}))
     p.start_log()
     let n: u64 = 1
@@ -32,7 +37,7 @@ pub fn recover_progress(home: str) -> (Progress, str) needs { std.sys.Fs } {
     let kept = try {
         if bytes.is_empty() { std.sys.Fs.rename(path, damaged_path(home, n))? }
         else { std.sys.Fs.write_atomic(damaged_path(home, n), bytes.view_of())? }
-        save_progress(home, p)?
+        save_progress_for(home, kind, p)?
         true
     } catch { _ => false }
     let said = if p.done.is_empty() && p.log.is_empty() { "I couldn't read your progress." } else { "Your progress file was damaged. I got back what I could." }
@@ -61,6 +66,7 @@ pub fn salvage(b: Vec<u8>, into: Progress) -> Progress {
         let day = read_as<ChangeDay>(t)
         if day is .Some(d) { p.keep_change_day(d) }
     }
+    if value(b, "instrument") is .Some(t) { p.instrument = read_as<Strings>(t) ?? p.instrument }
     if value(b, "full") is .Some(t) { p.full = read_as<bool>(t) ?? p.full }
     for t in items(b, "examples") {
         let one = read_as<Example>(t)
@@ -74,6 +80,17 @@ pub fn salvage(b: Vec<u8>, into: Progress) -> Progress {
     if value(b, "tapes_off") is .Some(t) { p.tapes_off = read_as<bool>(t) ?? p.tapes_off }
     if value(b, "club_off") is .Some(t) { p.club_off = read_as<bool>(t) ?? p.club_off }
     if value(b, "song") is .Some(t) { p.song = read_as<str>(t) ?? p.song }
+    for t in items(b, "targets") {
+        let item = read_as<TargetSong>(t)
+        if item is .Some(x) { p.targets.push(x) }
+    }
+    if value(b, "compass") is .Some(t) {
+        let comp = read_as<Compass>(t)
+        if comp is .Some(c) { p.compass = c }
+    }
+    for t in items(b, "known") {
+        if read_as<str>(t) is .Some(id) { if !p.known.contains(id) { p.known.push(id) } }
+    }
     if value(b, "plan") is .Some(t) {
         let plan = read_as<DayPlan>(t)
         if plan is .Some(d) { p.plan = d.clone() }

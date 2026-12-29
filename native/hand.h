@@ -1,6 +1,8 @@
+#import "instrument_layout.h"
+
 // The fretting hand: a sculpted mesh over a real skeleton (hand/bake.py writes hand.bin).
 // Bones never change length. A pose is only where the wrist is and how far each joint bends.
-enum { HandJoints=25, HandAngles=27, WristJoint=24, Thumb=4 };
+enum { HandJoints=25, PalmCup=27, HandAngles=28, WristJoint=24, Thumb=4 };
 static const float handSize=.84f;    // of the scanned adult hand
 
 typedef struct { V p; simd_quatf q; } Frame;
@@ -9,32 +11,28 @@ static Frame within(Frame a, Frame b) { return (Frame){place(a,b.p),simd_mul(a.q
 static Frame undo(Frame f) { simd_quatf q=simd_inverse(f.q); return (Frame){-simd_act(q,f.p),q}; }
 
 // 0-2 where the wrist is, 3-5 how it is turned, then four angles a finger: spread, knuckle, middle, last.
-// The thumb has five: spread, swing, twist, middle, last.
+// The thumb has five: spread, swing, twist, middle, last. The final angle cups the palm.
 typedef struct { float a[HandAngles]; } BLPose;
 typedef struct { Frame joint[HandJoints]; V pad[5]; } BLBones;   // pad: centre of the round fingertip
 
 // Tip, last, middle and first bone, then the one inside the palm.
 static const int bone[5][5]={{15,16,17,18,19},{10,11,12,13,14},{5,6,7,8,9},{0,1,2,3,4},{20,21,22,23,WristJoint}};
-static const float tipLength[5]={2.12f*handSize,2.34f*handSize,2.22f*handSize,2.04f*handSize,2.42f*handSize};
-static const float tipRadius[5]={.62f*handSize,.64f*handSize,.62f*handSize,.55f*handSize,.80f*handSize};
-static const float boneRadius[5]={.80f*handSize,.82f*handSize,.78f*handSize,.68f*handSize,1.0f*handSize};
+static const float tipLength[5]={2.42f*handSize,2.45f*handSize,2.85f*handSize,1.90f*handSize,2.68f*handSize};
+static const float tipRadius[5]={.52f*handSize,.52f*handSize,.49f*handSize,.46f*handSize,.56f*handSize};
+static const float boneRadius[5]={.66f*handSize,.66f*handSize,.62f*handSize,.56f*handSize,.86f*handSize};
 
-typedef struct { V position, normal; simd_float2 uv; } HandVertex;
 typedef struct { float at[3]; int joint[4]; float weight[4]; } HandPoint;
 typedef struct { int point; float uv[2]; } HandCorner;
 static struct {
     int points, corners, triangles;
     Frame rest[HandJoints], away[HandJoints], local[HandJoints];
+    V cupAxis[4];
     const HandPoint *point;
     const HandCorner *corner;
     NSData *file, *index;
 } handModel;
 
-static V unitOr(V v, V fallback) {
-    return simd_length_squared(v)>1e-10f ? simd_normalize(v) : fallback;
-}
-
-// False when the file is missing, and then there is no hand to draw.
+// A missing model still allows the neck and labels to render.
 static BOOL loadHand(void) {
     static dispatch_once_t once;
     dispatch_once(&once,^{
@@ -55,6 +53,12 @@ static BOOL loadHand(void) {
                 handModel.local[b]=within(handModel.away[up],handModel.rest[b]);
                 up=b;
             }
+        }
+        // In the unposed left hand the fingers extend along -Y. Cupping rotates
+        // the outer metacarpals towards the palm (+X) and the thumb (-Z).
+        for (int i=0;i<4;i++) {
+            V axis=simd_normalize(xyz(.46f,0,1));
+            handModel.cupAxis[i]=simd_act(handModel.away[bone[i][4]].q,axis);
         }
         handModel.point=(const HandPoint *)f;
         handModel.corner=(const HandCorner *)(handModel.point+head[0]);
@@ -83,6 +87,10 @@ static BLBones bend(const BLPose *pose) {
         simd_quatf root=simd_mul(simd_quaternion(q[0],Y),simd_quaternion(-q[1],X));
         simd_quatf joint[5]={simd_quaternion(0.f,X),simd_quaternion(-q[thumb ? 4 : 3],X),simd_quaternion(-q[thumb ? 3 : 2],X),
                              thumb ? simd_mul(root,simd_quaternion(q[2],Z)) : root,simd_quaternion(0.f,X)};
+        if (!thumb) {
+            static const float share[]={0,.08f,.50f,1};
+            joint[4]=simd_quaternion(share[i]*a[PalmCup],handModel.cupAxis[i]);
+        }
         int up=WristJoint;
         for (int k=thumb ? 3 : 4;k>=0;k--) {
             int b=bone[i][k];
@@ -95,59 +103,4 @@ static BLBones bend(const BLPose *pose) {
         o.pad[i]=last+simd_normalize(o.joint[bone[i][0]].p-last)*(tipLength[i]-tipRadius[i]);
     }
     return o;
-}
-
-static SCNGeometry *handSurface(const BLBones *bones, SCNMaterial *skin) {
-    simd_quatf turn[HandJoints];
-    V move[HandJoints];
-    for (int i=0;i<HandJoints;i++) {
-        Frame f=within(bones->joint[i],handModel.away[i]);
-        turn[i]=f.q;
-        move[i]=f.p;
-    }
-    NSMutableData *room=[NSMutableData dataWithLength:2*handModel.points*sizeof(V)];
-    V *at=room.mutableBytes, *normal=at+handModel.points;
-    for (int i=0;i<handModel.points;i++) {
-        // Blend turns and moves together (dual quaternions), so bent joints keep their thickness.
-        const HandPoint *p=&handModel.point[i];
-        simd_float4 a=0, b=0, lead=turn[p->joint[0]].vector;
-        for (int k=0;k<4 && p->weight[k]>0;k++) {
-            simd_quatf q=turn[p->joint[k]];
-            if (simd_dot(q.vector,lead)<0) q.vector=-q.vector;
-            V m=move[p->joint[k]];
-            a+=p->weight[k]*q.vector;
-            b+=p->weight[k]*.5f*simd_mul(simd_quaternion(m.x,m.y,m.z,0.f),q).vector;
-        }
-        float size=simd_length(a);
-        simd_quatf q={a/size}, d={b/size};
-        at[i]=simd_act(q,xyz(p->at[0],p->at[1],p->at[2])*handSize)+2*simd_mul(d,simd_conjugate(q)).vector.xyz;
-    }
-    const int *index=handModel.index.bytes;
-    for (int i=0;i<3*handModel.triangles;i+=3) {
-        int a=handModel.corner[index[i]].point, b=handModel.corner[index[i+1]].point, c=handModel.corner[index[i+2]].point;
-        V n=simd_cross(at[b]-at[a],at[c]-at[a]);
-        normal[a]+=n; normal[b]+=n; normal[c]+=n;
-    }
-    NSMutableData *mesh=[NSMutableData dataWithLength:handModel.corners*sizeof(HandVertex)];
-    HandVertex *v=mesh.mutableBytes;
-    for (int i=0;i<handModel.corners;i++) {
-        const HandCorner *c=&handModel.corner[i];
-        // Slimmer than the sculpted hand: a millimetre and a half off all round.
-        simd_float3 out=unitOr(normal[c->point],xyz(0,0,1));
-        v[i]=(HandVertex){at[c->point]-out*.15f,out,{c->uv[0],c->uv[1]}};
-    }
-    SCNGeometrySource *(^stream)(SCNGeometrySourceSemantic,NSInteger,NSInteger)=
-        ^SCNGeometrySource *(SCNGeometrySourceSemantic kind, NSInteger size, NSInteger offset) {
-            return [SCNGeometrySource geometrySourceWithData:mesh semantic:kind vectorCount:handModel.corners
-                floatComponents:YES componentsPerVector:size bytesPerComponent:sizeof(float)
-                dataOffset:offset dataStride:sizeof(HandVertex)];
-        };
-    SCNGeometryElement *el=[SCNGeometryElement geometryElementWithData:handModel.index
-        primitiveType:SCNGeometryPrimitiveTypeTriangles primitiveCount:handModel.triangles bytesPerIndex:sizeof(int)];
-    SCNGeometry *surface=[SCNGeometry geometryWithSources:@[
-        stream(SCNGeometrySourceSemanticVertex,3,offsetof(HandVertex,position)),
-        stream(SCNGeometrySourceSemanticNormal,3,offsetof(HandVertex,normal)),
-        stream(SCNGeometrySourceSemanticTexcoord,2,offsetof(HandVertex,uv))] elements:@[el]];
-    surface.firstMaterial=skin;
-    return surface;
 }

@@ -463,6 +463,26 @@ pub fn App.knows_tune(a: App, i: u64) -> bool {
 /// Whether a line was played well, this day or another.
 pub fn App.line_read(a: App, line: u64) -> bool { a.progress.has("read:${a.songs[a.play.song].slug}:$line") }
 
+/// Opens reading on song `i` at the start of line `line` (or directly on the whole line if already read before).
+pub fn App.open_reading_line(mut a: App, i: u64, line: u64) {
+    let letters = a.reading.letters
+    a.play.song = i
+    a.play.session.running = false
+    a.play.staged = false
+    a.play.sheet = false
+    a.play.lifted = false
+    a.screen = .Reading
+    a.reading = Reading.of(a.songs[i].song)
+    a.reading.letters = letters
+    let at: u64 = 0
+    if a.line_read(line) {
+        for k in 0..a.reading.bits.len() { if a.reading.bits[k] == .Line(line) { at = k; break } }
+    } else if line > 0 {
+        for k in 0..a.reading.bits.len() { if a.reading.bits[k] == .Line(line - 1) { at = k + 1; break } }
+    }
+    a.reading.show(a.songs[i].song, if at < a.reading.bits.len() { at } else { 0 }, a.ear)
+}
+
 /// Opens the lesson for the tune of song `i`, at the first line that isn't learned.
 pub fn App.open_reading(mut a: App, i: u64) {
     let letters = a.reading.letters
@@ -510,8 +530,8 @@ pub fn App.read_action(mut a: App, act: ReadAction) {
         .Letters(on) => a.reading.letters = on
         .Note(i) => if i < a.reading.page.len() && a.reading.page[i].note >= 0 && !a.reading.moving() {
             let n = a.reading.page[i].note
-            let (s, _) = place(n)
-            a.reference(s, n)
+            let (s, fret) = a.instrument.place(n)
+            a.reference(s, a.instrument.open_note(s) + fret)
             a.reading.pressed = .Some(i)
         }
         .Chords => a.leave_reading(false)
@@ -589,7 +609,9 @@ priv fn App.turn_done(mut a: App) needs { std.sys.Fs } {
 
 priv fn App.line_done(mut a: App, line: u64) needs { std.sys.Fs } {
     let slug = a.songs[a.play.song].slug.clone()
-    let _ = a.progress.finish("read:$slug:$line")
+    let id = "read:$slug:$line"
+    let _ = a.progress.finish(id)
+    a.went_well(id)
     let all = true
     for i in 0..a.reading.lines.len() { if !a.line_read(i) { all = false } }
     if all {
@@ -626,10 +648,11 @@ pub fn App.ghost_reads(mut a: App) {
     if !s.running || s.at >= s.targets.len() || r.turn == .Hear || r.turn == .Ready || a.band.busy > 0 { a.ghost.wait = 0.1; return }
     if r.turn == .Find {
         let t = s.targets[s.at]
-        let (string, fret) = place(t.note ?? 0)
+        let (string, fret) = a.instrument.place(t.note ?? 0)
+        let played = a.instrument.open_note(string) + fret
         let slip = a.ghost.fumbles && fret == 3 && r.wrong is .None
         a.ghost.band.silence()
-        a.ghost.band.pluck(string, ((t.note ?? 0) - (if slip { 1i64 } else { 0i64 })).to_f32(), 0)
+        a.ghost.band.pluck(string, (played - (if slip { 1i64 } else { 0i64 })).to_f32(), 0)
         if slip { a.ghost.wait = 2.6 }
         return
     }

@@ -138,9 +138,9 @@ pub fn App.play_slot(mut a: App) {
     }
     let capo = a.songs[a.play.song].song.capo
     let stroke = a.songs[a.play.song].song.stroke(slot.to_u64())
-    if stroke == 'D' || stroke == 'U' { a.band.strum_capo(shape(t.chord, a.easy), stroke == 'U', capo) }
+    if stroke == 'D' || stroke == 'U' { a.band.strum_capo(shape_for(a.instrument, t.chord, a.easy), stroke == 'U', capo) }
     else if stroke == 'X' { a.band.chuck() }
-    else if stroke == 'b' { a.band.bass_pluck(shape(t.chord, a.easy), capo) }
+    else if stroke == 'b' { a.band.bass_pluck(shape_for(a.instrument, t.chord, a.easy), capo) }
 }
 
 /// The drums and bass at eighth note `slot`. The bass plays the root where the bar or a chord starts, the fifth

@@ -21,6 +21,8 @@ struct U {
     float wipe;                 // 0..1 progress of the board erase-and-write transition
     float focus;                // how far the eye has settled on the chalkboard, to read it
     float settle;               // how much smaller the corner still is than at rest
+    int strings, inspection;
+    float4 palette[32];
 };
 struct V { float4 pos [[position]]; float2 uv; };
 
@@ -76,7 +78,7 @@ float disc(float d) { return saturate(.5-d); }              // d: signed distanc
 float box(float2 p, float2 b, float r) { float2 q=abs(p)-b+r; return length(max(q,0))+min(max(q.x,q.y),0.)-r; }
 float mark(texture2d<float> t, int i, float2 p, float size) {
     float2 q=p/size+.5; if (any(q<0)||any(q>1)) return 0;
-    return t.sample(smooth,float2((i+q.x)/12,q.y)).r;
+    return t.sample(smooth,float2((i+q.x)/13,q.y)).r;
 }
 bool wrong(constant U &u, int s) { return u.mark[s].w==3; }
 
@@ -115,14 +117,15 @@ float3 guide(float3 c, float3 ink, float2 P, constant U &u, texture2d<float> mar
     if (u.size<=0) return c;
     const float3 white=rgb(0xfff8ea), red=rgb(0xff3b2e);
     const float3 paint[]={rgb(0xffdd66),rgb(0xffdd66),rgb(0x9fe58c),red,rgb(0x88fbe7)};
+    const int ukeNames[]={7,12,4,5}; // G C E A in the shared glyph atlas
     float still=1-u.calm, k=u.size/12;
-    for (int s=0;s<6;s++) {
+    for (int s=0;s<u.strings;s++) {
         int tint=clamp(int(u.mark[s].w+.5),0,4);
         float3 own=paint[tint];
         float2 h=(P-u.mark[s].xy)/k, name=(P-u.name[s].xy)/k;
         float f=u.shape[s].x;
         c=mix(c,ink,disc((length(name)-12)*k));
-        c=mix(c,tint>0 && tint<4 ? own : white,mark(marks,4+s,name,17));
+        c=mix(c,tint>0 && tint<4 ? own : white,mark(marks,u.strings==4 ? ukeNames[s] : 4+s,name,17));
         // An open ring for the heard pitch and a short arrow towards the target.
         if (u.shape[s].w>0 && u.mark[s].z>0) {
             float2 q=(P-u.name[s].zw)/k;
@@ -146,7 +149,7 @@ float3 guide(float3 c, float3 ink, float2 P, constant U &u, texture2d<float> mar
             // the string that needs the most attention, and is only green when they all ring.
             const int urgent[]={1,3,0,4,2};
             int last=s; bool drawn=false;
-            for (int j=0;j<6 && u.shape[s].y>0;j++) if (j!=s && u.shape[j].x==f && u.shape[j].y==u.shape[s].y) {
+            for (int j=0;j<u.strings && u.shape[s].y>0;j++) if (j!=s && u.shape[j].x==f && u.shape[j].y==u.shape[s].y) {
                 if (j<s) { drawn=true; break; }
                 last=j;
                 int other=clamp(int(u.mark[j].w+.5),0,4);
@@ -387,8 +390,9 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float w=saturate(u.light.hour), still=1-u.calm, time=u.time*still, night=smoothstep(.72,1.,w);
     Hour h=hourAt(w);
     float3 ink=h.ink, white=rgb(0xfffaf0), accent=h.accent, back=ink;
-    float3 wood=rgb(0x966a4e), surf=rgb(0x4588a8), shirt=rgb(0xf4efe6), steel=rgb(0xe9e4d8);
-    float3 spruce=rgb(0xe0a054), rosewood=rgb(0x9a4f38), cream=rgb(0xf0dfb4), shell=rgb(0x5b2a26), dark=rgb(0x2a1a22), plastic=rgb(0xf07a35);
+    h.skin*=u.palette[20].rgb/rgb(0xf8cfb0);
+    float3 wood=u.palette[1].rgb, surf=u.palette[6].rgb, shirt=u.palette[21].rgb, steel=u.palette[7].rgb;
+    float3 spruce=u.palette[8].rgb, rosewood=u.palette[5].rgb, cream=u.palette[18].rgb, shell=u.palette[17].rgb, dark=u.palette[16].rgb, plastic=u.palette[30].rgb;
     float3 soft=mix(h.veil,float3(dot(h.veil,float3(.3,.55,.15))),.12);          // shade on pale things: tinted, not dyed
     float hit=pulse(u.light.hit,.65)*still, bad=pulse(u.light.muddy,.55);
     float along=(q.x+q.y*.55)/1500+.5, b=u.light.hit/.42*1.35-along, bar=0;
@@ -399,6 +403,16 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float sky_;
     float haze=exp(-length(q-float2(380,-300))/300);
     Part p=partAt(g,z,uv), m=partAt(gh,zh,uv);
+    if (u.inspection>0) {
+        Part part=m.id>0 && (p.id<1 || m.z<p.z) ? m : p;
+        if (part.id<1) return float4(.10,.12,.15,1);
+        float4 mat=u.palette[clamp(int(part.id),0,31)];
+        if (u.inspection==2) return float4(mat.rgb,1);
+        if (u.inspection==3) return float4(.5+.5*part.n,1);
+        float3 lamp=normalize(float3(-.5,.75,.9));
+        float highlight=pow(saturate(dot(part.n,normalize(lamp+float3(0,0,1)))),mix(140.,8.,mat.a));
+        return float4(mat.rgb*(.34+.68*saturate(dot(part.n,lamp)))+highlight*(1-mat.a)*.55,1);
+    }
     float3 c=0; sky_=0;
     if (p.id<1 && m.id<1) {
         float playing=step(.01,u.size);
@@ -458,13 +472,13 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             c=mix(under,wood*h.beam*(.95+.09*step(.55,grain)),lit);
             c=mix(c,wood*float3(1.22,1.10,.92)*(.95+.09*step(.55,grain))*mix(.55,1.,lit),lamp*.80);
             c+=bar*accent*.14*(1-cast);
-        } else if (p.id==2) c=mix(white*h.veil*1.3,white*mix(float3(1),h.beam,.5),max(cel(.05,p.tone)*(1-cast),.0));
-        else if (p.id==3) c=mix(mix(steel*h.veil*1.05,h.rim,lit),rgb(0xffe2b0)*mix(.6,1.,lit),lamp*.85);
-        else if (p.id==4) c=mix(mix(steel*h.veil*1.25,h.rim,lit),rgb(0xffe2b0)*mix(.6,1.,lit),lamp*.85);
+        } else if (p.id==2) c=mix(u.palette[2].rgb*h.veil*1.3,u.palette[2].rgb*mix(float3(1),h.beam,.5),max(cel(.05,p.tone)*(1-cast),.0));
+        else if (p.id==3) c=mix(mix(u.palette[3].rgb*h.veil*1.05,h.rim,lit),rgb(0xffe2b0)*mix(.6,1.,lit),lamp*.85);
+        else if (p.id==4) c=mix(mix(u.palette[4].rgb*h.veil*1.25,h.rim,lit),rgb(0xffe2b0)*mix(.6,1.,lit),lamp*.85);
         else if (p.id==9) c=ink;
         else if (p.id>=10 && p.id<16) {
             bool used=u.shape[s].x>=0; float e=max(saturate(u.shape[s].z),hit); int tint=int(u.mark[s].w+.5);
-            c=used ? mix(white,h.rim,e) : mix(h.half_,rgb(0xa89a94),.55)*.9;
+            c=used ? mix(white*u.palette[10].rgb/rgb(0xe9e4d8),h.rim,e) : mix(h.half_,rgb(0xa89a94),.55)*.9;
             if (tint==1) c=mix(c,accent,.85);
             if (tint==2) c=mix(c,rgb(0x9fe58c),.55);
             if (tint==3) c=rgb(0xf5362c);
@@ -477,7 +491,7 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             if (tint==2) c=mix(rgb(0x3f8f5c),rgb(0x9fe58c),cel(.12,a));
         } else if (p.id==8) {                                                 // the top, with its grain and the sun on it
             // The strings' names lie across the neck, which says how the grain runs from any side.
-            float2 over=normalize(u.name[5].xy-u.name[0].xy+1e-3), at=(P-u.name[0].xy)/cm;
+            float2 over=normalize(u.name[max(0,u.strings-1)].xy-u.name[0].xy+1e-3), at=(P-u.name[0].xy)/cm;
             float line_=noise(float2(dot(at,float2(-over.y,over.x))*.05,dot(at,over)*2.4));
             c=mix(spruce*h.veil*1.12,spruce*h.beam*.98,lit)*(.97+.05*step(.58,line_)); c=mix(c,spruce*float3(1.18,1.05,.85),lamp*.6); c+=bar*accent*.12;
         } else if (p.id==5 || p.id==17 || p.id==18 || p.id==16 || p.id>=30) {
@@ -522,13 +536,13 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         float2 on=q-float2(120,-150);
         float3 broad=m.n;
         for (int i=0;i<56;i++) {
-            float a=i*2.39996, f=sqrt((i+.5)/56.), d=f*32*k;
+            float a=i*2.39996, f=sqrt((i+.5)/56.), d=f*min(28*k,.48*cm);
             Part o=partAt(gh,zh,uv+float2(cos(a),sin(a))*d*px);
             if (o.id==m.id) broad+=o.n*(1-f*f)*(1-smoothstep(.3,1.3,abs(o.z-m.z)));
         }
-        broad=normalize(broad);
+        broad=normalize(mix(m.n,normalize(broad),.72));
         float key=dot(broad,normalize(float3(.84,.30,.45)))+clamp((on.x*.95-on.y*.25)/620,-.24,.24);
-        float lit=cel(.40,key)*(1-cast);
+        float lit=mix(cel(.40,key),smoothstep(.06,.72,key),.44)*(1-cast);
         float3 open_=mix(h.shade,h.skin,.22);
         float3 shadow=mix(mix(h.deep,h.shade,.88),open_,cel(-.12,key));
         float3 s=mix(shadow,mix(h.skin,h.rim,.16),lit);
@@ -538,6 +552,15 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         s=mix(s,s*float3(.88,.77,.74),night*.80);
         float turn=saturate(1.4-abs(key-.40)/max(fwidth(key)*2.6,1e-4))*(1-cast), glare=cel(.80,key);
         if (m.id==20) {
+            // Warm the creases and darken the gaps between neighbouring fingers.
+            float occlusion=0;
+            for (int i=0;i<12;i++) {
+                float a=i*2.39996, r=(.18+.055*i)*cm;
+                Part o=partAt(gh,zh,uv+float2(cos(a),sin(a))*r*px);
+                float dz=m.z-o.z;
+                if (o.id==20) occlusion+=smoothstep(.2,.8,dz)*(1-smoothstep(1.6,3.,dz));
+            }
+            s=mix(s,h.deep,.048*occlusion);
             // Light bleeds red through skin where it turns into shade.
             s=mix(s,rgb(0xf0a48e),turn*.45*(1-night));
             s=mix(s,mix(rgb(0xeda56e),rgb(0xffca8c),glare),lampLit*.92);
@@ -545,7 +568,7 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             if (m.lum<.24) s=mix(s,h.deep,.55);
             else if (m.lum<.4) s=mix(s,h.shade,.35);
             else if (m.lum>.70) {
-                float3 bed=mix(h.shade,h.skin,.42+.48*lit);
+                float3 bed=mix(mix(h.shade,h.skin,.42+.48*lit),rgb(0xeb9990),.32*(1-night));
                 s=m.lum>.93 ? mix(bed,h.rim,.68) : bed;
             }
             s=mix(s,mix(mix(h.skin,h.rim,.80)*1.06,rgb(0xffd79a),lampOn),.95*edgeLit);
@@ -566,7 +589,7 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     if (p.id<1 || inFront(gh,zh,uv,px,1.6,p.z)) {
         // On the window side the line burns to a warm brown instead of ink.
         float3 out_=mix(ink,mix(rgb(0x9a3f2c),rgb(0x7a3a30),night),m.id>0 ? .75*edgeLit : 0.);
-        c=mix(c,out_,saturate(edge.x+.55*edge.y)*.92);
+        c=mix(c,out_,saturate(edge.x+.38*edge.y)*.92);
     }
 
     // The window is so bright that it eats into the edges in front of it.
@@ -712,6 +735,7 @@ fragment float4 light(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
 fragment float4 finish(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> hdr [[texture(0)]], texture2d<float> blur [[texture(1)]],
                        texture2d<float> above [[texture(2)]]) {
     float2 uv=v.uv;
+    if (u.inspection>0) return float4(hdr.sample(smooth,uv).rgb,1);
     float3 c=finished(uv,u,hdr,blur);
     float4 s=over(uv,u,above); if (s.a>0) c=saturate((c-s.rgb*s.a)/(1-s.a));
     if (u.panel.z<=0) return float4(c,1);

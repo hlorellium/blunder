@@ -1,0 +1,81 @@
+namespace blunder
+
+test "all 6 scales stay within playable frets on both guitar and high-G ukulele" {
+    for i in 0..SCALES.len {
+        assert scale_index(SCALES[i].slug) == .Some(i)
+        assert skill_of(Step.Scale(i).id()) is .Some(s) && s.id() == Step.Scale(i).id()
+        for kind in [Strings.Guitar, Strings.HighG] {
+            let up = scale_notes(kind, i)
+            let run = scale_run(kind, i)
+            assert run.len() == up.len() * 2 - 1
+            for n in run {
+                let (s, f) = kind.place(n)
+                assert s < kind.count() && f >= 0 && f <= LAST_FRET
+                assert kind.open_note(s) + f == n
+            }
+        }
+    }
+}
+
+test "pretend player completes a scale on guitar and ukulele and raises the Scales radar axis" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("", [], Progress {}, .Pretend)
+        // Complete C Major on Guitar.
+        a.update(.Open(.Scale(0)), 0.0)
+        assert a.screen == .Scale && a.close_up()
+        for _ in 0..1800u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.scale.done { break }
+        }
+        assert a.scale.done && a.progress.has("scale:c-major")
+        assert a.radar_scores()[4] > 0.0
+        // Switch to Ukulele and complete D Dorian.
+        a.update(.SetInstrument(.HighG), 0.0)
+        assert a.radar_scores()[4] == 0.0
+        a.update(.Open(.Scale(4)), 0.0)
+        for _ in 0..1800u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if a.scale.done { break }
+        }
+        assert a.scale.done && a.progress.has("scale:d-dorian")
+        assert a.radar_scores()[4] > 0.0
+    }
+}
+
+test "enabling scales on the compass adds scales to the roadmap and daily plan" {
+    let a = App.new("", [], Progress {}, .Listening)
+    a.see_day(100)
+    a.progress.compass.scales = 2
+    a.plan_day()
+    assert a.progress.plan.parts[0].id == "scale:c-major"
+    let has_scale = false
+    for s in a.roadmap() { if s is .Scale(_) { has_scale = true } }
+    assert has_scale
+}
+
+test "jam vamps walk through all four chords and bridge directly from a scale" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("", [], Progress {}, .Listening)
+        a.update(.JamScale(4), 0.0)
+        assert a.screen == .Jam && a.jam.vamp == 4 && a.jam.scale == .Some(4) && a.jam.running
+        assert a.jam.chord == VAMPS[4].chords[0]
+        // Advance through 4 bars at 110 bpm (~2.18s per bar).
+        let seen: Vec<u64> = [a.jam.chord]
+        for _ in 0..600u64 {
+            a.update(.Tick, 1.0 / 60.0)
+            if !seen.contains(a.jam.chord) { seen.push(a.jam.chord) }
+        }
+        assert seen.len() == 4
+        a.update(.JamVamp(0), 0.0)
+        assert a.jam.vamp == 0 && a.jam.scale is .None
+    }
+}
+
+test "extended jazz and blues voicings are aligned across guitar and ukulele" {
+    assert CHORDS.len == 51 && UKE_CHORDS.len == 51
+    for name in ["F7", "Fm", "Em7b5", "Bm7b5", "Am7b5", "Cdim7", "C6", "G6", "C9", "G9"] {
+        let .Some(ix) = chord_index(name) else { assert false; return }
+        assert shape_for(.Guitar, ix, false).strings_used() >= 4
+        assert shape_for(.HighG, ix, false).strings_used() == 4
+    }
+}

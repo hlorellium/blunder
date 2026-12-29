@@ -17,11 +17,11 @@ static const Station stations[STATION_COUNT]={
     // the chalkboard and the guitar. Every walk starts or ends here
     {"board",      0, 1.40f,      0,    0,       0, -.030f,  -.33f, 2.14f, {-1.1f, 1.40f, 2.54f}},
     // the club table, from straight above, for songs
-    {"table",  -.40f, 1.215f, 3.30f,  .10f, 1.5708f,     0,      0, 2.14f, {-.40f, .69f, 3.30f}, {.38f, .25f}},
+    {"table",  -.58f, 1.215f, 3.22f,  .10f, 1.5708f,     0,      0, 2.14f, {-.58f, .69f, 3.22f}, {.38f, .25f}},
     // the amp, square on, for jamming
-    {"amp",   1.3857f, .76f, 2.658f,  .22f,      0,      0, -1.41f, 2.14f, {1.458f, .33f, 3.154f}, {.35f, .33f}},
+    {"amp",   1.5444f, .76f, 2.4135f, .30f,      0,      0, -1.41f, 2.14f, {1.657f, .33f, 2.902f}, {.35f, .33f}},
     // the tape recorder on the floor, for recordings
-    {"tapes",  .485f, .525f, 2.53f,      0, 1.5708f,     0,      0, 2.14f, {.485f, 0, 2.53f}},
+    {"tapes",  .590f, .525f, 2.505f,     0, 1.5708f,     0,      0, 2.14f, {.590f, 0, 2.505f}},
 };
 // How far the eye steps on its way out, of the way to what the other place is about. station.blood has the same.
 #define STEP .08f

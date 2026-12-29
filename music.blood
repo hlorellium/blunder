@@ -66,7 +66,7 @@ pub fn note_with_octave(note: i64) -> str {
 
 /// The MIDI note string `s` of `c` sounds, or `.None` for a string that isn't played.
 pub fn Chord.note(c: Chord, s: u64) -> Option<i64> {
-    if c.frets[s] < 0 { .None } else { .Some(TUNING[s] + c.frets[s]) }
+    if s >= c.kind.count() || c.frets[s] < 0 { .None } else { .Some(c.kind.open_note(s) + c.frets[s]) }
 }
 
 /// Strings where the exact same finger stays on the exact same fret between chords `a` and `b`.
@@ -132,7 +132,7 @@ pub fn anchor_tip(a: Chord, b: Chord) -> str {
     }
     if first is .Some(s) {
         if count == 1 {
-            return "Anchor: keep finger ${a.fingers[s]} planted on the ${STRING_NAMES[s]} string, fret ${a.frets[s]}."
+            return "Anchor: keep finger ${a.fingers[s]} planted on the ${a.kind.string_name(s)} string, fret ${a.frets[s]}."
         }
         return "Anchor: keep the highlighted fingers planted while the rest move."
     }

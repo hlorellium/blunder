@@ -16,10 +16,10 @@ pub fn GhostState.new() -> GhostState { GhostState { band: Band.new() } }
 pub fn App.ghost_play(mut a: App) {
     match a.screen {
         .Home => {}
-        .Tuner => { for s in 0..6u64 { if !a.tuner.tuned[s] { a.ghost.band.pluck(s, TUNING[s].to_f32() + 0.02, 0); break } } }
+        .Tuner => { for s in 0..a.instrument.count() { if !a.tuner.tuned[s] { a.ghost.band.pluck(s, a.instrument.open_note(s).to_f32() + 0.02, 0); break } } }
         .Learn => {
-            let c = shape(a.lesson.chord, a.easy)
-            if a.lesson.string < 6 { if c.note(a.lesson.string) is .Some(n) { a.ghost.band.silence(); a.ghost.band.pluck(a.lesson.string, n.to_f32(), 0) } }
+            let c = shape_for(a.instrument, a.lesson.chord, a.easy)
+            if a.lesson.checking_strings() { if c.note(a.lesson.string) is .Some(n) { a.ghost.band.silence(); a.ghost.band.pluck(a.lesson.string, n.to_f32(), 0) } }
             else {
                 if a.ghost.overshoot && c.name == "D" && a.lesson.teaching.count == 0 {
                     c.frets[0] = 0
@@ -44,8 +44,8 @@ pub fn App.ghost_play(mut a: App) {
                 // The pretend player fluffs a change now and then, as people do: one finger doesn't press
                 // hard enough, and its string rings open.
                 a.ghost.strums += 1
-                let c = shape(a.drill.now(), a.easy)
-                if a.ghost.strums % 6 == 4 { for s in 0..6u64 { if c.frets[s] > 0 { c.frets[s] = 0; break } } }
+                let c = shape_for(a.instrument, a.drill.now(), a.easy)
+                if a.ghost.strums % 6 == 4 { for s in 0..c.kind.count() { if c.frets[s] > 0 { c.frets[s] = 0; break } } }
                 // Every other D starts on the A string, for trying what a drill says about that.
                 if a.ghost.overshoot && c.name == "D" && a.flow.verdict != .Partial { c.frets[1] = 0; a.ghost.wait = 4.0 }
                 else { a.ghost.wait = 1.5 }
@@ -55,7 +55,7 @@ pub fn App.ghost_play(mut a: App) {
         .Rhythm => {
             if a.rhythm.running && a.rhythm.beat >= 0.0 {
                 a.ghost.band.silence()
-                a.ghost.band.strum(shape(0, true), false)
+                a.ghost.band.strum(shape_for(a.instrument, a.instrument.default_chord(), a.easy), false)
                 // On to the next arrow, now and then a little early or late, as people are.
                 a.ghost.strums += 1
                 let off: f32 = match a.ghost.strums % 9 { 3 => 0.27, 6 => -0.30, 1 => 0.08, 4 => -0.07, _ => 0.0 }
@@ -71,6 +71,13 @@ pub fn App.ghost_play(mut a: App) {
             }
         }
         .Reading => a.ghost_reads()
+        .Scale => {
+            if a.scale.current() is .Some(n) {
+                let (s, _) = a.instrument.place(n)
+                a.ghost.band.silence()
+                a.ghost.band.pluck(s, n.to_f32(), 0)
+            }
+        }
         .Review => {}
         .Check => if !a.check.done() && !a.check.taking && a.check.rest <= 0.0 {
             a.ghost.band.silence()
@@ -96,7 +103,7 @@ pub fn App.ghost_play(mut a: App) {
         }
         .Jam => {
             a.ghost.band.silence()
-            a.ghost.band.strum(shape(a.jam.chord, a.easy), false)
+            a.ghost.band.strum(shape_for(a.instrument, a.jam.chord, a.easy), false)
         }
     }
 }

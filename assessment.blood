@@ -46,8 +46,9 @@ pub fn Assessment.has_fault(a: Assessment) -> bool {
 pub fn Heard.compare(h: Heard, c: Chord) -> Assessment {
     let a = Assessment { recognized: h.recognized, enough: h.listening.enough, open: h.listening.open }
     if !h.recognized && h.listening.candidate is .Some(o) && o != h.chord { a.other = .Some(o) }
+    let count = c.kind.count()
     let bass = true
-    for s in 0..6u64 {
+    for s in 0..count {
         let x = h.strings[s]
         let .Some(m) = c.note(s) else {
             // A sustained note from the last chord is not a new bass attack.
@@ -58,7 +59,7 @@ pub fn Heard.compare(h: Heard, c: Chord) -> Assessment {
         }
         bass = false
         let shared = false
-        for t in 0..6u64 { if t != s && c.note(t) == .Some(m) { shared = true } }
+        for t in 0..count { if t != s && c.note(t) == .Some(m) { shared = true } }
         if shared { continue }
         a.sustain[s] = x.sustain
         if x.presence == .Faint {

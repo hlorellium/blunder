@@ -154,9 +154,9 @@ test "headless E2E: pretend player completes tuning and a chord lesson in daily 
         // Drive headless ticks until the pretend player tunes all 6 strings.
         for _ in 0..1800u64 {
             a.update(.Tick, 1.0 / 60.0)
-            if a.tuner.all_tuned() { break }
+            if a.tuner.all_tuned(a.instrument) { break }
         }
-        assert a.tuner.all_tuned() && a.progress.plan.tuned
+        assert a.tuner.all_tuned(a.instrument) && a.progress.plan.tuned
 
         // Advance to the first daily skill (Learn Em) and drive until done.
         a.update(.NextStep, 0.0)

@@ -40,7 +40,7 @@ typedef struct { float t; int id; V n, c; float glow; } Hit;
 
 // Solid things: boxes turned about y (kind 0), round bars between two points (1), and soft things inside a box (2; skin says which).
 typedef struct { int kind,id; V a,b; float r; V c; int skin; } Prim;
-static Prim P[320]; static int NP=0;
+static Prim P[1024]; static int NP=0;
 static void box(int id,V lo,V hi,float turn,unsigned c,int skin){ P[NP++]=(Prim){0,id,mul(add(lo,hi),.5f),mul(sub(hi,lo),.5f),turn,hex(c),skin}; }
 static void bar(int id,V a,V b,float r,unsigned c){ P[NP++]=(Prim){1,id,a,b,r,hex(c),0}; }
 
@@ -53,9 +53,8 @@ static int hole(int wall,float s,float y){            // where daylight comes th
     if (wall==0) return in(s,.62f,1.80f) && in(y,.95f,2.78f);
     return (in(s,3.62f,4.72f)||in(s,2.2f,3.3f)||in(s,.8f,1.9f)) && in(y,.45f,2.86f);
 }
-// Flat cut-outs that stand in the room: curtains, the hanging guitar, leaves. The curtains only cast their
-// shadow here. scene.metal draws them, because they move.
-static float ell(float x,float y,float a,float b){ return sqrtf(x*x/(a*a)+y*y/(b*b))-1; }
+// Flat cut-outs that stand in the room: only the moving curtains cast their shadow here (scene.metal draws them).
+// All former 2D props (wall guitar, plants, clock) are now true 3D geometry.
 static int curtain(float x,float y,float x0,float x1,int side,V*c){
     if (y<.80f||y>2.86f) return 0;
     float w=x1-x0, tie=exp2f(-powf((y-1.42f)/.42f,2))*.46f, low=y<1.42f?.16f*(1-expf(-(1.42f-y)*3)):0;
@@ -66,47 +65,14 @@ static int curtain(float x,float y,float x0,float x1,int side,V*c){
     if (fabsf(y-1.42f)<.022f) *c=hex(0xb4503a);
     return 1;
 }
-static int guitar(float x,float y,V*c){               // hangs on the wall, body down
-    float X=x-2.27f, Y=y-1.72f; float lower=ell(X,Y+.02f,.185f,.17f), upper=ell(X,Y-.20f,.138f,.13f), waist=(fabsf(X)-.118f)*8;
-    int body=lower<0||upper<0||(waist<0&&in(Y,.05f,.16f));
-    if (in(Y,.30f,.92f)&&fabsf(X)<.026f){ *c=hex(0x5a3226); float fr=fract((Y-.30f)/.052f); if (fr<.10f) *c=hex(0xd8c08a); if (fabsf(fabsf(X)-.009f)<.0022f) *c=hex(0xe8dcc0); return 2; }
-    if (in(Y,.92f,1.08f)&&fabsf(X)<.034f+.012f*(Y-.92f)/.16f){ *c=hex(0x7a3f2a); return 3; }
-    if (in(Y,.93f,1.06f)&&fabsf(X)<.066f&&fract((Y-.93f)/.043f)<.42f){ *c=hex(0xf0e2bc); return 4; }
-    if (!body) return 0;
-    float rim=fmaxf(-lower,-upper); *c=hex(0xe58f3c); if (rim<.13f&&!(waist<-.12f&&in(Y,.05f,.16f))) *c=hex(0x8a3f26);
-    float hole_=hypotf(X,Y-.125f); if (hole_<.056f) *c=hex(0xf3d9a0); if (hole_<.047f) *c=hex(0x3a1d1c);
-    if (in(Y,-.075f,-.055f)&&fabsf(X)<.075f) *c=hex(0x4a2620);
-    if (in(Y,-.065f,.30f)&&fabsf(fabsf(X)-.009f)<.0022f) *c=hex(0xf4e6c4);
-    return 1;
-}
-static int leaves(float x,float y,V*c){                // a spider plant in a pot
-    static const float L[9][3]={{-1.15f,.34f,.55f},{-.75f,.40f,.40f},{-.35f,.42f,.20f},{.05f,.44f,.06f},{.42f,.42f,.26f},{.85f,.38f,.46f},{1.25f,.32f,.60f},{-1.45f,.24f,.7f},{1.55f,.22f,.7f}};
-    for (int i=8;i>=0;i--) {
-        float a=L[i][0], len=L[i][1], bend=L[i][2], sx=sinf(a), sy=cosf(a), X=x-.98f, Y=y-1.50f;
-        float s=X*sx+Y*sy, d=X*sy-Y*sx; if (s<0||s>len) continue;
-        float u=s/len; d-=(a>0?1:-1)*bend*.22f*u*u; float w=.030f*sinf(3.1f*powf(u,.7f))+.002f;
-        if (fabsf(d)<w) { *c=mul(hex(i%2?0x5da24e:0x7fbf57),fabsf(d)<w*.22f?1.25f:1); return 1+i; }
-    }
-    return 0;
-}
-static int fan(float x,float y,V*c){                   // a round desk fan on a pole, facing the room
-    float X=x-2.07f,Y=y-1.17f,R=hypotf(X,Y),a=atan2f(X,Y); if (R>.205f) return 0;
-    if (R>.186f) { *c=hex(0xf2ead2); return 1; }
-    if (R<.036f) { *c=hex(0xb8583c); return 2; }
-    float u=fract((a+R*3.4f)/2.0944f), blade=R>.03f&&R<.168f&&u<.60f; *c=blade?mul(hex(0x5f9a94),.86f+.30f*u):hex(0xcdd6c4);
-    if (fract(a/6.2832f*16)<.035f/R*.10f+.05f || fabsf(R-.112f)<.0035f) *c=hex(0xf2ead2);
-    return 3;
-}
 static int flats(V o,V d,float far_,Hit*h,int shadow){
+    if (!shadow) return 0;
     int got=0; V c;
-    #define ZP(Z) float t=((Z)-o.z)/d.z; if (t>1e-3f && t<far_) { float x=o.x+d.x*t, y=o.y+d.y*t; int k;
-    { ZP(4.86f) if (shadow&&in(x,.28f,.78f)&&(k=curtain(x,y,.28f,.78f,-1,&c))) { got=1; far_=t; if(!shadow)*h=(Hit){t,60,v(0,0,-1),c,.5f}; }
-                else if (shadow&&in(x,1.62f,1.98f)&&(k=curtain(x,y,1.62f,1.98f,1,&c))) { got=1; far_=t; if(!shadow)*h=(Hit){t,61,v(0,0,-1),c,.5f}; } } }
-    { ZP(4.95f) if (in(x,2.0f,2.5f)&&(k=guitar(x,y,&c))) { got=1; far_=t; if(!shadow)*h=(Hit){t,62+k,v(0,0,-1),c,0}; } } }
-    { ZP(4.16f) if (in(x,1.86f,2.28f)&&(k=fan(x,y,&c))) { got=1; far_=t; if(!shadow)*h=(Hit){t,140+k,v(0,0,-1),c,0}; } } }
-    { ZP(4.60f) if (in(x,.5f,1.5f)&&in(y,1.49f,2.0f)&&(k=leaves(x,y,&c))) { got=1; far_=t; if(!shadow)*h=(Hit){t,70+k,v(0,0,-1),c,.25f}; } } }
+    #define ZP(Z) float t=((Z)-o.z)/d.z; if (t>1e-3f && t<far_) { float x=o.x+d.x*t, y=o.y+d.y*t;
+    { ZP(4.86f) if (in(x,.28f,.78f)&&curtain(x,y,.28f,.78f,-1,&c)) { got=1; far_=t; }
+                else if (in(x,1.62f,1.98f)&&curtain(x,y,1.62f,1.98f,1,&c)) { got=1; far_=t; } } }
     { float t=(2.50f-o.x)/d.x; if (t>1e-3f&&t<far_) { float z=o.z+d.z*t,y=o.y+d.y*t;
-        if (shadow&&((in(z,4.55f,4.90f)&&curtain(z,y,4.55f,4.90f,1,&c))||(in(z,3.32f,3.66f)&&curtain(z,y,3.32f,3.66f,-1,&c)))) { got=1; far_=t; if(!shadow)*h=(Hit){t,z>4?85:86,v(-1,0,0),c,.5f}; } } }
+        if ((in(z,4.55f,4.90f)&&curtain(z,y,4.55f,4.90f,1,&c))||(in(z,3.32f,3.66f)&&curtain(z,y,3.32f,3.66f,-1,&c))) { got=1; far_=t; } } }
     return got;
 }
 static int solid(const Prim*p,V o,V d,float far_,float*T,V*N);
@@ -180,6 +146,76 @@ static float shape(int kind,V p,int*part){
         float R=hypotf(p.x,p.z); PART(fmaxf(fabsf(p.y-.008f-.10f*fmaxf(R-.06f,0))-.005f,R-.092f),0)
         float wedge=fmaxf(fmaxf(-p.z-.050f,p.z*.40f+fabsf(p.x)*.92f-.040f),fabsf(p.y-.050f)-.038f); PART(wedge-.004f,1) if (e<=d&&*part==1&&(in(p.y,.044f,.053f))) *part=2; if (*part==1&&p.y<.080f&&p.y>.014f&&(p.y<.040f||p.y>.057f)) *part=4;
         V b=v(p.x,(p.y-.108f)*.85f,p.z+.018f); PART(sqrtf(dot(b,b))-.019f,3) return d*.7f; }
+    if (kind==11) {                                   // 3D potted ficus / broadleaf plant (terracotta pot + soil + 3D arching leaves)
+        float R=hypotf(p.x,p.z);
+        float potR=.105f+.038f*clampf(p.y/.24f,0,1);
+        PART(fmaxf(R-potR,fabsf(p.y-.12f)-.12f),0)                                                     // tapered terracotta pot
+        PART(fmaxf(R-.152f,fabsf(p.y-.225f)-.022f),1)                                                  // pot rim
+        PART(fmaxf(R-.132f,fabsf(p.y-.220f)-.008f),2)                                                  // dark soil
+        // Main woody stem + 3 branches
+        PART(limb(p,v(0,.22f,0),v(.015f,.52f,-.01f),.015f,.009f),2)
+        PART(limb(p,v(.01f,.38f,0),v(-.14f,.58f,-.06f),.009f,.005f),2)
+        PART(limb(p,v(.01f,.42f,0),v(.15f,.62f,.05f),.009f,.005f),2)
+        // 11 sculpted 3D curved leaves radiating in 360 degrees
+        static const float LF[11][5]={
+            {-.18f,.62f,-.08f,-.55f,.115f}, {.19f,.66f,.06f,.50f,.120f}, {.02f,.70f,-.03f,.08f,.110f},
+            {-.12f,.49f,.13f,-.45f,.105f}, {.13f,.52f,-.13f,.48f,.110f}, {-.22f,.44f,-.02f,-.75f,.100f},
+            {.21f,.47f,.03f,.70f,.105f}, {-.05f,.57f,-.16f,-.20f,.105f}, {.06f,.58f,.16f,.25f,.100f},
+            {-.14f,.35f,-.11f,-.65f,.095f}, {.14f,.36f,.10f,.60f,.095f}
+        };
+        for (int i=0;i<11;i++) {
+            V c=v(LF[i][0],LF[i][1],LF[i][2]);
+            float ca=cosf(LF[i][3]), sa=sinf(LF[i][3]), rad=LF[i][4];
+            V q=sub(p,c);
+            V r=v(ca*q.x-sa*q.y, sa*q.x+ca*q.y, q.z);
+            float arch=r.x*r.x*1.8f+r.z*r.z*2.2f;
+            V ell=v(r.x/rad, (r.y+arch)/.022f, r.z/(rad*.62f));
+            PART((sqrtf(dot(ell,ell))-1.0f)*.022f, 3+(i&1))
+        }
+        return d*.70f;
+    }
+    if (kind==12) {                                   // 3D acoustic wall guitar (body, waist, soundhole, bridge, neck, headstock, hanger)
+        // Local y=0 is bottom of body; shift so body center is at y=0.30
+        V g=v(p.x,p.y-.30f,p.z);
+        float low=hypotf(g.x/.185f,(g.y+.11f)/.165f)-1.0f;
+        float up=hypotf(g.x/.140f,(g.y-.13f)/.125f)-1.0f;
+        float body2d=melt(low,up,.16f)*.15f;
+        float depth=.046f;
+        float body=fmaxf(body2d,fabsf(g.z)-depth)-.007f;
+        PART(body,0)
+        // Dark pickguard + bridge on front (-z)
+        if (g.z<-depth+.012f && body2d<-.010f) {
+            if (hypotf(g.x,g.y-.045f)<.052f) *part=2;                                                  // soundhole
+            else if (hypotf(g.x,g.y-.045f)<.060f) *part=3;                                             // rosette
+            else if (in(g.y,-.16f,-.13f)&&fabsf(g.x)<.072f) *part=4;                                   // bridge
+            else if (hypotf(g.x-.075f,g.y-.01f)<.060f && g.x>.035f) *part=4;                           // pickguard
+        } else if (fabsf(g.z)<depth-.006f && body2d>-.012f) *part=1;                                   // mahogany sides
+        // 3D neck & fretboard
+        PART(roundbox(sub(g,v(0,.52f,-.016f)),v(.026f,.30f,.015f),.005f),4)
+        // 3D headstock + tuning pegs + wall hanger
+        PART(roundbox(sub(g,v(0,.88f,-.014f)),v(.038f,.085f,.011f),.005f),1)
+        for (int s=-1;s<=1;s+=2) for (int k=0;k<3;k++)
+            PART(limb(g,v(s*.036f,.83f+k*.046f,-.014f),v(s*.060f,.83f+k*.046f,-.014f),.008f,.010f),3)
+        PART(roundbox(sub(g,v(0,.80f,.032f)),v(.046f,.032f,.022f),.006f),1)                            // wooden wall mount
+        return d*.75f;
+    }
+    if (kind==13) {                                   // 3D round wooden wall clock (turned bezel, recessed cream dial, brass pin, hands)
+        V q=v(p.x,p.y-.17f,p.z);
+        float R=hypotf(q.x,q.y);
+        PART(fmaxf(fmaxf(R-.155f,.132f-R),fabsf(q.z)-.024f)-.005f,0)                                   // turned wood bezel
+        PART(fmaxf(R-.142f,fabsf(q.z-.010f)-.008f),1)                                                  // recessed cream face
+        PART(limb(q,v(0,0,-.006f),v(.055f,.045f,-.006f),.005f,.004f),2)                                // hour hand
+        PART(limb(q,v(0,0,-.009f),v(-.022f,.095f,-.009f),.0035f,.0028f),2)                             // minute hand
+        PART(sqrtf(dot(sub(q,v(0,0,-.011f)),sub(q,v(0,0,-.011f))))-.010f,3)                            // brass center cap
+        return d*.75f;
+    }
+    if (kind==14) {                                   // 3D pyramid wooden metronome
+        float w=.052f-.024f*clampf(p.y/.20f,0,1);
+        PART(roundbox(sub(p,v(0,.10f,0)),v(w,.10f,w*.85f),.007f),0)
+        PART(roundbox(sub(p,v(0,.105f,-w*.80f)),v(w*.45f,.075f,.004f),.002f),1)
+        PART(limb(p,v(0,.04f,-w*.86f),v(.014f,.17f,-w*.86f),.0025f,.0025f),2)
+        return d*.75f;
+    }
     PART(fmaxf(hypotf(p.x,p.z)-.165f+p.y*.8f,fabsf(p.y-.02f)-.02f),0)
     return d*.8f;
 }
@@ -215,6 +251,15 @@ static V dyed(int kind,int part,V p){                  // their colours
     if (kind==8) { float z=fabsf(p.z)-.0085f; return hex(p.x<.014f&&fabsf(z)<.0007f?0xf4f7f4:p.x>.020f&&p.x<.049f&&in(p.z,.0004f,.0013f)?0xf4f7f4:0xa3b2ba); }   // steel, with a glint along it
     if (kind==7) { float k=swell(p.x*130+9,p.z*105+4); return hex(k>.66f?0x96502a:k>.42f?0x74341f:0x55241e); }   // tortoiseshell
     if (kind==5) { static const unsigned c[]={0xfbf5ea,0xfffaf0,0xe4606a,0xe2404a,0xf4d08a}; return hex(c[part]); }
+    if (kind==11) { static const unsigned c[]={0xc96844,0xd67752,0x4a3126,0x5a944a,0x73ac59}; return hex(c[part]); }
+    if (kind==12) { static const unsigned c[]={0xe69b48,0x7c3e26,0x2e1a18,0xf2dfba,0x4a261e}; V k=hex(c[part]);
+        if (part==4 && p.y>.54f && p.y<1.10f) { float fr=fract((p.y-.54f)/.048f); if (fr<.09f) k=hex(0xd8c494); }
+        return k; }
+    if (kind==13) {
+        if (part==1) { float qy=p.y-.17f; float a=atan2f(p.x,qy), R=hypotf(p.x,qy)/.132f; if (fabsf(fract(a/6.2832f*12+.5f)-.5f)<.06f && R>.74f && R<.90f) return hex(0x4a3a36); return hex(0xf8f0dc); }
+        static const unsigned c[]={0x7a4228,0xf8f0dc,0x342c34,0xd8a848}; return hex(c[part]);
+    }
+    if (kind==14) { static const unsigned c[]={0x8a482c,0xeedfb8,0xd6a648}; return hex(c[part]); }
     return hex(0xe8dcc0);
 }
 static int solid(const Prim*p,V o,V d,float far_,float*T,V*N){
@@ -335,15 +380,41 @@ static V paint(const Prim*p,V q,V n){                 // details drawn on the so
     return c;
 }
 static V wallpaint(float s,float y){
-    V c=hex(0xf1dfb8); if (y<1.12f) { float b=fract(s/.115f); c=mul(hex(0xa5663c),.93f+.12f*hash(floorf(s/.115f),4)); if (b<.07f) c=mul(c,.72f); } if (in(y,1.12f,1.185f)) c=hex(0x7d4629);
-    if (y<.14f) c=hex(0x6a3a26);
-    return mul(c,.97f+.06f*noise(s*1.3f,y*1.7f));
+    V c=hex(0xf2e4c4);
+    if (y<1.12f) { float b=fract(s/.115f); c=mul(hex(0xa3643b),.93f+.12f*hash(floorf(s/.115f),4)); if (b<.065f) c=mul(c,.74f); else if (b<.11f) c=mul(c,1.04f); }
+    if (in(y,1.12f,1.15f)) c=hex(0x6d3b22);                                                           // lower chair-rail shadow
+    if (in(y,1.15f,1.20f)) c=hex(0x8c5030);                                                           // beveled chair-rail molding
+    if (y<.14f) c=hex(0x663723);                                                                      // baseboard
+    if (in(y,.14f,.16f)) c=hex(0x884c2e);                                                             // baseboard lip
+    return mul(c,.97f+.05f*noise(s*1.5f,y*1.9f));
+}
+// Warm woven kilim clubroom rug on the floor, grounding the open center between tea nook and piano.
+static int rugAt(float x,float z,V*out){
+    float rx=x-.22f, rz=z-3.56f;
+    if (fabsf(rx)>1.04f || fabsf(rz)>.66f) return 0;
+    float edge=fminf(1.04f-fabsf(rx),.66f-fabsf(rz));
+    float weave=.96f+.08f*(fract((rx*52+rz*52))<.5f ? 1 : 0);
+    V c=hex(0xc4604a);                                                                                // warm terracotta base
+    if (edge<.095f) c=hex(0x3a646e);                                                                  // deep teal border
+    if (edge<.025f) c=hex(0xe8d4a8);                                                                  // cream binding
+    if (in(edge,.095f,.135f)) c=hex(0xecd49a);                                                        // warm ochre inner trim
+    if (edge>.135f) {                                                                                 // subtle woven diamonds
+        float gx=fract(rx*4.2f)-.5f, gz=fract(rz*4.2f)-.5f;
+        float dia=fabsf(gx)+fabsf(gz);
+        if (dia<.26f) c=hex(0xd68c52);
+        if (dia<.12f) c=hex(0xefe0ba);
+    }
+    *out=mul(c,weave*(.96f+.06f*noise(rx*18,rz*18)));
+    return 1;
 }
 static Hit trace(V o,V d){
     Hit h={1e9f,0,v(0,0,-1),v(0,0,0),0}; float t;
     #define TRY(T,ID,NX,NY,NZ,COL,GL) if ((T)>1e-3f&&(T)<h.t) { V C_=COL; h=(Hit){(T),ID,v(NX,NY,NZ),C_,GL}; }
     t=-o.y/d.y; if (t>1e-3f) { float x=o.x+d.x*t,z=o.z+d.z*t; float row=floorf(x/.135f),joint=fract(z/1.5f+hash(row,3)),tone=hash(row,floorf(z/1.5f+hash(row,3)));
-        V c=mul(hex(0xb9793f),.88f+.20f*tone); c=mul(c,.96f+.08f*noise(x*34,z*2.2f)); float g=fract(x/.135f); if (AT==AT_TAPES) c=boards(x,z); else if (g<.045f||joint<.006f) c=mul(c,.62f); TRY(t,1,0,1,0,c,0) }
+        V c=mul(hex(0xb9793f),.88f+.20f*tone); c=mul(c,.96f+.08f*noise(x*34,z*2.2f)); float g=fract(x/.135f); int fid=1;
+        if (AT==AT_TAPES) c=boards(x,z);
+        else { V rc; if (rugAt(x,z,&rc)) { c=rc; fid=19; } else if (g<.045f||joint<.006f) c=mul(c,.62f); }
+        TRY(t,fid,0,1,0,c,0) }
     t=(3.25f-o.y)/d.y; TRY(t,2,0,-1,0,hex(0xb8805a),0)
     t=(BACK-o.z)/d.z; if (t>1e-3f&&t<h.t) { float x=o.x+d.x*t,y=o.y+d.y*t; if (hole(0,x,y)) { TRY(t,9,0,0,-1,v(1,1,1),1) } else TRY(t,3,0,0,-1,wallpaint(x,y),0) }
     t=(RIGHT-o.x)/d.x; if (t>1e-3f&&t<h.t) { float z=o.z+d.z*t,y=o.y+d.y*t; if (hole(1,z,y)) { TRY(t,9,-1,0,0,v(1,1,1),1) } else TRY(t,4,-1,0,0,wallpaint(z,y),0) }
@@ -364,13 +435,13 @@ static float thrown(V p,int hour){
     for (int i=0;i<4;i++) if (in(x,i*.39f,i*.39f+.345f)) return 1; return 0;
 }
 // The amp stands with its back to the light, so its face gets a slanted patch of window of its own.
-static const V AMP={1.49f,0,3.295f};
+static const V AMP={1.70f,0,3.04f};
 static float acrossAmp(V p,int hour){
-    float s=sinf(.22f),c=cosf(.22f); V r=sub(p,AMP); float x=c*r.x-s*r.z; if (fabsf(x)>.36f||p.y>.66f||s*r.x+c*r.z>-.12f) return 0;
+    float s=sinf(.30f),c=cosf(.30f); V r=sub(p,AMP); float x=c*r.x-s*r.z; if (fabsf(x)>.36f||p.y>.66f||s*r.x+c*r.z>-.12f) return 0;
     static const float X[3]={.10f,-.02f,-.17f},LEAN[3]={.20f,.42f,.62f},LOW[3]={.33f,.17f,.05f};
     float u=x-X[hour]-LEAN[hour]*(p.y-.40f); if (p.y<LOW[hour]+.12f*u) return 0;
     if (fabsf(p.y-.10f*u-.375f)<.0060f) return 0; int pane=in(u,0,.150f)||in(u,.164f,.314f); if (!pane) return 0;
-    V F=norm(turned(v(0,0,0),.22f,.42f+.12f*hour,.60f-.16f*hour,-.62f)); return blocked(add(p,mul(F,.004f)),F,.12f)?0:1;
+    V F=norm(turned(v(0,0,0),.30f,.42f+.12f*hour,.60f-.16f*hour,-.62f)); return blocked(add(p,mul(F,.004f)),F,.12f)?0:1;
 }
 static float *A,*B,*C,*D; static int *ID; static float *Z; static V *N_;
 static const V LAMP={1.50f,1.66f,4.30f};
@@ -405,26 +476,78 @@ int main(int argc,char**argv){
     { box(30,v(-1.72f,.40f,2.54f),v(-.55f,2.06f,2.58f),0,0xb9794a,2); box(31,v(-1.685f,.435f,2.53f),v(-.585f,2.025f,2.56f),0,0x2c604d,3); box(32,v(-1.70f,.375f,2.47f),v(-.57f,.402f,2.57f),0,0xc98a58,2);
       box(33,v(-1.45f,.402f,2.485f),v(-1.38f,.416f,2.500f),.1f,0xfffaf0,0); box(33,v(-1.33f,.402f,2.49f),v(-1.27f,.416f,2.504f),-.2f,0xf08a96,0); box(35,v(-.86f,.402f,2.485f),v(-.72f,.442f,2.53f),.05f,0x6f8fc0,0);
       for (int i=0;i<2;i++) { float x=i?-.60f:-1.67f; bar(29,v(x,.06f,2.58f),v(x,.42f,2.58f),.020f,0xb9794a); bar(29,v(x,.07f,2.36f),v(x,.07f,2.84f),.020f,0xb9794a); bar(28,v(x,.03f,2.37f),v(x+.004f,.03f,2.37f),.03f,0x5a4a48); bar(28,v(x,.03f,2.83f),v(x+.004f,.03f,2.83f),.03f,0x5a4a48); } }
-    // notes pinned by the poster, then the poster and the clock
+    // Back-left wall: framed sunset poster with 3D wood frame, pinned rehearsal notes, and 3D round wooden wall clock
     box(173,v(-.38f,2.22f,4.98f),v(-.24f,2.38f,4.99f),0,0xf0e2c4,12); box(174,v(-.36f,1.98f,4.98f),v(-.24f,2.09f,4.99f),0,0xe8c878,12); box(175,v(-.36f,1.74f,4.98f),v(-.21f,1.87f,4.99f),0,0xf0e2c4,12);
-    box(34,v(-1.06f,1.72f,4.97f),v(-.48f,2.56f,5),0,0xf6e7c4,4); box(27,v(-.16f,2.36f,4.95f),v(.14f,2.66f,5),0,0xf7efd8,5); bar(36,v(-.01f,2.51f,4.945f),v(.055f,2.565f,4.945f),.007f,0x3a3440); bar(36,v(-.01f,2.51f,4.945f),v(-.03f,2.615f,4.945f),.005f,0x3a3440);
-    // piano, and what lives on it
-    box(37,v(.30f,0,4.30f),v(1.92f,1.33f,4.76f),0,0x5a2f26,2); box(38,v(.27f,1.33f,4.26f),v(1.95f,1.385f,4.78f),0,0x94452f,2);
-    bar(39,v(.98f,1.42f,4.62f),v(.98f,1.47f,4.62f),.078f,0xd9694a);
-    box(41,v(1.13f,1.385f,4.38f),v(1.40f,1.415f,4.60f),.16f,0xf2e6c6,0); box(42,v(1.15f,1.415f,4.40f),v(1.38f,1.45f,4.59f),-.10f,0x2f8f9c,0); box(43,v(1.14f,1.45f,4.40f),v(1.37f,1.475f,4.58f),.22f,0xf0b548,0);
-    bar(44,v(1.72f,1.40f,4.45f),v(1.72f,1.405f,4.45f),.070f,0x2c7f86); bar(45,v(1.72f,1.40f,4.45f),v(1.78f,1.66f,4.45f),.011f,0x2c7f86); bar(45,v(1.78f,1.66f,4.45f),v(1.60f,1.84f,4.42f),.011f,0x2c7f86); bar(46,v(1.60f,1.84f,4.42f),v(1.55f,1.77f,4.38f),.050f,0x2c7f86); bar(40,v(1.535f,1.735f,4.37f),v(1.53f,1.73f,4.365f),.040f,0xfff0c0);
-    // Upright with a well-used keyboard, and an open score.
-    box(90,v(.29f,.69f,4.04f),v(1.93f,.77f,4.32f),0,0x542a24,2);
-    box(91,v(.37f,.77f,4.055f),v(1.85f,.81f,4.26f),0,0xffedc9,6);
-    box(92,v(.30f,.82f,4.23f),v(1.92f,.86f,4.32f),0,0xb85b36,2);
-    box(93,v(.91f,1.08f,4.29f),v(1.31f,1.095f,4.31f),0,0xe5a553,0);
-    for (int i=0;i<2;i++) {
-        float x=.80f+i*.239f;
-        box(94+i,v(x,.86f,4.18f),v(x+.24f,1.185f,4.194f),i?-.22f:.22f,0xffebbe,7);
-    }
-    // the club table: a teapot, two cups, two slices of strawberry cake
-    { V t=v(-.40f,0,3.30f); box(96,v(t.x-.38f,.66f,t.z-.25f),v(t.x+.38f,.69f,t.z+.25f),.10f,0xcf955a,10);
-      for (int i=0;i<4;i++) { V l=turned(t,.10f,(i&1)?.34f:-.34f,0,(i&2)?.21f:-.21f); bar(98,v(l.x,.01f,l.z),v(l.x,.66f,l.z),.016f,0xa3b0b4); }
+    // 3D picture frame around the poster
+    box(170,v(-1.09f,1.69f,4.955f),v(-.45f,1.73f,4.995f),0,0x7e4628,2); box(170,v(-1.09f,2.55f,4.955f),v(-.45f,2.59f,4.995f),0,0x7e4628,2);
+    box(170,v(-1.09f,1.69f,4.955f),v(-1.05f,2.59f,4.995f),0,0x7e4628,2); box(170,v(-.49f,1.69f,4.955f),v(-.45f,2.59f,4.995f),0,0x7e4628,2);
+    box(34,v(-1.06f,1.72f,4.975f),v(-.48f,2.56f,5),0,0xf6e7c4,4);
+    onTop(27,13,v(-.02f,2.33f,4.945f),v(.17f,.17f,.04f),0);                                           // 3D round wooden wall clock
+
+    // Back-left bookcase & vinyl cabinet (opens up the left side of the room and houses records/books)
+    { float x0=-1.68f, x1=-.26f, z0=4.56f, z1=4.96f;
+      box(176,v(x0,0,z0),v(x1,.07f,z1),0,0x6e3a24,2);                                                 // plinth
+      box(176,v(x0,.07f,z0),v(x0+.04f,1.34f,z1),0,0x8c4f30,2);                                        // left stile
+      box(176,v(x1-.04f,.07f,z0),v(x1,1.34f,z1),0,0x8c4f30,2);                                        // right stile
+      box(176,v(-.99f,.07f,z0+.02f),v(-.95f,1.34f,z1),0,0x7e4528,2);                                  // center divider
+      box(176,v(x0,.07f,z1-.03f),v(x1,1.34f,z1),0,0x603220,2);                                        // back panel
+      box(177,v(x0-.03f,1.34f,z0-.03f),v(x1+.03f,1.39f,z1+.01f),0,0xa05e38,2);                        // beveled top cap
+      float sy[3]={.44f,.86f,1.34f};
+      for (int s=0;s<2;s++) box(176,v(x0+.04f,sy[s],z0+.01f),v(x1-.04f,sy[s]+.03f,z1-.02f),0,0x8e5030,2);
+      unsigned covers[]={0xd9a850,0xb04a38,0x3f7274,0xe8d4a8,0x293345,0xc26c42,0x5a7f5e};
+      // Bottom-right bay: row of vinyl LPs + propped album sleeve
+      for (int i=0;i<14;i++) { float x=-.93f+.042f*i; box(100,v(x,.07f,z0+.04f),v(x+.034f,.38f+.03f*hash(i,8),z1-.05f),0,covers[i%7],0); }
+      // Middle bay: music books & binders
+      for (int i=0;i<16;i++) { float x=-.93f+.038f*i; if (i==7) continue; box(102,v(x,.47f,z0+.06f),v(x+.032f,.74f+.07f*hash(i,3),z1-.06f),0,covers[(i+2)%7],0); }
+      // Upper bay: sheet music folders & stacked songbooks
+      for (int i=0;i<11;i++) { float x=-.92f+.052f*i; box(103,v(x,.89f,z0+.05f),v(x+.042f,1.18f+.06f*hash(i,5),z1-.05f),0,covers[(i+4)%7],0); }
+      // Propped vinyl jacket on top of the bookcase + wooden metronome
+      box(101,v(-.68f,1.39f,4.78f),v(-.36f,1.71f,4.798f),-.18f,0xb8503a,8);
+      onTop(178,14,v(-.86f,1.39f,4.70f),v(.06f,.11f,.06f),.22f); }
+
+    // Sculpted upright piano under the back window (console legs, recessed panels, brass pedals, bench)
+    { // Main cabinet + recessed upper/lower front panels with dark walnut frame
+      box(37,v(.30f,.06f,4.34f),v(1.92f,1.33f,4.76f),0,0x522a22,2);                                   // core body
+      box(37,v(.30f,0,4.28f),v(.39f,.08f,4.74f),0,0x45221c,2); box(37,v(1.83f,0,4.28f),v(1.92f,.08f,4.74f),0,0x45221c,2); // toe blocks
+      // Recessed panel framing stiles on upper & lower front
+      box(37,v(.30f,.86f,4.30f),v(.40f,1.33f,4.35f),0,0x643428,2); box(37,v(1.82f,.86f,4.30f),v(1.92f,1.33f,4.35f),0,0x643428,2);
+      box(37,v(.40f,1.25f,4.30f),v(1.82f,1.33f,4.35f),0,0x643428,2);
+      box(37,v(.30f,.08f,4.30f),v(.40f,.69f,4.35f),0,0x643428,2); box(37,v(1.82f,.08f,4.30f),v(1.92f,.69f,4.35f),0,0x643428,2);
+      // Console legs supporting the keybed
+      bar(37,v(.36f,.08f,4.09f),v(.36f,.69f,4.09f),.026f,0x5e3026); bar(37,v(1.86f,.08f,4.09f),v(1.86f,.69f,4.09f),.026f,0x5e3026);
+      // Three brass foot pedals at the base
+      box(37,v(.98f,.02f,4.30f),v(1.24f,.12f,4.35f),0,0x341a16,0);
+      for (int i=-1;i<=1;i++) bar(47,v(1.11f+i*.065f,.055f,4.24f),v(1.11f+i*.065f,.075f,4.33f),.010f,0xe0b65a);
+      // Beveled top lid with lip molding
+      box(38,v(.26f,1.33f,4.25f),v(1.96f,1.375f,4.78f),0,0x86402c,2);
+      box(38,v(.28f,1.375f,4.27f),v(1.94f,1.40f,4.77f),0,0x984c34,2);
+      // Keybed, cheek blocks, 52 keys, fallboard, brass music rail, and open score
+      box(90,v(.29f,.69f,4.04f),v(1.93f,.77f,4.34f),0,0x562c24,2);
+      box(90,v(.29f,.77f,4.04f),v(.37f,.84f,4.32f),0,0x68352a,2); box(90,v(1.85f,.77f,4.04f),v(1.93f,.84f,4.32f),0,0x68352a,2);
+      box(91,v(.37f,.77f,4.055f),v(1.85f,.81f,4.26f),0,0xffedc9,6);
+      box(92,v(.30f,.82f,4.23f),v(1.92f,.87f,4.32f),0,0xa85032,2);
+      box(93,v(.88f,1.07f,4.28f),v(1.34f,1.095f,4.31f),0,0xe5b258,0);
+      for (int i=0;i<2;i++) { float x=.80f+i*.239f; box(94+i,v(x,.87f,4.18f),v(x+.24f,1.19f,4.194f),i?-.22f:.22f,0xffebbe,7); }
+      // Books & desk lamp on top of the piano
+      box(41,v(.54f,1.40f,4.42f),v(.82f,1.43f,4.64f),.14f,0xf2e6c6,0); box(42,v(.56f,1.43f,4.44f),v(.80f,1.465f,4.62f),-.08f,0x2f8f9c,0); box(43,v(.55f,1.465f,4.44f),v(.78f,1.49f,4.61f),.20f,0xf0b548,0);
+      bar(44,v(1.68f,1.415f,4.45f),v(1.68f,1.42f,4.45f),.070f,0x2c7f86); bar(45,v(1.68f,1.415f,4.45f),v(1.74f,1.67f,4.45f),.011f,0x2c7f86); bar(45,v(1.74f,1.67f,4.45f),v(1.56f,1.85f,4.42f),.011f,0x2c7f86); bar(46,v(1.56f,1.85f,4.42f),v(1.51f,1.78f,4.38f),.050f,0x2c7f86); bar(40,v(1.495f,1.745f,4.37f),v(1.49f,1.74f,4.365f),.040f,0xfff0c0);
+      // Matching padded wooden piano bench
+      V b=v(1.06f,0,3.84f); float ba=-.07f;
+      box(48,v(b.x-.34f,.45f,b.z-.16f),v(b.x+.34f,.49f,b.z+.16f),ba,0x643428,2);                      // wood apron
+      box(49,v(b.x-.33f,.49f,b.z-.15f),v(b.x+.33f,.535f,b.z+.15f),ba,0x405c5e,1);                     // dark teal fabric cushion
+      for (int i=0;i<4;i++) { V l=turned(b,ba,(i&1)?.29f:-.29f,0,(i&2)?.12f:-.12f); bar(48,v(l.x,.01f,l.z),v(l.x,.46f,l.z),.017f,0x582c22); } }
+
+    // Sunlit back-right corner: true 3D acoustic wall guitar + lush 3D potted ficus on a wooden plant stand
+    onTop(62,12,v(2.24f,1.48f,4.88f),v(.24f,.66f,.08f),0);                                            // 3D wall-mounted acoustic guitar
+    { V ps=v(2.22f,0,4.52f);
+      bar(136,v(ps.x,0.22f,ps.z),v(ps.x,.25f,ps.z),.145f,0x9e5e38);                                   // round wooden plant stand top
+      for (int i=0;i<3;i++) { float a=i*2.0944f+.4f; bar(136,v(ps.x+cosf(a)*.12f,.01f,ps.z+sinf(a)*.12f),v(ps.x+cosf(a)*.09f,.23f,ps.z+sinf(a)*.09f),.014f,0x824828); }
+      onTop(70,11,v(ps.x,.25f,ps.z),v(.30f,.42f,.26f),.35f); }                                        // 3D potted ficus
+
+    // The club table (shifted left into the songwriting nook so the center piano sightline opens up)
+    { V t=v(-.58f,0,3.22f); box(96,v(t.x-.38f,.66f,t.z-.25f),v(t.x+.38f,.69f,t.z+.25f),.10f,0xcf955a,10);
+      box(97,v(t.x-.34f,.605f,t.z-.21f),v(t.x+.34f,.66f,t.z+.21f),.10f,0xa6693d,2);                   // wooden table apron
+      for (int i=0;i<4;i++) { V l=turned(t,.10f,(i&1)?.33f:-.33f,0,(i&2)?.20f:-.20f); bar(98,v(l.x,.01f,l.z),v(l.x,.64f,l.z),.019f,0x8e5430); }
       if (AT==AT_TABLE) {                             // seen from above, the tea makes room for the paper
         V q=turned(t,.10f,-.272f,.69f,-.150f); onTop(184,4,q,v(.10f,.05f,.10f),.75f);
         q=turned(t,.10f,-.300f,.69f,-.030f); onTop(204,6,q,v(.078f,.006f,.006f),-.24f);
@@ -434,55 +557,48 @@ int main(int argc,char**argv){
       V q=turned(t,.10f,-.22f,.69f,.06f); onTop(180,3,q,v(.19f,.11f,.11f),-.35f);
       q=turned(t,.10f,-.02f,.69f,-.10f); onTop(184,4,q,v(.10f,.06f,.10f),.4f); q=turned(t,.10f,.27f,.69f,.08f); onTop(188,4,q,v(.10f,.06f,.10f),-.5f);
       q=turned(t,.10f,.17f,.69f,-.11f); onTop(192,5,q,v(.10f,.07f,.10f),.5f); q=turned(t,.10f,.06f,.69f,.13f); onTop(198,5,q,v(.10f,.07f,.10f),-.4f); } }
-    // A row of LPs and a sleeve propped against the crate.
-    box(99,v(-.79f,.01f,4.09f),v(-.20f,.30f,4.52f),0,0xa85835,2);
-    unsigned covers[]={0xd9a850,0xb04a38,0x3f7274,0xe8d4a8,0x293345};
-    for (int i=0;i<17;i++) {
-        float x=-.76f+.031f*i;
-        box(100,v(x,.27f,4.12f),v(x+.029f,.42f+.04f*hash(i,8),4.45f),0,covers[i%5],0);
-    }
-    box(101,v(-.55f,.01f,4.01f),v(-.21f,.35f,4.025f),.21f,0xb8503a,8);
-    // Somebody was just here: a jacket over the chair, a school bag, the fan left on.
-    { V at=v(.30f,0,3.60f); float a=-.22f; unsigned steel=0x9fb0b4, ply=0xd9954e;
+
+    // Varsity-jacket chair angled gracefully by the tea table (completely clearing the piano & center rug!)
+    { V at=v(-.14f,0,3.62f); float a=-.62f; unsigned wood=0x8c5230, ply=0xd49250;
       for (int i=-1;i<=1;i+=2) {
-        bar(110,turned(at,a,i*.175f,.01f,-.19f),turned(at,a,i*.176f,.845f,-.165f),.012f,steel);
-        bar(110,turned(at,a,i*.175f,.01f,.20f),turned(at,a,i*.165f,.43f,.17f),.012f,steel);
-        bar(110,turned(at,a,i*.170f,.42f,-.17f),turned(at,a,i*.170f,.42f,.17f),.010f,steel); }
-      V c=turned(at,a,0,0,.01f); box(111,v(c.x-.20f,.435f,c.z-.19f),v(c.x+.20f,.458f,c.z+.19f),a,ply,2);
-      c=turned(at,a,0,0,-.165f); box(112,v(c.x-.205f,.70f,c.z-.010f),v(c.x+.205f,.868f,c.z+.010f),a,ply,2);
+        bar(110,turned(at,a,i*.175f,.01f,-.19f),turned(at,a,i*.176f,.845f,-.165f),.014f,wood);
+        bar(110,turned(at,a,i*.175f,.01f,.20f),turned(at,a,i*.165f,.43f,.17f),.014f,wood);
+        bar(110,turned(at,a,i*.170f,.42f,-.17f),turned(at,a,i*.170f,.42f,.17f),.012f,wood); }
+      V c=turned(at,a,0,0,.01f); box(111,v(c.x-.20f,.435f,c.z-.19f),v(c.x+.20f,.460f,c.z+.19f),a,ply,2);
+      c=turned(at,a,0,0,-.165f); box(112,v(c.x-.205f,.70f,c.z-.012f),v(c.x+.205f,.868f,c.z+.012f),a,ply,2);
       soft(120,0,c,v(.36f,.48f,.16f),a); }
-    soft(126,1,v(-.06f,0,3.02f),v(.30f,.25f,.20f),-.24f);
-    box(133,v(-.565f,.002f,2.672f),v(-.355f,.006f,2.968f),-.62f,0xeadbb8,9);                // a sheet of music on the floor
-    bar(136,v(2.07f,.03f,4.22f),v(2.07f,1.02f,4.22f),.014f,0xe8dcc0); bar(137,v(2.07f,1.17f,4.20f),v(2.07f,1.17f,4.28f),.055f,0xe2603f); soft(138,2,v(2.07f,0,4.22f),v(.18f,.03f,.18f),0);
-    // amplifier, its cable, a pile of records
-    { float a=.22f; 
+    soft(126,1,v(-.84f,0,3.68f),v(.30f,.25f,.20f),.40f);
+    box(133,v(-.18f,.002f,2.60f),v(.03f,.006f,2.89f),-.52f,0xeadbb8,9);                               // a sheet of music on the sunlit floor
+    // amplifier, positioned cleanly in the right midground by the window (uncovering piano bench & ficus!)
+    { float a=.30f; 
       #define FACE(ID,X,Y,OUT,HX,HY,HZ,COL,SKIN) { V q=turned(AMP,a,X,Y,-.145f-(OUT)); box(ID,v(q.x-(HX),q.y-(HY),q.z-(HZ)),v(q.x+(HX),q.y+(HY),q.z+(HZ)),a,COL,SKIN); }
-      box(50,v(1.18f,.04f,3.15f),v(1.80f,.60f,3.44f),a,0x3f6f8c,1);
+      box(50,v(AMP.x-.31f,.04f,AMP.z-.145f),v(AMP.x+.31f,.60f,AMP.z+.145f),a,0x3f6f8c,1);
       FACE(51,0,.262f,.001f,.286f,.200f,.004f,0xf0e4c4,0) FACE(52,0,.262f,.002f,.281f,.195f,.0045f,0xc7a56c,11)     // cloth in its piping
       FACE(53,0,.525f,.002f,.286f,.050f,.004f,0xefe3c2,13)
       static const float at[2]={-.066f,.226f}; for (int i=0;i<2;i++) { V q=turned(AMP,a,at[i],.497f,-.1512f); onTop(54+i*2,9,v(q.x,q.y,q.z),v(.028f,.028f,.024f),a); }
       { V q=turned(AMP,a,-.160f,.497f,-.1512f); onTop(150,10,v(q.x,q.y,q.z),v(.034f,.016f+.012f,.014f),a); }
       for (int i=0;i<4;i++) { V q=turned(AMP,a,i&1?.296f:-.296f,i&2?.586f:.054f,-.134f); box(58,v(q.x-.016f,q.y-.016f,q.z-.014f),v(q.x+.016f,q.y+.016f,q.z+.014f),a,0xc3cbcc,0); }   // metal corners
+      for (int i=0;i<4;i++) { V q=turned(AMP,a,i&1?.25f:-.25f,.02f,i&2?.10f:-.10f); bar(58,v(q.x,0,q.z),v(q.x,.04f,q.z),.018f,0x342e3a); }                                        // rubber feet
       bar(155,turned(AMP,a,-.105f,.622f,0),turned(AMP,a,.105f,.622f,0),.0115f,0x5a3626);                                                                                         // handle
       for (int i=-1;i<=1;i+=2) { V q=turned(AMP,a,i*.112f,.612f,0); box(156,v(q.x-.018f,.600f,q.z-.013f),v(q.x+.018f,.628f,q.z+.013f),a,0xc3cbcc,0); }
       bar(157,turned(AMP,a,-.250f,.525f,-.150f),turned(AMP,a,-.250f,.525f,-.158f),.0130f,0xb9c3c6); bar(158,turned(AMP,a,-.250f,.525f,-.160f),turned(AMP,a,-.250f,.525f,-.205f),.0085f,0x342e3a);   // the lead, plugged in
-      V k[6]={turned(AMP,a,-.250f,.525f,-.205f),turned(AMP,a,-.252f,.505f,-.238f),turned(AMP,a,-.262f,.42f,-.252f),turned(AMP,a,-.292f,.24f,-.225f),turned(AMP,a,-.330f,.07f,-.180f),v(1.10f,.014f,3.13f)};
+      V k[6]={turned(AMP,a,-.250f,.525f,-.205f),turned(AMP,a,-.252f,.505f,-.238f),turned(AMP,a,-.262f,.42f,-.252f),turned(AMP,a,-.292f,.24f,-.225f),turned(AMP,a,-.330f,.07f,-.180f),v(1.28f,.014f,2.92f)};
       for (int i=0;i<5;i++) for (int m=0;m<4;m++) { V A0=k[i?i-1:0],A1=k[i],A2=k[i+1],A3=k[i<4?i+2:5]; V e[2]; for (int j=0;j<2;j++) { float t=(m+j)/4.f,t2=t*t,t3=t2*t; e[j]=mul(add(add(mul(A1,2),mul(sub(A2,A0),t)),add(mul(add(sub(mul(A0,2),mul(A1,5)),sub(mul(A2,4),A3)),t2),mul(add(sub(mul(A1,3),A0),sub(A3,mul(A2,3))),t3))),.5f); } bar(159,e[0],e[1],.0055f,0x5a3c34); }
     }
-    // the club's tape recorder, on the floor where the sun is
-    { V t=v(.235f,0,2.545f); float a=.05f;
+    // the club's tape recorder, in the sunlit foreground
+    { V t=v(.340f,0,2.520f); float a=.05f;
       #define ON(ID,X,Y,Z,HX,HY,HZ,COL,SKIN) { V q=turned(t,a,X,Y,Z); box(ID,v(q.x-(HX),q.y-(HY),q.z-(HZ)),v(q.x+(HX),q.y+(HY),q.z+(HZ)),a,COL,SKIN); }
       ON(160,0,.024f,0,.075f,.022f,.128f,0xe9dfc8,14) ON(161,0,.010f,0,.077f,.008f,.130f,0x5a4a48,0)
       for (int i=0;i<3;i++) ON(162+i,-.041f+.041f*i,.048f,-.104f,.0185f,.0055f,.0155f,i==1?0xe8944a:0x4a4350,15)
       bar(166,turned(t,a,-.058f,.040f,.126f),turned(t,a,-.058f,.036f,.156f),.0052f,0x5a4a48); bar(166,turned(t,a,.058f,.040f,.126f),turned(t,a,.058f,.036f,.156f),.0052f,0x5a4a48); bar(166,turned(t,a,-.058f,.036f,.156f),turned(t,a,.058f,.036f,.156f),.0068f,0x5a4a48);
       bar(167,turned(t,a,.079f,.030f,.060f),turned(t,a,.083f,.030f,.060f),.0130f,0x4a4350); }
-    V cab[9]={{1.10f,.014f,3.13f},{1.02f,.012f,3.05f},{.74f,.012f,3.08f},{.55f,.012f,3.22f},{.62f,.012f,3.38f},{.84f,.012f,3.36f},{.86f,.012f,3.18f},{.60f,.012f,2.93f},{.45f,.012f,2.80f}}; V last=cab[0]; for (int i=0;i<8;i++) for (int k=1;k<=6;k++) {      // a smooth curve through the points
+    V cab[9]={{1.28f,.014f,2.92f},{1.14f,.012f,2.84f},{.90f,.012f,2.86f},{.74f,.012f,3.02f},{.82f,.012f,3.18f},{1.02f,.012f,3.12f},{.98f,.012f,2.94f},{.72f,.012f,2.80f},{.56f,.012f,2.74f}}; V last=cab[0]; for (int i=0;i<8;i++) for (int k=1;k<=6;k++) {      // a smooth curve through the points
         V a=cab[i?i-1:0],b=cab[i],c=cab[i+1],d=cab[i<7?i+2:8]; float t=k/6.f,t2=t*t,t3=t2*t;
         V q=mul(add(add(mul(b,2),mul(sub(c,a),t)),add(mul(add(sub(mul(a,2),mul(b,5)),sub(mul(c,4),d)),t2),mul(add(sub(mul(b,3),a),sub(d,mul(c,3))),t3))),.5f); q.y=fmaxf(q.y,.012f); bar(159,last,q,.0075f,0x5a3c34); last=q; }
-    { V k[8]={{.60f,.012f,2.93f},{.45f,.012f,2.80f},{.43f,.012f,2.70f},{.50f,.012f,2.67f},{.52f,.014f,2.735f},{.44f,.020f,2.745f},{.375f,.018f,2.66f},{.330f,.024f,2.612f}};      // it thins, makes a loop and goes into the recorder
+    { V k[8]={{.72f,.012f,2.80f},{.56f,.012f,2.74f},{.535f,.012f,2.675f},{.605f,.012f,2.645f},{.625f,.014f,2.710f},{.545f,.020f,2.720f},{.480f,.018f,2.635f},{.435f,.024f,2.587f}};      // it thins, makes a loop and goes into the recorder
       for (int i=1;i<7;i++) for (int m=0;m<7;m++) { V A0=k[i-1],A1=k[i],A2=k[i+1],A3=k[i<6?i+2:7],e[2]; for (int j=0;j<2;j++) { float t=(m+j)/7.f,t2=t*t,t3=t2*t; e[j]=mul(add(add(mul(A1,2),mul(sub(A2,A0),t)),add(mul(add(sub(mul(A0,2),mul(A1,5)),sub(mul(A2,4),A3)),t2),mul(add(sub(mul(A1,3),A0),sub(A3,mul(A2,3))),t3))),.5f); } bar(159,e[0],e[1],AT==AT_TAPES?.0038f:.0060f,0x5a3c34); }
-      bar(168,v(.330f,.024f,2.612f),v(.317f,.026f,2.606f),.0062f,0x342e3a); }
-    if (NP>320) return 1;
+      bar(168,v(.435f,.024f,2.587f),v(.422f,.026f,2.581f),.0062f,0x342e3a); }
+    if (NP>1024) return 1;
     sunDir[0]=norm(v(.34f,1.f,.92f)); sunDir[1]=norm(v(1.f,.66f,.36f)); sunDir[2]=norm(v(1.f,.34f,.14f));
     size_t n=(size_t)W*H*SS*SS; A=malloc(n*12);B=malloc(n*12);C=malloc(n*12);D=malloc(n*12);ID=malloc(n*4);Z=malloc(n*4);N_=malloc(n*sizeof(V));
     pthread_t th[8]; for (long i=0;i<8;i++) pthread_create(&th[i],0,work,(void*)i); for (int i=0;i<8;i++) pthread_join(th[i],0);

@@ -1,0 +1,248 @@
+/// Player-declared goals, configurable five-axis musical compass (radar), and the transparent roadmap.
+namespace blunder
+
+/// How a player wants to learn a target song.
+@derive(std.Json, Copy, Eq)
+pub enum GoalMode { Chords, Melody, Both }
+
+pub fn GoalMode.label(m: GoalMode) -> str {
+    match m { .Chords => "Chords", .Melody => "Sheet music", .Both => "Chords & sheet" }
+}
+
+pub fn GoalMode.next(m: GoalMode, has_chords: bool, has_melody: bool) -> GoalMode {
+    if !has_melody { return .Chords }
+    if !has_chords { return .Melody }
+    match m { .Chords => .Melody, .Melody => .Both, .Both => .Chords }
+}
+
+/// A song pinned as a practice target, together with what the player wants from it.
+@derive(std.Json)
+pub struct TargetSong { slug: str, mode: GoalMode = .Chords }
+
+/// Configurable emphasis across five real musical axes (0 = off, 1 = steady, 2 = focus).
+/// Safe default emphasizes chords and changes with steady rhythm and reading.
+@derive(std.Json, Copy, Eq)
+pub struct Compass {
+    chords: u8 = 2
+    changes: u8 = 2
+    rhythm: u8 = 1
+    reading: u8 = 1
+    scales: u8 = 0
+}
+
+@derive(Copy, Eq)
+pub enum CompassPreset { Balanced, Songs, Reading, Jazz }
+
+pub const AXIS_NAMES: [str; 5] = ["Chords", "Changes", "Rhythm", "Reading", "Scales"]
+
+pub fn Compass.preset(p: CompassPreset) -> Compass {
+    match p {
+        .Balanced => Compass { chords: 2, changes: 2, rhythm: 1, reading: 1, scales: 0 }
+        .Songs => Compass { chords: 2, changes: 2, rhythm: 2, reading: 0, scales: 0 }
+        .Reading => Compass { chords: 1, changes: 1, rhythm: 1, reading: 2, scales: 0 }
+        .Jazz => Compass { chords: 2, changes: 2, rhythm: 2, reading: 1, scales: 1 }
+    }
+}
+
+pub fn Compass.axis(c: Compass, i: u64) -> u8 {
+    match i { 0 => c.chords, 1 => c.changes, 2 => c.rhythm, 3 => c.reading, _ => c.scales }
+}
+
+pub fn Compass.cycle(mut c: Compass, i: u64) {
+    let next = (c.axis(i) + 1) % 3
+    match i {
+        0 => c.chords = next
+        1 => c.changes = next
+        2 => c.rhythm = next
+        3 => c.reading = next
+        _ => c.scales = next
+    }
+}
+
+pub fn Compass.level_word(level: u8) -> str {
+    match level { 0 => "off", 1 => "steady", _ => "focus" }
+}
+
+/// Target radii (0..1) for drawing the emphasis polygon on the radar chart.
+pub fn Compass.weights(c: Compass) -> [f32; 5] {
+    let out: [f32; 5] = [0.0; 5]
+    for i in 0..5u64 {
+        out[i] = match c.axis(i) { 0 => 0.16, 1 => 0.56, _ => 0.96 }
+    }
+    out
+}
+
+/// Honest earned progress on each of the five musical axes (0..1), derived purely from real practice history.
+pub fn App.radar_scores(a: App) -> [f32; 5] {
+    let chords: f32 = 0.0
+    let changes: f32 = 0.0
+    let rhythm: f32 = 0.0
+    let reading: f32 = 0.0
+    let scales: f32 = 0.0
+    let seen_chords: Vec<str> = []
+    let seen_changes: Vec<str> = []
+    let seen_rhythm: Vec<str> = []
+    let seen_read: Vec<str> = []
+    let seen_scales: Vec<str> = []
+    // Count every skill touched in `done`, `known`, or `log`.
+    let all_ids: Vec<str> = []
+    for d in a.progress.done { if !all_ids.contains(d) { all_ids.push(d.clone()) } }
+    for k in a.progress.known { if !all_ids.contains(k) { all_ids.push(k.clone()) } }
+    for w in a.progress.log { if w.well && !all_ids.contains(w.id) { all_ids.push(w.id.clone()) } }
+    for id in all_ids {
+        let good = a.progress.good_days(id)
+        let weight: f32 = if good >= DAYS_TO_SOLID { 1.0 } else if good >= DAYS_TO_MOVE_ON { 0.7 } else if good >= 1 || a.progress.has(id) { 0.4 } else { 0.0 }
+        if weight == 0.0 { continue }
+        if id.starts_with("learn:") && !seen_chords.contains(id) { seen_chords.push(id.clone()); chords += weight }
+        else if id.starts_with("change:") && !seen_changes.contains(id) { seen_changes.push(id.clone()); changes += weight }
+        else if (id.starts_with("rhythm:") || id.starts_with("time:")) && !seen_rhythm.contains(id) { seen_rhythm.push(id.clone()); rhythm += weight }
+        else if id.starts_with("read:") && !seen_read.contains(id) { seen_read.push(id.clone()); reading += weight }
+        else if id.starts_with("scale:") && !seen_scales.contains(id) { seen_scales.push(id.clone()); scales += weight }
+    }
+    [
+        std.num.min(1.0, chords / 10.0),
+        std.num.min(1.0, changes / 10.0),
+        std.num.min(1.0, rhythm / 6.0),
+        std.num.min(1.0, reading / 10.0),
+        std.num.min(1.0, scales / 6.0),
+    ]
+}
+
+pub fn App.is_pinned(a: App, slug: str) -> bool {
+    for t in a.progress.targets { if t.slug == slug { return true } }
+    false
+}
+
+pub fn App.song_goal(a: App, slug: str) -> GoalMode {
+    for t in a.progress.targets { if t.slug == slug { return t.mode } }
+    if a.song_ix(slug) is .Some(i) { return a.default_goal_mode(i) }
+    .Chords
+}
+
+priv fn App.default_goal_mode(a: App, i: u64) -> GoalMode {
+    let song = a.songs[i].song
+    let has_chords = !song.hits.is_empty()
+    let has_melody = !song.tones.is_empty()
+    if !has_chords && has_melody { return .Melody }
+    if has_melody && a.progress.compass.reading == 2 && a.progress.compass.chords < 2 { return .Melody }
+    .Chords
+}
+
+pub fn App.active_goal_mode(a: App, i: u64) -> GoalMode {
+    let song = a.songs[i].song
+    let raw = a.song_goal(a.songs[i].slug)
+    if song.tones.is_empty() { return .Chords }
+    if song.hits.is_empty() { return .Melody }
+    raw
+}
+
+/// Pins a song as a target (or moves it to the front if already pinned) and updates today's plan.
+pub fn App.pin_song(mut a: App, slug: str) {
+    let mode = a.song_goal(slug)
+    let kept: Vec<TargetSong> = [TargetSong { slug: slug.clone(), mode }]
+    for t in a.progress.targets { if t.slug != slug { kept.push(t.clone()) } }
+    a.progress.targets = move kept
+    a.progress.song = slug.clone()
+    a.plan_day()
+}
+
+pub fn App.unpin_song(mut a: App, slug: str) {
+    let kept: Vec<TargetSong> = []
+    for t in a.progress.targets { if t.slug != slug { kept.push(t.clone()) } }
+    a.progress.targets = move kept
+    if a.progress.song == slug {
+        a.progress.song = if !a.progress.targets.is_empty() { a.progress.targets[0].slug.clone() } else { "" }
+    }
+    a.plan_day()
+}
+
+pub fn App.cycle_song_goal(mut a: App, slug: str) {
+    let .Some(i) = a.song_ix(slug) else { return }
+    let song = a.songs[i].song
+    let next = a.song_goal(slug).next(!song.hits.is_empty(), !song.tones.is_empty())
+    let found = false
+    for k in 0..a.progress.targets.len() {
+        if a.progress.targets[k].slug == slug { a.progress.targets[k].mode = next; found = true; break }
+    }
+    if !found { a.progress.targets.push(TargetSong { slug: slug.clone(), mode: next }); a.progress.song = slug.clone() }
+    a.plan_day()
+}
+
+/// Marks a skill as already mastered so experienced players never have to grind basics.
+pub fn App.mark_known(mut a: App, id: str) {
+    let _ = a.progress.finish(id)
+    if !a.progress.known.contains(id) { a.progress.known.push(id.clone()) }
+    if skill_of(id) is .Some(s) {
+        if s is .Change(x, y) {
+            for c in [x, y] {
+                let cid = Step.Learn(c).id()
+                let _ = a.progress.finish(cid)
+                if !a.progress.known.contains(cid) { a.progress.known.push(cid) }
+            }
+        }
+    }
+    a.plan_day()
+}
+
+/// The steps needed to learn `song` under `mode` (chords, sheet music, or both).
+pub fn road_for(song: Song, slug: str, mode: GoalMode) -> Vec<Step> {
+    let out: Vec<Step> = []
+    if mode == .Chords || mode == .Both {
+        for s in road(song) { out.push(s.clone()) }
+    }
+    if mode == .Melody || mode == .Both {
+        let lines = tune_lines(song)
+        for i in 0..lines.len() { out.push(.Read(slug.clone(), i)) }
+    }
+    out
+}
+
+/// Whether the player has finished learning song `i` under its chosen goal mode.
+pub fn App.song_goal_done(a: App, i: u64) -> bool {
+    let slug = a.songs[i].slug
+    let mode = a.active_goal_mode(i)
+    let chords_done = a.progress.good_days("play:$slug:") >= DAYS_TO_MOVE_ON
+    let melody_done = a.knows_tune(i)
+    match mode {
+        .Chords => chords_done
+        .Melody => melody_done
+        .Both => chords_done && melody_done
+    }
+}
+
+/// The concrete roadmap for the active goal, including the finishing song step(s)
+/// and any enabled scales on the Compass.
+pub fn App.roadmap(a: App) -> Vec<Step> {
+    let out: Vec<Step> = []
+    if a.daily_song() is .Some(i) {
+        let e = a.songs[i]
+        let mode = a.active_goal_mode(i)
+        out = road_for(e.song, e.slug, mode)
+        if a.progress.compass.scales > 0 {
+            for sc in 0..SCALES.len {
+                if a.progress.good_days(Step.Scale(sc).id()) < DAYS_TO_SOLID { out.push(.Scale(sc)); break }
+            }
+        }
+        if mode == .Chords || mode == .Both {
+            out.push(.Song(e.slug.clone(), false))
+            out.push(.Song(e.slug.clone(), true))
+        } else {
+            out.push(.Song(e.slug.clone(), false))
+        }
+        return out
+    }
+    out = a.instrument.first_steps()
+    if a.progress.compass.scales > 0 { out.push(.Scale(0)) }
+    out
+}
+
+/// How many steps on the current roadmap are solid (or completed), out of the total.
+pub fn App.roadmap_progress(a: App) -> (u64, u64) {
+    let steps = a.roadmap()
+    let solid: u64 = 0
+    for s in steps {
+        let ok = if s is .Song(_, _) { a.did(s) } else { a.progress.good_days(s.skill()) >= DAYS_TO_SOLID }
+        if ok { solid += 1 }
+    }
+    (solid, steps.len())
+}

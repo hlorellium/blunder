@@ -65,7 +65,7 @@ pub fn Heard.trace(h: Heard, file: str, at_ms: u64) -> StrumTrace {
 }
 
 pub fn StrumTrace.restore(t: StrumTrace) -> Option<Heard> {
-    if t.version != 1 || t.strings.len() != 6 || t.levels.len() != NOTES { return .None }
+    if t.version != 1 || t.strings.len() != 6 || t.levels.len() > NOTES { return .None }
     let .Some(chord) = chord_of(t.target) else { return .None }
     let c = shape(chord, t.easy)
     if t.expected.len() != 6 || t.spare.len() != 6 { return .None }
@@ -75,7 +75,7 @@ pub fn StrumTrace.restore(t: StrumTrace) -> Option<Heard> {
         l.candidate = chord_of(key)
         if l.candidate is .None { return .None }
     }
-    for i in 0..NOTES { l.levels[i] = t.levels[i] }
+    for i in 0..t.levels.len() { l.levels[i] = t.levels[i] }
     let h = Heard { strum: t.strum, chord, easy: t.easy, listening: l, recognized: t.recognized }
     for s in 0..6u64 {
         // String hypotheses were measured against this particular voicing.

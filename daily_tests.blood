@@ -288,19 +288,19 @@ test "the song being played stays the same when its file changes" {
     provide { std.sys.MemFs } {
         load_songs("/h")?
         let a = App.new("/h", load_songs("/h")?, Progress { done: [], best: [] }, .Listening)
-        a.play.song = 1
+        a.play.song = 2
         a.screen = .Song
-        let bars = a.songs[1].song.bars.len()
-        std.sys.write_text("/h/songs/2-when-the-saints.song", "Em\n")?
-        std.sys.write_text("/h/songs/0-new.song", "Em\n")?
+        let bars = a.songs[2].song.bars.len()
+        std.sys.write_text("/h/songs/03-when-the-saints.song", "Em\n")?
+        std.sys.write_text("/h/songs/00-new.song", "Em\n")?
         a.refresh_songs()
-        assert a.songs.len() == 4 && a.songs[a.play.song].slug == "2-when-the-saints" && a.songs[a.play.song].song.bars.len() == bars
-        std.sys.Fs.remove("/h/songs/2-when-the-saints.song")?
+        assert a.songs.len() == STARTER_SONGS.len + 1 && a.songs[a.play.song].slug == "03-when-the-saints" && a.songs[a.play.song].song.bars.len() == bars
+        std.sys.Fs.remove("/h/songs/03-when-the-saints.song")?
         a.refresh_songs()
-        assert a.songs[a.play.song].slug == "2-when-the-saints" && a.songs[a.play.song].song.bars.len() == bars
+        assert a.songs[a.play.song].slug == "03-when-the-saints" && a.songs[a.play.song].song.bars.len() == bars
         a.screen = .Home
         a.refresh_songs()
-        assert a.songs.len() == 3
+        assert a.songs.len() == STARTER_SONGS.len
     }
 }
 
@@ -308,4 +308,64 @@ test "the path teaches each strum a song uses" {
     let ids: Vec<str> = []
     for s in road(parse_song("strum: D-D-D-D-\n[Verse]\nEm | Am\n[Chorus]\nstrum: D-D-DUD-\nEm\n")?) { ids.push(s.id()) }
     assert ids.contains("rhythm:0") && ids.contains("rhythm:1")
+}
+
+test "brand-new daily chords use two blocked sets with a micro-rest, then one set once started" {
+    let a = player()?
+    a.progress.plan.tuned = true
+    // Skip Again (part 0) to open Work (part 1: learn:D, 0 good days).
+    a.progress.plan.parts[0].done = true
+    a.go_on()
+    assert a.screen == .Learn && a.lesson.goal == STRUMS_TO_PASS * 2
+    a.lesson.string = 6
+    let clean = Judgement { kind: .Guitar, chord: a.lesson.chord, easy: a.easy, verdict: .Clean, reason: .Recognized }
+    for i in 1..=STRUMS_TO_PASS {
+        clean.strum = i
+        a.lesson.take(clean, [])
+    }
+    assert !a.lesson.done && a.lesson.strums == STRUMS_TO_PASS && a.lesson.rest == MICRO_REST
+    // Strumming again clears the rest and finishes the second set.
+    for i in STRUMS_TO_PASS + 1..=STRUMS_TO_PASS * 2 {
+        clean.strum = i
+        a.lesson.take(clean, [])
+    }
+    assert a.lesson.done && a.lesson.rest == 0.0
+    // On Day 2 (1 good day), the same Work chord only needs one 4-strum set.
+    a.went_well("learn:D")
+    a.see_day(101)
+    a.progress.plan.tuned = true
+    a.progress.plan.parts[0].done = true
+    a.go_on()
+    assert a.screen == .Learn && a.lesson.goal == STRUMS_TO_PASS
+}
+
+test "drill micro-rest pauses the pace timer between sets without blocking strums" {
+    let d = Drill { a: 0, b: 1 }
+    let j = Judgement { kind: .Guitar, chord: 0, easy: false, verdict: .Clean, reason: .Recognized }
+    for i in 0..=CHANGES_TO_PASS {
+        j.strum = i + 1
+        j.chord = d.now()
+        d.tick(0.5)
+        let done = d.take(j)
+        if i == CHANGES_TO_PASS { assert done && d.rest == MICRO_REST }
+    }
+    // Taking the full micro-rest resets set_secs so pace isn't penalized for a short break.
+    d.tick(MICRO_REST)
+    assert d.set_secs == 0.0 && d.rest == 0.0
+    // Strumming early clears an active rest immediately without losing elapsed time.
+    d.rest = MICRO_REST
+    d.tick(2.0)
+    j.strum = 99
+    j.chord = d.now()
+    let _ = d.take(j)
+    assert d.rest == 0.0 && (d.set_secs - 2.0).abs() < 0.01
+}
+
+test "play more appends a structured extra block after the day is over" {
+    let a = player()?
+    let _ = play_day(mut a, 100, true)
+    assert a.daily.day_over && a.progress.plan.parts.len() == 3
+    a.play_more()
+    assert !a.daily.day_over && a.daily.active && a.progress.plan.parts.len() == 5
+    assert a.progress.plan.parts[4].id == "play:2-four:"
 }

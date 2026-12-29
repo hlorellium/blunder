@@ -20,12 +20,13 @@ pub fn Ear.listen(e: Ear) -> Listening {
 /// the shape is tested at its open pitch, even when the exercise allows it.
 pub fn Ear.heard_shape(e: Ear, c: Chord) -> Heard {
     let l = e.listen()
-    let h = Heard { strum: e.strums, easy: e.easy, listening: l }
+    let h = Heard { kind: c.kind, strum: e.strums, easy: e.easy, listening: l }
     if !l.enough || e.engine == .Chroma { return h }
     let voices = e.voices(c)
     let rings = e.notes.strings_capo(c, l.capo)
-    for s in 0..6u64 {
-        let midi = (c.note(s) ?? TUNING[s]) + l.capo
+    let count = c.kind.count()
+    for s in 0..count {
+        let midi = (c.note(s) ?? c.kind.open_note(s)) + l.capo
         if !e.notes.reaches(midi) { continue }
         let strength = l.at(midi)
         let v = voices[s]
@@ -40,7 +41,7 @@ pub fn Ear.heard_shape(e: Ear, c: Chord) -> Heard {
             continue
         }
         let octave = false
-        for t in 0..6u64 {
+        for t in 0..count {
             if c.note(t) == .Some(m - 12) || c.note(t) == .Some(m - 24) { octave = true }
         }
         let threshold = e.profile.faint(s)
@@ -68,7 +69,7 @@ pub fn Ear.heard_shape(e: Ear, c: Chord) -> Heard {
 }
 
 pub fn Ear.heard(e: Ear, ix: u64, recognized: bool) -> Heard {
-    let h = e.heard_shape(shape(ix, e.easy))
+    let h = e.heard_shape(shape_for(e.instrument, ix, e.easy))
     h.chord = ix
     h.recognized = recognized
     h

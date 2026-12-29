@@ -1,0 +1,55 @@
+/// Scale practice: the 3D neck shows each note up and down the scale, listening note by note,
+/// with a direct bridge to jamming over the matching chord vamp on the Amp.
+namespace blunder
+
+pub fn draw_scale(a: App, mut v: ui.View<Msg>) {
+    let sc = a.scale
+    let spec = SCALES[sc.scale]
+    let up = scale_notes(a.instrument, sc.scale)
+    let total = sc.notes.len()
+    let phase = if sc.done { "DONE" }
+        else if sc.at < up.len() { "ASCENDING  ·  ${sc.at + 1} OF $total" }
+        else { "DESCENDING  ·  ${sc.at + 1} OF $total" }
+    let head = if sc.done { "Clean run of ${spec.name}!" }
+        else if sc.current() is .Some(n) {
+            let (s, f) = a.instrument.place(n)
+            let where = if f == 0 { "${a.instrument.string_name(s)} string, open" } else { "${a.instrument.string_name(s)} string, fret $f" }
+            "Play ${note_name(n)}  —  $where"
+        } else { spec.name.clone() }
+    let (hint, color) = if sc.done { (spec.tip.clone(), c_good()) }
+        else if !a.mic.active() { mic_line(a.mic) }
+        else if sc.wrong is .Some(w) { ("Heard ${note_with_octave(w)}. Find the highlighted fret.", c_amber()) }
+        else { (spec.tip.clone(), c_muted()) }
+    at_the_neck(a, mut v, { mut v =>
+        note(mut v, "note", std.num.min(600.0, v.width() / grown(v.width(), v.height()) - 330.0), -0.6) { mut n =>
+            n.line(phase, 15.0, .Pencil, c_ink_dim())
+            n.line(head, 26.0, .Marker, c_ink())
+            n.line(hint, 18.0, .Marker, on_paper(color))
+            // Show the ascending notes as clickable reference cells.
+            let active_note = sc.current()
+            for i in 0..up.len() {
+                n.beside_if(i > 0)
+                let cur = active_note == .Some(up[i])
+                let passed = sc.done || sc.at > i
+                let col = if cur { club_blue() } else if passed { c_ink_green() } else { c_ink_dim() }
+                n.cell(note_name(up[i]), 36.0, 16.0, col, cur)
+            }
+            if !a.note.is_empty() { n.line(a.note, 16.0, .Pencil, c_ink_dim()) }
+        }
+        v.space()
+        paper_btn(mut v, "hear", "▶ Hear note", false, -0.6, .HearIt)
+        paper_btn(mut v, "jam", "Jam over vamp →", false, 0.4, .JamScale(sc.scale))
+        paper_ways(a, mut v, sc.done)
+    }, { mut v =>
+        listening_slip(a, mut v, a.instrument.default_chord())
+        if a.neck.options { draw_options(a, mut v); return }
+        note(mut v, "scales", 212.0, 0.8) { mut n =>
+            n.line("Scales", 15.0, .Pencil, c_ink_dim())
+            for i in 0..SCALES.len {
+                let done = a.progress.has(Step.Scale(i).id())
+                let lbl = if done { "✓ ${SCALES[i].name}" } else { SCALES[i].name.clone() }
+                n.choice(lbl, 184.0, 15.5, i == sc.scale, .Open(.Scale(i)))
+            }
+        }
+    }, { mut v => chalk_name(mut v, spec.name, "scale", { mut v => neck_back(a, mut v) }) })
+}

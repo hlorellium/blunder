@@ -12,7 +12,8 @@ pub enum Reason { Recognized, StringFault, OtherChord, OpenStrings, Unclear }
 
 @derive(Copy)
 pub struct Judgement {
-    /// Which of the ear's strums this is, and the chord that was asked for when it began.
+    /// Which instrument, strum, and chord were asked for when this began.
+    kind: Strings = .Guitar
     strum: u64 = 0
     chord: u64 = 0
     easy: bool = false
@@ -51,9 +52,9 @@ pub fn Judge.refine(mut j: Judge, ear: Ear) -> bool {
 /// Judge the entire assessment. A teacher can change or suppress the tip
 /// without changing the grade. A weak string remains advisory.
 pub fn Heard.judgement(h: Heard) -> Judgement {
-    let a = h.compare(shape(h.chord, h.easy))
+    let a = h.compare(shape_for(h.kind, h.chord, h.easy))
     let (verdict, reason) = a.grade()
-    Judgement { strum: h.strum, chord: h.chord, easy: h.easy, assessment: a, verdict, reason }
+    Judgement { kind: h.kind, strum: h.strum, chord: h.chord, easy: h.easy, assessment: a, verdict, reason }
 }
 
 pub fn Assessment.grade(a: Assessment) -> (Verdict, Reason) {

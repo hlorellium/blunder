@@ -1,0 +1,95 @@
+namespace blunder
+
+test "all 12 built-in starter songs parse cleanly with exact melody bars and guitar+uke chords" {
+    assert STARTER_SONGS.len == 12
+    for (_, text) in STARTER_SONGS {
+        let song = parse_song(text)?
+        assert !song.title.is_empty() && !song.bars.is_empty() && !song.hits.is_empty()
+        for c in song.chords() {
+            assert shape_for(.Guitar, c, false).strings_used() >= 3
+            assert shape_for(.HighG, c, false).strings_used() == 4
+        }
+        if !song.tones.is_empty() {
+            let sums: Vec<f32> = Vec.filled(song.bars.len(), 0.0)
+            for t in song.tones { sums[t.bar] = sums[t.bar] + t.beats }
+            for b in 0..song.bars.len() {
+                if sums[b] > 0.0 { assert (sums[b] - song.meter.beats).abs() < 0.01 }
+            }
+        }
+    }
+}
+
+test "restore starter songs adds missing songs without duplicating existing titles" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h/songs")?
+        std.sys.write_text("/h/songs/1-drunken-sailor.song", SAILOR)?
+        std.sys.write_text("/h/songs/3-ode-to-joy.song", ODE)?
+        let added = restore_starter_songs("/h")?
+        assert added == STARTER_SONGS.len - 2
+        assert load_songs("/h")?.len() == STARTER_SONGS.len
+        assert restore_starter_songs("/h")? == 0
+    }
+}
+
+test "pinned target songs and melody goals shape the roadmap and daily plan" {
+    provide { std.sys.MemFs } {
+        let songs = load_songs("/h")?
+        let a = App.new("/h", move songs, Progress {}, .Listening)
+        a.see_day(100)
+        // Pin Ode to Joy in Sheet music mode.
+        a.pin_song("02-ode-to-joy")
+        a.cycle_song_goal("02-ode-to-joy")
+        assert a.song_goal("02-ode-to-joy") == .Melody
+        assert a.daily_song() == a.song_ix("02-ode-to-joy")
+        assert a.progress.plan.parts[0].id == "read:02-ode-to-joy:0"
+        assert a.progress.plan.parts[1].id == "tune:02-ode-to-joy:"
+        // Step.Read round-trips through skill_of.
+        assert skill_of("read:02-ode-to-joy:2") is .Some(s) && s.id() == "read:02-ode-to-joy:2"
+        // Opening a Read step jumps to Reading on that song.
+        a.open(.Read("02-ode-to-joy", 0))
+        assert a.screen == .Reading && a.songs[a.play.song].slug == "02-ode-to-joy"
+    }
+}
+
+test "compass radar reflects real progress and marking skills known skips basics" {
+    provide { std.sys.MemFs } {
+        let songs = load_songs("/h")?
+        let a = App.new("/h", move songs, Progress {}, .Listening)
+        a.see_day(100)
+        let start = a.radar_scores()
+        assert start[0] == 0.0 && start[3] == 0.0
+        // Pin the jazz etude and mark its first chord already known.
+        a.pin_song("12-autumn-turnaround")
+        let first_skill = a.roadmap()[0].skill()
+        a.mark_known(first_skill)
+        assert a.progress.good_days(first_skill) == DAYS_TO_SOLID
+        assert a.progress.day_number(100) == 1
+        assert a.radar_scores()[0] > 0.0
+        // Daily plan immediately moves past the marked skill.
+        assert a.progress.plan.parts[0].id != first_skill
+        // Compass cycling and presets persist cleanly.
+        a.progress.compass.cycle(4)
+        assert a.progress.compass.scales == 1
+        a.progress.compass = Compass.preset(.Jazz)
+        assert a.progress.compass.scales == 1 && a.progress.compass.rhythm == 2
+        save_progress("/h", a.progress)?
+        let loaded = load_progress("/h")
+        assert loaded.compass == Compass.preset(.Jazz) && loaded.targets.len() == 1 && loaded.known.contains(first_skill)
+    }
+}
+
+test "path notebook renders cleanly on the club table" {
+    provide { std.sys.MemFs } {
+        let songs = load_songs("/h")?
+        let a = App.new("/h", move songs, Progress {}, .Listening)
+        a.see_day(100)
+        a.home_tab = .Path
+        a.arrive()
+        assert a.station() == .Table
+        let app = Pressed { a: move a }
+        let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+        let sh = ui.FakeShell {}
+        let text = ui.OutlineText {}
+        for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    }
+}

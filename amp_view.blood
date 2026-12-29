@@ -105,12 +105,28 @@ priv fn jam_strip(a: App, mut v: ui.View<Msg>, shown: u64) {
         sheet(mut v, "strip", 0, k, .None) { mut v, p =>
             p.tape(mut v, "tape-l", -17.0, 19.0, 80.0, -8.0, 26.0)
             p.tape(mut v, "tape-r", k.w - 82.0, -7.0, k.w + 15.0, 17.0, 26.0)
-            let n = shape(shown, a.easy).fingers_used()
+            let n = shape_for(a.instrument, shown, a.easy).fingers_used()
             p.write_mid(mut v, "now", chord_name(shown), 112.0, 27.0, 180.0, 50.0, .Marker, club_blue())
-            p.write_mid(mut v, "version", if has_easy(shown) { version_name(shown, a.easy) } else { "$n ${if n == 1 { "finger" } else { "fingers" }}" }, 112.0, 76.0, 190.0, 16.0, .Pencil, c_ink())
-            p.write_mid(mut v, "tip", if a.note != "" { a.note.clone() } else { "Play anything. The hand follows you. Or pick a chord to see it:" }, 560.0, 22.0, 680.0, 18.0, .Pencil, c_ink_dim())
-            for i in 0..BASICS { p.press_mid(mut v, "chord$i", chord_name(i), 262.0 + i.to_f32() * 74.0, 66.0, 28.0, .Marker, c_ink(), shown == i, .JamChord(i)) }
-            if has_easy(shown) { p.press_mid(mut v, "other", "→ ${other_version(shown, a.easy)}", 112.0, 97.0, 15.0, .Marker, c_ink_dim(), false, .SetEasy(!a.easy)) }
+            p.write_mid(mut v, "version", if has_easy_for(a.instrument, shown) { version_name(shown, a.easy) } else { "$n ${if n == 1 { "finger" } else { "fingers" }}" }, 112.0, 76.0, 190.0, 16.0, .Pencil, c_ink())
+            for v_ix in 0..VAMPS.len {
+                let on = a.jam.vamp == v_ix
+                p.press(mut v, "vamp$v_ix", VAMPS[v_ix].name, 238.0 + v_ix.to_f32() * 72.0, 18.0, 16.0, .Marker, if on { club_blue() } else { c_ink_dim() }, on, .JamVamp(v_ix))
+            }
+            if a.jam.scale is .Some(sc) {
+                p.press(mut v, "sc-hint", "Scale: ${SCALES[sc].name}", 625.0, 18.0, 15.5, .Pencil, club_blue(), false, .Open(.Scale(sc)))
+            } else {
+                let _ = p.write(mut v, "tip", if a.note != "" { a.note.clone() } else if a.jam.vamp > 0 { "4-bar vamp — play along or solo" } else { "Play anything, or pick a chord:" }, 625.0, 20.0, 278.0, 15.5, .Pencil, c_ink_dim())
+            }
+            if a.jam.vamp > 0 {
+                let prog = VAMPS[a.jam.vamp].chords
+                for b in 0..4u64 {
+                    let active = a.jam.bar == b
+                    p.press_mid(mut v, "bar$b", chord_name(prog[b]), 316.0 + b.to_f32() * 142.0, 66.0, 28.0, .Marker, if active { club_blue() } else { c_ink() }, active, .JamChord(prog[b]))
+                }
+            } else {
+                for i in 0..BASICS { p.press_mid(mut v, "chord$i", chord_name(i), 262.0 + i.to_f32() * 74.0, 66.0, 28.0, .Marker, c_ink(), shown == i, .JamChord(i)) }
+            }
+            if has_easy_for(a.instrument, shown) { p.press_mid(mut v, "other", "→ ${other_version(shown, a.easy)}", 112.0, 97.0, 15.0, .Marker, c_ink_dim(), false, .SetEasy(!a.easy)) }
         }
     }
 }

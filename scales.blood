@@ -1,0 +1,108 @@
+/// Scales and fretboard fluency: six musical scales playable in open position on both
+/// guitar and high-G ukulele, paired with matching chord vamps on the Jam amp.
+namespace blunder
+
+pub struct ScaleSpec {
+    slug: str
+    name: str
+    tip: str
+    guitar_root: i64
+    uke_root: i64
+    /// Index into `VAMPS` on the Jam amp for playing this scale over real changes.
+    vamp: u64
+}
+
+pub const SCALES: [ScaleSpec; 6] = [
+    ScaleSpec { slug: "c-major", name: "C Major", tip: "The home scale of C. Plays cleanly over C, Am, F and G.", guitar_root: 48, uke_root: 60, vamp: 1 },
+    ScaleSpec { slug: "c-pentatonic", name: "C Major Pentatonic", tip: "Five bright notes with no wrong turns over C, G, Am and F.", guitar_root: 48, uke_root: 60, vamp: 1 },
+    ScaleSpec { slug: "e-minor-pentatonic", name: "E Minor Pentatonic", tip: "The backbone of folk, blues and rock solos over Em and D.", guitar_root: 52, uke_root: 64, vamp: 2 },
+    ScaleSpec { slug: "d-minor-pentatonic", name: "D Minor Pentatonic", tip: "Warm minor pentatonic in open position. Great for modal riffs.", guitar_root: 50, uke_root: 62, vamp: 4 },
+    ScaleSpec { slug: "d-dorian", name: "D Dorian", tip: "The jazz and Celtic minor sound. Fits smoothly over Dm7 → G7 → Cmaj7.", guitar_root: 50, uke_root: 62, vamp: 4 },
+    ScaleSpec { slug: "c-blues", name: "C Blues", tip: "Adds the flat-five blue note for swing and blues phrasing.", guitar_root: 48, uke_root: 60, vamp: 3 },
+]
+
+pub fn scale_index(slug: str) -> Option<u64> {
+    for i in 0..SCALES.len { if SCALES[i].slug == slug { return .Some(i) } }
+    .None
+}
+
+pub fn scale_intervals(ix: u64) -> Vec<i64> {
+    match ix {
+        0 => [0, 2, 4, 5, 7, 9, 11, 12]
+        1 => [0, 2, 4, 7, 9, 12]
+        2 => [0, 3, 5, 7, 10, 12]
+        3 => [0, 3, 5, 7, 10, 12]
+        4 => [0, 2, 3, 5, 7, 9, 10, 12]
+        _ => [0, 3, 5, 6, 7, 10, 12]
+    }
+}
+
+/// Ascending MIDI notes of scale `ix` on instrument `kind` (one full octave within frets 0–7).
+pub fn scale_notes(kind: Strings, ix: u64) -> Vec<i64> {
+    let spec = SCALES[std.num.min(ix, SCALES.len - 1)]
+    let root = if kind == .HighG { spec.uke_root } else { spec.guitar_root }
+    let out: Vec<i64> = []
+    for iv in scale_intervals(ix) { out.push(root + iv) }
+    out
+}
+
+/// Full up-and-down practice run: ascending to the octave, then descending back to the root.
+pub fn scale_run(kind: Strings, ix: u64) -> Vec<i64> {
+    let up = scale_notes(kind, ix)
+    let out = up.clone()
+    let i = up.len()
+    while i >= 2 {
+        i -= 1
+        out.push(up[i - 1])
+    }
+    out
+}
+
+pub struct ScaleState {
+    scale: u64 = 0
+    notes: Vec<i64> = []
+    at: u64 = 0
+    held: u64 = 0
+    seen_strums: u64 = 0
+    wrong: Option<i64> = .None
+    wrong_ticks: u64 = 0
+    done: bool = false
+}
+
+pub fn ScaleState.new(kind: Strings, ix: u64, ear: Ear) -> ScaleState {
+    let s = std.num.min(ix, SCALES.len - 1)
+    ScaleState { scale: s, notes: scale_run(kind, s), seen_strums: ear.strums }
+}
+
+pub fn ScaleState.current(s: ScaleState) -> Option<i64> {
+    if s.done || s.at >= s.notes.len() { .None } else { .Some(s.notes[s.at]) }
+}
+
+/// Advances when the target note rings cleanly. Returns true on each newly hit note.
+pub fn ScaleState.tick(mut s: ScaleState, ear: Ear, readings: u64) -> bool {
+    if s.done || readings == 0 || s.at >= s.notes.len() { return false }
+    if ear.strums <= s.seen_strums && s.at > 0 && s.notes[s.at] == s.notes[s.at - 1] { return false }
+    let want = s.notes[s.at]
+    if ear.level >= ear.quiet() && ear.clarity >= 0.78 && ear.pitch is .Some(p) {
+        if (p - want.to_f32()).abs() < 0.45 {
+            s.wrong = .None
+            s.wrong_ticks = 0
+            s.held += readings
+            if s.held >= SURE {
+                s.at += 1
+                s.held = 0
+                s.seen_strums = ear.strums
+                if s.at >= s.notes.len() { s.done = true }
+                return true
+            }
+            return false
+        }
+        s.held = 0
+        s.wrong_ticks += readings
+        if s.wrong_ticks >= 6 { s.wrong = .Some(std.f32.floor(p + 0.5).to_i64()) }
+    } else {
+        s.held = 0
+        s.wrong_ticks = 0
+    }
+    false
+}

@@ -1,0 +1,219 @@
+/// Built-in public-domain songs and etudes spanning beginner chords, waltzes, 6/8 ballads,
+/// graded sheet-music reading, blues shuffle, and jazz ii-V-I voicings.
+/// Every song works natively on both guitar and high-G ukulele.
+namespace blunder
+
+pub const AMAZING_GRACE: str = """
+title: Amazing Grace
+artist: Traditional
+key: C
+time: 3/4
+bpm: 78
+strum: D-D-D-
+
+[Verse]
+C | C | F | C
+> Amazing | grace, how | sweet the | sound,
+* C4h E4 | G4h E4 | A4h F4 | G4h E4
+C | C | G | G
+> that saved a | wretch like | me. |
+* C4h E4 | G4h E4 | D4h B3 | D4h R
+C | C | F | C
+> I once was | lost, but | now am | found,
+* C4h E4 | G4h E4 | A4h F4 | G4h E4
+Am | G | C | C
+> was blind, but | now I | see. |
+* E4h C4 | D4h B3 | C4h C4 | C4h R
+"""
+
+pub const AULD_LANG_SYNE: str = """
+title: Auld Lang Syne
+artist: Scottish Traditional
+key: C
+bpm: 84
+strum: D-DU-UDU
+
+[Verse]
+C | G | Am | F
+> Should auld ac- | quaintance be for- | got, and | never
+* C4h C4 E4 | D4h B3 D4 | E4h C4 E4 | A4h A4 R
+C | G | C | C
+> brought to | mind? | |
+* G4h E4 C4 | D4h B3 D4 | C4h C4 R | C4h Rh
+
+[Chorus]
+C | G | Am | F
+> For auld lang | syne, my | dear, for | auld lang
+* G4h E4 C4 | D4h B3 D4 | E4h C4 A3 | A4h F4 R
+C | G | C | C
+> syne, we'll | take a cup o' | kindness | yet.
+* G4h E4 C4 | D4h B3 D4 | C4h C4 R | C4h Rh
+"""
+
+pub const SCARBOROUGH: str = """
+title: Scarborough Fair
+artist: English Traditional
+key: Am
+time: 3/4
+bpm: 86
+strum: D-D-UD
+
+[Verse]
+Am | Am | G | Am
+> Are you | going to | Scarborough | Fair?
+* A3h A3 | E4h E4 | B3d C4e B3 | A3h R
+C | Am | C D | Am
+> Parsley, | sage, rose- | mary and | thyme.
+* E4 G4 A4 | A4h G4 | E4 F#4 D4 | E4h R
+Am | C | C G | Am
+> Re- | member me to | one who lives | there,
+* A4h A4 | G4h E4 | D4 C4 B3 | A3h R
+Am | G | Am | Am
+> she once was a | true love of | mine. |
+* A3h E4 | D4 C4 B3 | A3h A3 | A3h R
+"""
+
+pub const RISING_SUN: str = """
+title: House of the Rising Sun
+artist: Traditional
+key: Am
+time: 6/8
+bpm: 72
+strum: D--D-U
+
+[Verse]
+Am | C | D | F
+> There is a | house in | New Or- | leans,
+* A3e C4e E4e A4d | G4e E4e C4e G4d | F#4e D4e A3e D4d | F4e A4e F4e C4d
+Am | C | E7 | E7
+> they call the | Rising | Sun. |
+* A3e C4e E4e A4d | G4e E4e C4e G4d | E4d B3d | E4d Rd
+Am | C | D | F
+> And it's been the | ruin of | many a poor | boy,
+* A3e C4e E4e A4d | G4e E4e C4e G4d | F#4e D4e A3e D4d | F4e A4e F4e C4d
+Am | E7 | Am | E7
+> and God, I | know I'm | one. |
+* E4e C4e A3e E4d | E4e D4e B3e G#3d | A3d A3d | E4d Rd
+"""
+
+pub const GREENSLEEVES: str = """
+title: Greensleeves
+artist: Traditional
+key: Am
+time: 6/8
+bpm: 68
+strum: D--D--
+
+[Verse]
+Am | G | F | E7
+> Alas my | love, you | do me | wrong,
+* C4d D4e E4e F4e | G4d F4e E4e D4e | C4d A3e B3e C4e | B3d G#3e B3e E4e
+Am | G | E7 | Am
+> to cast me | off dis- | courte- | ously.
+* C4d D4e E4e F4e | G4d F4e E4e D4e | C4e B3e A3e G#3e F#3e G#3e | A3d A3d
+
+[Chorus]
+C | G | F | E7
+> Greensleeves was | all my | joy, |
+* G4d G4e F#4e E4e | D4d B3e G3e A3e | B3d C4e A3e A3e | B3d G#3e B3e E4e
+C | G | E7 | Am
+> Greensleeves was | my de- | light. |
+* G4d G4e F#4e E4e | D4d B3e G3e A3e | B3e C4e B3e A3e G#3e F#3e | A3d A3d
+"""
+
+pub const AURA_LEE: str = """
+title: Aura Lee
+artist: George R. Poulton (1861)
+key: C
+bpm: 72
+strum: D-D-D-D-
+
+[Verse]
+C | D7 | G7 | C
+> As the blackbird | in the spring, | 'neath the willow | tree,
+* G3 C4 B3 C4 | D4 A3 D4h | C4 B3 A3 B3 | C4w
+C | D7 | G7 | C
+> sat and piped, I | heard him sing, | singing Aura | Lee.
+* G3 C4 B3 C4 | D4 A3 D4h | C4 B3 A3 B3 | C4w
+
+[Chorus]
+C | E7 | Am | C7
+> Aura Lee, | Aura Lee, | maid of golden | hair,
+* E4 E4 E4h | E4 E4 E4h | E4 F4 E4 D4 | E4w
+F | Dm | C G7 | C
+> sunshine came a- | long with thee, | and swallows in the | air.
+* F4 F4 E4 D4 | C4 D4 E4h | D4 C4 B3 D4 | C4w
+"""
+
+pub const MINUET_IN_G: str = """
+title: Minuet in G
+artist: Christian Petzold
+key: G
+time: 3/4
+bpm: 96
+strum: D-D-D-
+
+[Theme]
+G | G | C | G
+* D4 G3e A3e B3e C4e | D4 G3 G3 | E4 C4e D4e E4e F#4e | G4 G3 G3
+C | G | Am | D
+* C4 D4e C4e B3e A3e | B3 C4e B3e A3e G3e | F#3 G3e A3e B3e G3e | A3h R
+G | G | C | G
+* D4 G3e A3e B3e C4e | D4 G3 G3 | E4 C4e D4e E4e F#4e | G4 G3 G3
+C | G | D | G
+* C4 D4e C4e B3e A3e | B3 C4e B3e A3e G3e | A3 B3e A3e G3e F#3e | G3h R
+"""
+
+pub const BLUES_IN_A: str = """
+title: 12-Bar Blues in A
+artist: Traditional Form
+key: A
+bpm: 96
+swing: 0.25
+strum: D-DU-UDU
+
+[Chorus]
+A7 | A7 | A7 | A7
+* A3 C4 D4 E4 | G4 E4 D4 C4 | A3 C4 D4 E4 | A3h Rh
+D7 | D7 | A7 | A7
+* D4 F4 G4 A4 | G4 F4 D4 C4 | A3 C4 D4 E4 | A3h Rh
+E7 | D7 | A7 | E7
+* E4 G4 A4 B4 | D4 F4 G4 A4 | A3 C4 D4 E4 | E4h Rh
+"""
+
+pub const AUTUMN_TURNAROUND: str = """
+title: Autumn Turnaround
+artist: Jazz ii-V-I Etude
+key: C
+bpm: 108
+swing: 0.28
+strum: D-DU-UDU
+
+[A Section]
+Dm7 | G7 | Cmaj7 | Fmaj7
+* D4 F4 A4 G4 | B4 G4 F4 D4 | E4 G4 B4 A4 | A4 F4 E4 C4
+Bm7 | E7 | Am7 | Am7
+* B3 D4 F#4 A4 | G#4 E4 D4 B3 | C4 E4 G4 B4 | A4h Rh
+
+[B Section]
+Dm7 | G7 | Cmaj7 | Am7
+* F4 A4 G4 E4 | D4 B3 G3 B3 | C4 E4 G4 B4 | A4 E4 C4 A3
+Dm7 | G7 | Cmaj7 | Cmaj7
+* D4 F4 A4 G4 | F4 D4 B3 D4 | C4 E4 G4 B4 | C4h Rh
+"""
+
+/// Every built-in song, written once to a fresh `songs/` folder (and restorable on request).
+pub const STARTER_SONGS: [(str, str); 12] = [
+    ("01-drunken-sailor", SAILOR),
+    ("02-ode-to-joy", ODE),
+    ("03-when-the-saints", SAINTS),
+    ("04-amazing-grace", AMAZING_GRACE),
+    ("05-auld-lang-syne", AULD_LANG_SYNE),
+    ("06-scarborough-fair", SCARBOROUGH),
+    ("07-house-of-the-rising-sun", RISING_SUN),
+    ("08-greensleeves", GREENSLEEVES),
+    ("09-aura-lee", AURA_LEE),
+    ("10-minuet-in-g", MINUET_IN_G),
+    ("11-12-bar-blues-in-a", BLUES_IN_A),
+    ("12-autumn-turnaround", AUTUMN_TURNAROUND),
+]

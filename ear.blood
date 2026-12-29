@@ -49,6 +49,7 @@ pub struct Ear {
     capo: i64 = 0
     /// Chords asked for right now that aren't among the basics.
     also: Vec<u64> = []
+    instrument: Strings = .Guitar
     tuning: bool = false
     tuner: Tuner = Tuner {}
     live: ChordFollower = ChordFollower {}
@@ -159,8 +160,8 @@ pub fn Ear.feed(mut e: Ear, samples: [f32]) -> u64 {
             e.read()
             e.hear_notes()
             if e.tuning {
-                let count = e.poly_count()
-                e.tuner.observe(e.pitch, e.clarity, e.im.view_of(), e.spec.view_of(), count)
+                e.tuner.instrument = e.instrument
+                e.tuner.observe(e.pitch, e.clarity, e.im.view_of(), e.spec.view_of(), e.poly_count())
             }
             let heard = e.guide_chord()
             e.live.observe(heard)
@@ -228,7 +229,7 @@ pub fn Ear.note_energy(e: Ear, midi: i64) -> f32 {
 pub fn Ear.chord_rings(e: Ear, c: Chord) -> [bool; 6] {
     let out: [bool; 6] = [false; 6]
     if e.level < e.quiet() { return out }
-    for s in 0..6u64 {
+    for s in 0..c.kind.count() {
         if c.note(s) is .Some(n) {
             out[s] = e.note_energy(n + e.capo) > 0.16
         }
@@ -303,7 +304,7 @@ priv fn Ear.read(mut e: Ear) {
         // Acoustic low E (82.4 Hz) and A (110 Hz) often have a stronger 2nd harmonic than
         // fundamental. If the sub-octave AND its 3rd harmonic (3*f0) both carry real spectral
         // energy, correct the octave jump back down to the true fundamental.
-        if midi >= 50.0 {
+        if e.instrument == .Guitar && midi >= 50.0 {
             let sub_hz = p.hz * 0.5
             let cur_mag = e.bin_peak(p.hz)
             let sub_mag = e.bin_peak(sub_hz)
@@ -368,8 +369,10 @@ priv fn Ear.read_chroma(mut e: Ear) {
     let lo = (75.0 / bin_hz).to_u64()
     let hi = (1100.0 / bin_hz).to_u64()
     // PolyTune-style simultaneous open-string check using parabolic FFT peak interpolation.
+    let count = e.instrument.count()
     for s in 0..6u64 {
-        let target_midi = if s < 3 { TUNING[s] + 12 } else { TUNING[s] }
+        if s >= count { e.poly_cents[s] = .None; continue }
+        let target_midi = if e.instrument == .Guitar && s < 3 { TUNING[s] + 12 } else { e.instrument.open_note(s) }
         let lo_b = std.num.max(2, std.f32.floor(midi_hz(target_midi.to_f32() - 0.8) / bin_hz).to_i64()).to_u64()
         let hi_b = std.num.min((e.spec.len() - 2).to_i64(), std.f32.ceil(midi_hz(target_midi.to_f32() + 0.8) / bin_hz).to_i64()).to_u64()
         let best_b = lo_b
@@ -457,12 +460,17 @@ priv fn Ear.expected(e: Ear) -> Vec<u64> {
 
 /// The likelihood of chord `ix`, from its better-matching shape.
 pub fn Ear.score(e: Ear, ix: u64) -> f32 {
+    if e.instrument == .HighG { return alike(e.chroma, shape_for(.HighG, ix, false).template_capo(e.capo)) }
     std.num.max(alike(e.chroma, shape(ix, false).template_capo(e.capo)), alike(e.chroma, shape(ix, true).template_capo(e.capo)))
 }
 
 /// How much this sounds like open strings strummed with no chord held, from the closest of
-/// all six, the thinnest five and the thinnest four.
+/// all six, the thinnest five and the thinnest four (or all four on ukulele).
 pub fn Ear.open_score(e: Ear) -> f32 {
+    if e.instrument == .HighG {
+        let c = Chord { kind: .HighG, name: "", frets: [0, 0, 0, 0, -1, -1], fingers: [0; 6], tip: "" }
+        return alike(e.chroma, c.template_capo(e.capo))
+    }
     let best: f32 = -1.0
     for from in 0..3u64 {
         let c = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
@@ -487,7 +495,7 @@ pub fn Ear.sounds_open(e: Ear) -> bool {
 priv fn Ear.chord_fundamentals(e: Ear, c: Chord) -> u64 {
     let seen: [bool; 12] = [false; 12]
     let count: u64 = 0
-    for s in 0..6u64 {
+    for s in 0..c.kind.count() {
         if c.note(s) is .Some(n) {
             let shifted = n + e.capo
             let pc = (shifted % 12).to_u64()
@@ -502,7 +510,11 @@ priv fn Ear.chord_fundamentals(e: Ear, c: Chord) -> u64 {
 
 /// True when the signal is clearly polyphonic enough to be chord `ix` (not a single open string).
 priv fn Ear.has_polyphony(e: Ear, ix: u64) -> bool {
-    let pcs = std.num.max(e.chord_fundamentals(shape(ix, false)), e.chord_fundamentals(shape(ix, true)))
+    let pcs = if e.instrument == .HighG {
+        e.chord_fundamentals(shape_for(.HighG, ix, false))
+    } else {
+        std.num.max(e.chord_fundamentals(shape(ix, false)), e.chord_fundamentals(shape(ix, true)))
+    }
     // A single open string only has 1 fundamental pitch class (except low E whose 3rd harmonic
     // touches B3, which still has very high monophonic YIN clarity and lacks the 3rd pitch class).
     if e.pitch is .Some(_) && e.clarity >= 0.90 { return pcs >= 3 }
@@ -520,6 +532,10 @@ priv fn Ear.guide_chord(e: Ear) -> Option<u64> {
     // The first moments of a single string can look like a chord, and the hand would hold on to it.
     if e.since_strum < SETTLE { return .None }
     if score < 0.75 { return .None }
+    if e.instrument == .HighG {
+        if e.chord_fundamentals(shape_for(.HighG, ix, false)) >= 3 { return .Some(ix) }
+        return .None
+    }
     let easy = e.chord_fundamentals(shape(ix, true))
     if easy >= 3 || e.chord_fundamentals(shape(ix, false)) >= 3 { return .Some(ix) }
     if chord_name(ix) == "G" && easy == 2 && e.clarity < 0.87 && score > 0.90 { return .Some(ix) }
@@ -541,10 +557,11 @@ pub fn Ear.chord(e: Ear) -> Option<(u64, f32)> {
 
 /// Whether the player is playing chord `ix`.
 pub fn Ear.is_chord(e: Ear, ix: u64) -> bool {
+    let c = shape_for(e.instrument, ix, e.easy)
     match e.engine {
         .Chroma => e.near_chord(ix)
-        .Neural => e.notes.count > 0 && e.near_chord(ix) && e.notes.holds_capo(shape(ix, e.easy), e.capo) && e.notes.slips_capo(shape(ix, e.easy), e.capo) == 0
-        .Strings => e.notes.count > 0 && e.near_chord(ix) && e.notes.slips_capo(shape(ix, e.easy), e.capo) == 0
+        .Neural => e.notes.count > 0 && e.near_chord(ix) && e.notes.holds_capo(c, e.capo) && e.notes.slips_capo(c, e.capo) == 0
+        .Strings => e.notes.count > 0 && e.near_chord(ix) && e.notes.slips_capo(c, e.capo) == 0
     }
 }
 

@@ -96,7 +96,7 @@ priv fn Teacher.consider(mut t: Teacher, a: Attempt) {
 
 pub fn Attempt.hint(a: Attempt, c: Chord) -> str {
     let .Some(s) = a.focus else { return "" }
-    let name = STRING_NAMES[s]
+    let name = c.kind.string_name(s)
     match a.issue() {
         .Faint => if a.faded { "The $name faded quickly. Let it ring through the strum." }
             else { "I couldn't pick out the $name string. Brush across it again." }
@@ -105,10 +105,10 @@ pub fn Attempt.hint(a: Attempt, c: Chord) -> str {
         .Extra => {
             let last = s
             let count: u64 = 0
-            for i in 0..6u64 {
+            for i in 0..c.kind.count() {
                 if c.frets[i] >= 0 {
-                    let start = STRING_NAMES[i]
-                    if count == 2 { return "Skip the $name and ${STRING_NAMES[last]}. Start on the $start string." }
+                    let start = c.kind.string_name(i)
+                    if count == 2 { return "Skip the $name and ${c.kind.string_name(last)}. Start on the $start string." }
                     if count > 2 { return "Start on the $start string. Brush the ${c.strings_used()} thinnest strings." }
                     return "I hear the $name too. Start on the $start string."
                 }
@@ -131,7 +131,7 @@ pub fn adjustment(c: Chord, s: u64, tries: u64) -> str {
     let number = demo_finger(c, s)
     if number > 0 {
         let finger = match number { 1u8 => "index", 2u8 => "middle", 3u8 => "ring", _ => "little" }
-        return "Try curling your $finger finger to give the ${STRING_NAMES[s]} room."
+        return "Try curling your $finger finger to give the ${c.kind.string_name(s)} room."
     }
     "Leave this string open. Check that nothing is touching it."
 }
@@ -139,9 +139,10 @@ pub fn adjustment(c: Chord, s: u64, tries: u64) -> str {
 /// Lift and replace just one finger. An open string can need clearance on
 /// either side. Use the same neighbour as the written suggestion.
 pub fn demo_finger(c: Chord, s: u64) -> u8 {
-    if s >= 6 { return 0u8 }
+    let n = c.kind.count()
+    if s >= n { return 0u8 }
     if c.frets[s] > 0 { return c.fingers[s] }
-    for i in 0..6u64 {
+    for i in 0..n {
         if (i + 1 == s || s + 1 == i) && c.frets[i] > 0 && c.fingers[i] > 0 { return c.fingers[i] }
     }
     0u8
@@ -149,7 +150,7 @@ pub fn demo_finger(c: Chord, s: u64) -> u8 {
 
 /// What to say about it. A clean strum can still come with advice.
 pub fn Judgement.say(j: Judgement) -> str {
-    let c = shape(j.chord, j.easy)
+    let c = shape_for(j.kind, j.chord, j.easy)
     let hint = j.advice().hint(c)
     match j.verdict {
         .Clean => hint

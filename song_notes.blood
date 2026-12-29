@@ -88,13 +88,14 @@ priv fn tune_cell(a: App, mut v: ui.View<Msg>, p: Page, song: Song, b: u64, x: f
     for i in 0..tones.len() { let (_, tx, _, due) = tones[i]; if due { p.wash(mut v, "due", tx - 16.0, y + STAFF - 13.0, 26.0, bottom - y - STAFF + 25.0, c_paper_gold().with_alpha(0.85)) } }
     p.draw(mut v, "music") { mut m =>
         for i in 0..5u64 { let ly = y + STAFF + i.to_f32() * STAFF_GAP; m.line(x, ly, x + w, ly, 1.0, c_ink_dim()) }
-        for string in 0..6u64 {
+        let n_strings = a.instrument.count()
+        for string in 0..n_strings {
             // A string stops on both sides of a fret, so the number can be read.
-            let ly = y + TAB + (5 - string).to_f32() * TAB_GAP
+            let ly = y + TAB + (n_strings - 1 - string).to_f32() * TAB_GAP
             let from = x
             for (t, tx, _, due) in tones {
                 if t.note < 0 { continue }
-                let (on, fret) = place(t.note)
+                let (on, fret) = a.instrument.place(t.note)
                 if on != string { continue }
                 let air: f32 = (if due { 10.0 } else { 8.0 }) + (if fret > 9 { 5.0 } else { 0.0 })
                 if tx - air > from { m.line(from, ly, tx - air, ly, 1.0, c_ink_dim().with_alpha(0.62)) }
@@ -103,15 +104,16 @@ priv fn tune_cell(a: App, mut v: ui.View<Msg>, p: Page, song: Song, b: u64, x: f
             m.line(from, ly, x + w, ly, 1.0, c_ink_dim().with_alpha(0.62))
         }
         m.line(x + w, y + STAFF, x + w, y + STAFF + STAFF_GAP * 4.0, 1.5, c_ink_dim())
-        m.line(x + w, y + TAB, x + w, bottom, 1.5, c_ink_dim())
+        m.line(x + w, y + TAB, x + w, y + TAB + (n_strings - 1).to_f32() * TAB_GAP, 1.5, c_ink_dim())
         for (t, tx, ink, _) in tones { if t.note < 0 { m.rest(tx, y + STAFF + 2.0 * STAFF_GAP, t.beats, ink) } else { m.note(tx, y + STAFF + 4.0 * STAFF_GAP, t, ink) } }
     }
+    let n_strings = a.instrument.count()
     for i in 0..tones.len() {
         let (t, tx, ink, due) = tones[i]
         if t.note < 0 { continue }
-        let (string, fret) = place(t.note)
+        let (string, fret) = a.instrument.place(t.note)
         let size: f32 = if due { 28.0 } else { 21.0 }
-        p.write_mid(mut v, "f$i", "$fret", tx, y + TAB + (5 - string).to_f32() * TAB_GAP - size * CAP * 0.5, 40.0, size, .Marker, ink)
+        p.write_mid(mut v, "f$i", "$fret", tx, y + TAB + (n_strings - 1 - string).to_f32() * TAB_GAP - size * CAP * 0.5, 40.0, size, .Marker, ink)
     }
     if a.play.aids.words {
         let text = ""
@@ -182,10 +184,10 @@ priv fn tune_now(a: App, mut v: ui.View<Msg>, p: Page, x: f32, end: f32) {
     }
     let t = s.targets[std.num.min(s.at, s.targets.len() - 1)]
     let n = t.note ?? 0
-    let (string, fret) = place(n)
+    let (string, fret) = a.instrument.place(n)
     let ok = s.running && t.heard(a.ear)
     let w = p.write(mut v, "note", note_name(n), x, 18.0, 70.0, 37.0, .Marker, if ok { c_ink_green() } else { club_blue() })
-    let where = if fret == 0 { "${STRING_NAMES[string]} string, open" } else { "${STRING_NAMES[string]} string, fret $fret" }
+    let where = if fret == 0 { "${a.instrument.string_name(string)} string, open" } else { "${a.instrument.string_name(string)} string, fret $fret" }
     let next = x + w + 14.0
     next += p.write(mut v, "where", where, next, 21.0, end - next, 28.0, .Marker, c_ink()) + 16.0
     let (word, color) = cue_look(s.cue)

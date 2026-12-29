@@ -2,9 +2,11 @@ namespace blunder
 
 /// What each kind of chord in the book is made of, in half steps above its root.
 priv fn steps_of(name: str) -> Vec<i64> {
-    let table: [(str, Vec<i64>); 12] = [
-        ("maj7", [0, 4, 7, 11]), ("add9", [0, 2, 4, 7]), ("sus2", [0, 2, 7]), ("sus4", [0, 5, 7]), ("m7", [0, 3, 7, 10]), ("7", [0, 4, 7, 10]),
-        ("m", [0, 3, 7]), ("/B", [0, 4, 7]), ("/F#", [0, 4, 7]), ("A", [0, 4, 7]), ("", [0, 4, 7]), ("", [0, 4, 7]),
+    let table: [(str, Vec<i64>); 14] = [
+        ("m7b5", [0, 3, 6, 10]), ("dim7", [0, 3, 6, 9]), ("maj7", [0, 4, 7, 11]), ("add9", [0, 2, 4, 7]),
+        ("sus2", [0, 2, 7]), ("sus4", [0, 5, 7]), ("m7", [0, 3, 7, 10]), ("7", [0, 4, 7, 10]),
+        ("6", [0, 4, 7, 9]), ("9", [0, 2, 4, 7, 10]), ("m", [0, 3, 7]),
+        ("/B", [0, 4, 7]), ("/F#", [0, 4, 7]), ("", [0, 4, 7]),
     ]
     for (end, steps) in table { if name.ends_with(end) { return steps.clone() } }
     [0, 4, 7]
@@ -28,6 +30,9 @@ test "every line in the book can be read, and has only its own chord's notes" {
             assert c.tip != ""
             for s in 0..6u64 { if c.note(s) is .Some(n) { if !steps.contains((n - root + 120) % 12) { wrong.push("${k.name} has ${note_name(n)}; ") } } }
         }
+        let u = shape_for(.HighG, i, false)
+        assert u.tip != ""
+        for s in 0..4u64 { if u.note(s) is .Some(n) { if !steps.contains((n - root + 120) % 12) { wrong.push("uke ${u.name} has ${note_name(n)}; ") } } }
     }
     assert wrong == ""
 }

@@ -7,24 +7,29 @@ static SCNNode *profile(SCNNode *parent, NSBezierPath *path, float z, float dept
     return part(parent,shape,material,xyz(0,0,z-depth*.5f));
 }
 
-static NSBezierPath *bodyOutline(void) {
+// A half-profile in the same local coordinates as the rosette and bridge.
+// Mirror the cubic segments in reverse order to close the two bouts.
+static NSBezierPath *bodyOutline(const BLLayout *l) {
+    NSArray *segments=instrumentSpec(l)[@"outline"];
     NSBezierPath *path=[NSBezierPath bezierPath];
+    NSPoint (^point)(NSArray *,int,float)=^NSPoint(NSArray *v,int i,float sign) {
+        return NSMakePoint([v[i] doubleValue],sign*[v[i+1] doubleValue]);
+    };
     [path moveToPoint:NSMakePoint(35,0)];
-    [path curveToPoint:NSMakePoint(47,14.4) controlPoint1:NSMakePoint(35,10.6) controlPoint2:NSMakePoint(39,14.4)];
-    [path curveToPoint:NSMakePoint(57,12.1) controlPoint1:NSMakePoint(52,14.4) controlPoint2:NSMakePoint(53,12.1)];
-    [path curveToPoint:NSMakePoint(71,19.5) controlPoint1:NSMakePoint(62,12.1) controlPoint2:NSMakePoint(64,19.5)];
-    [path curveToPoint:NSMakePoint(87,0) controlPoint1:NSMakePoint(82,19.5) controlPoint2:NSMakePoint(87,12.5)];
-    [path curveToPoint:NSMakePoint(71,-19.5) controlPoint1:NSMakePoint(87,-12.5) controlPoint2:NSMakePoint(82,-19.5)];
-    [path curveToPoint:NSMakePoint(57,-12.1) controlPoint1:NSMakePoint(64,-19.5) controlPoint2:NSMakePoint(62,-12.1)];
-    [path curveToPoint:NSMakePoint(47,-14.4) controlPoint1:NSMakePoint(53,-12.1) controlPoint2:NSMakePoint(52,-14.4)];
-    [path curveToPoint:NSMakePoint(35,0) controlPoint1:NSMakePoint(39,-14.4) controlPoint2:NSMakePoint(35,-10.6)];
+    for (NSArray *v in segments)
+        [path curveToPoint:point(v,4,1) controlPoint1:point(v,0,1) controlPoint2:point(v,2,1)];
+    for (NSInteger i=(NSInteger)segments.count-1;i>=0;i--) {
+        NSArray *v=segments[i];
+        NSPoint end=i ? point(segments[i-1],4,-1) : NSMakePoint(35,0);
+        [path curveToPoint:end controlPoint1:point(v,2,-1) controlPoint2:point(v,0,-1)];
+    }
     [path closePath];
     path.flatness=.014;
     return path;
 }
 
-static NSBezierPath *scaledBody(float scale) {
-    NSBezierPath *path=bodyOutline();
+static NSBezierPath *scaledBody(const BLLayout *l, float scale) {
+    NSBezierPath *path=bodyOutline(l);
     NSAffineTransform *m=[NSAffineTransform transform];
     [m translateXBy:61 yBy:0];
     [m scaleBy:scale];
@@ -33,8 +38,8 @@ static NSBezierPath *scaledBody(float scale) {
     return path;
 }
 
-static NSBezierPath *insetBody(float scale) {
-    NSBezierPath *path=scaledBody(scale);
+static NSBezierPath *insetBody(const BLLayout *l, float scale) {
+    NSBezierPath *path=scaledBody(l,scale);
     [path appendBezierPath:[[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(46,-5,10,10)] bezierPathByReversingPath]];
     path.windingRule=NSWindingRuleEvenOdd;
     return path;
@@ -71,13 +76,19 @@ static void hoop(SCNNode *world, float radius, float width, SCNMaterial *mat) {
     node.simdScale=xyz(1,.24,1);
 }
 
-static void buildBody(SCNNode *world) {
+static void buildBody(SCNNode *model, const BLLayout *l) {
+    SCNNode *world=[SCNNode node];
+    [model addChildNode:world];
+    NSArray *size=instrumentSpec(l)[@"size"];
+    V scale=xyz([size[0] floatValue],[size[1] floatValue],[size[2] floatValue]);
+    world.simdScale=scale;
+    world.simdPosition=xyz(l->joint-.5f-35*scale.x,0,.5f*(scale.z-1));
     SCNMaterial *cream=pigment(Cream), *dark=pigment(Dark), *bone=pigment(Bone);
-    profile(world,insetBody(1),-1.08,10.2,.35,pigment(Side));
-    profile(world,insetBody(1),-.64,.56,.05,cream);
-    profile(world,insetBody(.985),-.59,.09,0,dark);
-    profile(world,insetBody(.976),-.55,.06,0,cream);
-    profile(world,insetBody(.966),-.50,.08,0,pigment(Top));
+    profile(world,insetBody(l,1),-1.08,10.2,.35,pigment(Side));
+    profile(world,insetBody(l,1),-.64,.56,.05,cream);
+    profile(world,insetBody(l,.985),-.59,.09,0,dark);
+    profile(world,insetBody(l,.976),-.55,.06,0,cream);
+    profile(world,insetBody(l,.966),-.50,.08,0,pigment(Top));
     // Look through the hole to an unlit cavity and the bare back.
     SCNTube *wall=[SCNTube tubeWithInnerRadius:4.985 outerRadius:5.03 height:10];
     wall.radialSegmentCount=128;
@@ -91,6 +102,17 @@ static void buildBody(SCNNode *world) {
     inlay(world,5.53,6.0,-.482,pigment(Metal));
     inlay(world,6.24,6.34,-.485,dark);
     hoop(world,6.12,.115,cream);
+    if (l==&concert) {
+        // A low tie bridge instead of bridge pins.
+        block(model,xyz(2.1,8.2,.64),xyz(l->scale+.55,0,-.18),.13,dark);
+        block(model,xyz(.18,4.6,.42),xyz(l->scale,0,.34),.05,bone);
+        block(model,xyz(.65,4.5,.27),xyz(l->scale+1.02,0,.24),.05,dark);
+        for (int s=0;s<l->strings;s++) {
+            float y=stringY(l,s,l->scale);
+            rod(model,xyz(l->scale,y,.55),xyz(l->scale+1.34,y,.38),gauge(l,s),pigment(String+s));
+        }
+        return;
+    }
     // Tortoiseshell pickguard hugs the treble side of the sound hole.
     NSBezierPath *guard=[NSBezierPath bezierPath];
     [guard moveToPoint:NSMakePoint(46.4,5.25)];
@@ -102,8 +124,8 @@ static void buildBody(SCNNode *world) {
     profile(world,guard,-.43,.06,.012,pigment(Guard));
     profile(world,bridgeOutline(),.16,.66,.2,dark);
     block(world,xyz(.24,6.5,.4),xyz(64.8,0,.33),.06,bone);
-    for (int s=0;s<6;s++) {
-        float y=stringY(s,64.8), r=.065f-.009f*s;
+    for (int s=0;s<l->strings;s++) {
+        float y=stringY(l,s,l->scale), r=gauge(l,s);
         rod(world,xyz(64.8,y,.55),xyz(66.16,y,.17),r,pigment(String+s));
         SCNNode *pin=part(world,[SCNSphere sphereWithRadius:.29],bone,xyz(66.16,y,.18));
         pin.simdScale=xyz(1,1,.65);
@@ -111,8 +133,9 @@ static void buildBody(SCNNode *world) {
     }
 }
 
-static V post(int s) {
-    int pair=MIN(s,5-s);
+static V post(const BLLayout *l, int s) {
+    int pair=MIN(s,l->strings-1-s);
+    if (l==&concert) return xyz(-3.1f-3.85f*pair,(s<2 ? -1 : 1)*(1.43f-.25f*pair),.23f);
     return xyz(-3.1-4.25*pair,(s<3 ? -1 : 1)*(1.95-.17*pair),.23);
 }
 
@@ -183,15 +206,18 @@ static SCNNode *disk(SCNNode *world, V at, float radius, float depth, float beve
     return n;
 }
 
-static void buildHead(SCNNode *world) {
+static void buildHead(SCNNode *model, const BLLayout *l) {
+    SCNNode *world=[SCNNode node];
+    [model addChildNode:world];
+    world.simdScale=xyz(l->head,l->head,1);
     SCNMaterial *metal=pigment(Metal), *cap=pigment(Cap);
     // Bare wood at the edge, a cream line, then the face.
     profile(world,headOutline(),-.27,1.55,.13,pigment(Side));
     profile(world,headInset(.13),-.235,.10,0,pigment(Cream));
     profile(world,headInset(.27),-.21,.12,.03,pigment(Lacquer));
-    for (int s=0;s<6;s++) {
-        V p=post(s);
-        float sign=s<3 ? -1 : 1;
+    for (int s=0;s<l->strings;s++) {
+        V p=post(l,s)/xyz(l->head,l->head,1);
+        float sign=copysignf(1,p.y);
         disk(world,xyz(p.x,p.y,-.13),.80,.10,.05,cap);
         disk(world,xyz(p.x,p.y,-.02),.62,.14,.07,cap);
         disk(world,p+xyz(0,0,.27),.37,.62,.08,cap);
@@ -200,7 +226,7 @@ static void buildHead(SCNNode *world) {
         rod(world,xyz(p.x,sign*4.40,-1.2),xyz(p.x,sign*4.60,-1.2),.30,metal);
         // Three turns of string settle around the post.
         for (int turn=0;turn<3;turn++) {
-            float r=.065f-.009f*s;
+            float r=gauge(l,s);
             SCNTorus *coil=[SCNTorus torusWithRingRadius:.41+r*.6 pipeRadius:r];
             coil.ringSegmentCount=48;
             coil.pipeSegmentCount=12;

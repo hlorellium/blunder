@@ -57,6 +57,7 @@ const LETS_GO: f32 = 16800.0
 const STRING_GAIN: f32 = 0.235
 
 pub struct Band {
+    voice: StringVoice
     strings: Vec<Plucked>
     /// Samples until each string's pluck starts, and the note it will play; `notes` is -1 once started.
     waits: Vec<u64>
@@ -89,17 +90,25 @@ pub struct Band {
     comparing: bool = false
 }
 
-pub fn Band.new() -> Band {
+pub fn Band.new() -> Band { Band.for_strings(.Guitar) }
+
+pub fn Band.for_strings(kind: Strings) -> Band {
+    let voice = kind.voice()
+    let f = voice.modes
+    let n = kind.count()
+    let strings: Vec<Plucked> = []
+    for _ in 0..n { strings.push(Plucked.new()) }
     Band {
-        strings: [Plucked.new(), Plucked.new(), Plucked.new(), Plucked.new(), Plucked.new(), Plucked.new()]
-        waits: Vec.filled(6, 0)
-        notes: Vec.filled(6, -1.0)
-        vels: Vec.filled(6, 0.8)
-        places: Vec.filled(6, 0.18)
-        sounding: Vec.filled(6, -1.0)
-        left: Vec.filled(6, 1.0)
-        hand: Vec.filled(6, 1.0)
-        body: [Biquad.bandpass(98.0, 3.6), Biquad.bandpass(200.0, 3.0), Biquad.bandpass(295.0, 2.5), Biquad.bandpass(460.0, 1.8), Biquad.bandpass(960.0, 1.8)]
+        voice
+        strings: move strings
+        waits: Vec.filled(n, 0)
+        notes: Vec.filled(n, -1.0)
+        vels: Vec.filled(n, 0.8)
+        places: Vec.filled(n, voice.place)
+        sounding: Vec.filled(n, -1.0)
+        left: Vec.filled(n, 1.0)
+        hand: Vec.filled(n, 1.0)
+        body: [Biquad.bandpass(f[0], 3.6), Biquad.bandpass(f[1], 3.0), Biquad.bandpass(f[2], 2.5), Biquad.bandpass(f[3], 1.8), Biquad.bandpass(f[4], 1.8)]
         room: Vec.filled(ROOM_N, 0.0)
         perc: Vec.filled(PERC_N, 0.0)
         bass: []
@@ -117,7 +126,7 @@ priv fn Band.add_perc(mut b: Band, hit: Vec<f32>) {
 }
 
 /// Plucks string `s` at MIDI note `note` after `wait` samples.
-pub fn Band.pluck(mut b: Band, s: u64, note: f32, wait: u64) { b.play(s, note, wait, 0.82, 0.18) }
+pub fn Band.pluck(mut b: Band, s: u64, note: f32, wait: u64) { b.play(s, note, wait, 0.82, b.voice.place) }
 
 priv fn Band.play(mut b: Band, s: u64, note: f32, wait: u64, vel: f32, place: f32) {
     b.waits[s] = wait + TOUCH
@@ -139,8 +148,9 @@ pub fn Band.strum(mut b: Band, c: Chord, up: bool) { b.strum_capo(c, up, 0) }
 pub fn Band.strum_capo(mut b: Band, c: Chord, up: bool, capo: i64) {
     let n: u64 = 0
     let at: f32 = 0.0
-    for i in 0..6u64 {
-        let s = if up { 5 - i } else { i }
+    if c.kind.count() != b.strings.len() { return }
+    for i in 0..c.kind.count() {
+        let s = if up { c.kind.count() - 1 - i } else { i }
         let want: f32 = if c.note(s) is .Some(note) { (note + capo).to_f32() } else { -1.0 }
         if want < 0.0 || (up && n >= 4) {
             // Not struck. It rings on only if the chord has it.
@@ -152,7 +162,7 @@ pub fn Band.strum_capo(mut b: Band, c: Chord, up: bool, capo: i64) {
         let luck = ((b.seed >> 16) & 0xffff).to_f32() / 65536.0 - 0.5
         let k = n.to_f32()
         let vel = (if up { 0.66 - k * 0.02 } else { 0.84 - k * 0.006 }) * (1.0 + 0.12 * luck)
-        b.play(s, want, at.to_u64(), vel, if up { 0.15 } else { 0.18 } + luck * 0.03)
+        b.play(s, want, (at * b.voice.sweep).to_u64(), vel, if up { b.voice.up_place } else { b.voice.place } + luck * 0.03)
         at += if up { 420.0 - k * 24.0 + luck * 90.0 } else { 640.0 - k * 36.0 + luck * 110.0 }
         n += 1
     }
@@ -160,17 +170,23 @@ pub fn Band.strum_capo(mut b: Band, c: Chord, up: bool, capo: i64) {
 
 /// Plucks the lowest played string of `c` (for `b` boom-chuck bass strokes).
 pub fn Band.bass_pluck(mut b: Band, c: Chord, capo: i64) {
-    for s in 0..6u64 {
-        if c.note(s) is .Some(note) {
-            b.pluck(s, (note + capo).to_f32(), 0)
-            return
+    if c.kind.count() != b.strings.len() { return }
+    let lowest: i64 = 128
+    let string: u64 = 0
+    for s in 0..c.kind.count() {
+        if c.note(s) is .Some(note) && note < lowest {
+            lowest = note
+            string = s
+            if c.kind == .Guitar { break }
         }
     }
+    if lowest < 128 { b.pluck(string, (lowest + capo).to_f32(), 0) }
 }
 
 /// A muted chuck (for `X` strokes in strumming patterns): the hand falls on the strings and strikes them dead.
 pub fn Band.chuck(mut b: Band) {
-    for s in 0..6u64 { b.damp(s) }
+    let count = b.strings.len()
+    for s in 0..count { b.damp(s) }
     b.seed += 523
     b.add_perc(palm_chuck(b.seed))
 }
@@ -238,7 +254,7 @@ pub fn Band.silence(mut b: Band) {
         // Those play on, so they stay out of what fades.
         let at = b.fx_at
         b.fx_at = b.fx.len()
-        for i in 0..6u64 { b.notes[i] = -1.0 }
+        for i in 0..b.strings.len() { b.notes[i] = -1.0 }
         rest = b.mix(TOUCH)
         b.fx_at = at
     }
@@ -254,7 +270,8 @@ pub fn Band.silence(mut b: Band) {
 }
 
 priv fn Band.quiet_strings(mut b: Band) {
-    for s in 0..6u64 {
+    let count = b.strings.len()
+    for s in 0..count {
         b.strings[s].reset()
         b.notes[s] = -1.0
         b.sounding[s] = -1.0
@@ -266,12 +283,13 @@ priv fn Band.quiet_strings(mut b: Band) {
 /// The next `n` samples.
 pub fn Band.mix(mut b: Band, n: u64) -> Vec<f32> {
     let out: Vec<f32> = Vec.filled(n, 0.0)
-    for s in 0..6u64 {
+    let count = b.strings.len()
+    for s in 0..count {
         for i in 0..n {
             if b.notes[s] >= 0.0 {
                 if b.waits[s] == 0 {
                     b.seed += 7919
-                    b.strings[s].pluck(midi_hz(b.notes[s]), b.vels[s], b.places[s], 1.0, b.seed)
+                    b.strings[s].pluck(midi_hz(b.notes[s]), b.vels[s], b.places[s], b.voice.sustain, b.seed)
                     b.sounding[s] = b.notes[s]
                     b.notes[s] = -1.0
                     b.left[s] = 1.0
@@ -292,7 +310,7 @@ pub fn Band.mix(mut b: Band, n: u64) -> Vec<f32> {
     for i in 0..n {
         let still = if b.busy > i { (b.busy - i).to_f32() } else { 0.0 }
         let g = out[i] * std.num.min(1.0, still / LETS_GO)
-        let guitar = g + b.body[0].step(g) * 0.20 + b.body[1].step(g) * 0.22 + b.body[2].step(g) * 0.14 + b.body[3].step(g) * 0.16 + b.body[4].step(g) * 0.10
+        let resonant = g + b.body[0].step(g) * 0.20 + b.body[1].step(g) * 0.22 + b.body[2].step(g) * 0.14 + b.body[3].step(g) * 0.16 + b.body[4].step(g) * 0.10
         let at = b.room_at
         let t1 = b.room[(at + ROOM_N - 677) % ROOM_N]
         let t2 = b.room[(at + ROOM_N - 1109) % ROOM_N]
@@ -300,10 +318,10 @@ pub fn Band.mix(mut b: Band, n: u64) -> Vec<f32> {
         let t4 = b.room[(at + ROOM_N - 2549) % ROOM_N]
         let wet = t1 * 0.4 + t2 * 0.3 + t3 * 0.2 + t4 * 0.1
         b.room_lp = b.room_lp * 0.55 + wet * 0.45
-        b.room[at] = guitar + b.room_lp * 0.22
+        b.room[at] = resonant + b.room_lp * 0.22
         b.room_at = (at + 1) % ROOM_N
 
-        let v = guitar + b.room_lp * 0.18 + b.perc[b.perc_at]
+        let v = resonant + b.room_lp * 0.18 + b.perc[b.perc_at]
         b.perc[b.perc_at] = 0.0
         b.perc_at = (b.perc_at + 1) % PERC_N
         if b.perc_left > 0 { b.perc_left -= 1 }
@@ -356,7 +374,7 @@ pub fn Band.compare(mut b: Band, clip: Vec<f32>, chord: Chord, focus: Option<u64
         audio.push(clip[i] * fade * 0.5 / peak)
     }
     for _ in 0..12000u64 { audio.push(0.0) }
-    let demo = Band.new()
+    let demo = Band.for_strings(chord.kind)
     demo.strum(chord, false)
     for x in demo.mix(48000) { audio.push(x) }
     if focus is .Some(s) && chord.note(s) is .Some(m) {

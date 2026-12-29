@@ -17,7 +17,7 @@ pub fn Station.no_guitar(s: Station) -> bool { s == .Table || s == .Tapes }
 pub fn App.station(a: App) -> Station {
     if a.workshop || a.in_book() { return .Table }
     match a.screen {
-        .Home => match a.home_tab { .Songs => .Table, .Diary => .Table, .Takes => .Tapes, _ => .Board }
+        .Home => match a.home_tab { .Songs => .Table, .Diary => .Table, .Path => .Table, .Takes => .Tapes, _ => .Board }
         .Review => .Tapes
         .Check => if a.check.done() { .Tapes } else { .Board }
         .Jam => .Amp
@@ -29,7 +29,7 @@ pub fn App.station(a: App) -> Station {
 /// held up to the eye, not lying in the room, so it gets none.
 pub fn App.paper_light(a: App) -> f32 {
     match a.station() {
-        .Table => if a.in_book() || a.home_tab == .Diary { 0.5 } else { 1.0 }
+        .Table => if a.in_book() || a.home_tab == .Diary || a.home_tab == .Path { 0.5 } else { 1.0 }
         .Tapes => if a.screen != .Home { 0.5 } else { 1.0 }
         _ => 0.0
     }
@@ -128,7 +128,7 @@ const SETTLES: f32 = 0.045
 
 /// What there is to look at in a corner: `at` in room/stations.h.
 pub fn Station.about(s: Station) -> (f32, f32, f32) {
-    match s { .Board => (-1.1, 1.40, 2.54), .Table => (-0.40, 0.69, 3.30), .Amp => (1.458, 0.33, 3.154), .Tapes => (0.485, 0.0, 2.53) }
+    match s { .Board => (-1.1, 1.40, 2.54), .Table => (-0.58, 0.69, 3.22), .Amp => (1.657, 0.33, 2.902), .Tapes => (0.590, 0.0, 2.505) }
 }
 
 /// How far a piece of paper still is from where it lands, from 1 out of the window to 0. `nth` is its turn: they come one

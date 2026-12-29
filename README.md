@@ -23,9 +23,20 @@ the table, and the amp is there to jam with.
 
 Blunder makes mistakes too, especially with a string that is hard to hear. When it isn't sure, a strum costs you nothing.
 
+## High-G ukulele
+
+Switch between **Guitar** and **Ukulele** on the studio board (or launch with `--instrument ukulele` or `--open ukulele`).
+Every screen in the club room works with either instrument: **Today's** daily plan, **Tune up** (G4, C4, E4, A4),
+**Chords** (51 guitar and concert ukulele voicings with four- or six-string diagrams), **Changes**, **Rhythm**,
+**Songs**, **Reading**, **Scales**, **Jam** (with 4-bar progressions), **Path** (roadmap and five-axis compass), and **Diary**.
+
+Guitar and ukulele keep separate progress, daily plans, and diaries while sharing your songbook and room settings.
+Your chosen instrument is remembered the next time you open Blunder.
+
 ## Your own music
 
-Blunder brings the teaching, and you bring the songs. Three old ones are included to start with. Others are plain text
+Blunder brings the teaching, and comes with twelve built-in public-domain songs and etudes spanning beginner chords,
+waltzes, 6/8 ballads, sheet-music reading, blues shuffle, and jazz `ii–V–I` turnarounds. Others are plain text
 files that you drop onto the window:
 
 ```
@@ -50,7 +61,7 @@ Privacy & Security** and choose **Open Anyway**. macOS also asks for the microph
 
 ## Build it
 
-You need a Mac with macOS 15 or later, Apple's command line tools (`xcode-select --install`) and
+You need a Mac with macOS 15 or later, Apple's command line tools (`xcode-select --install`), Python 3 and
 [Blood](https://github.com/anomalyco/blood) 0.0.25:
 
 ```sh
@@ -74,10 +85,23 @@ To look around without a guitar, let a pretend player do the strumming:
 build/Blunder.app/Contents/MacOS/blunder --pretend
 ```
 
-Run the tests with `blood test --release`, after the first build. `./make-dmg.sh` packs the app into a DMG.
+Run the app tests with `tools/package.sh test --release`. It runs Blood directly on a clean checkout.
+If `build/` contains old copies of the source, it stages the current sources separately for Blood.
+`./make-dmg.sh` packs the app into a DMG.
 
-To make a release, set the version in `native/Info.plist`, then push a tag with the same number, such as `v0.1.0`. GitHub
-runs the tests and drafts a release with the DMG.
+To make a release, set the version in `native/Info.plist`, then push a tag with the same number, such as `v0.2.0`.
+GitHub runs the tests and drafts a release with the DMG.
+
+## Model Studio
+
+Run `tools/model-studio.sh` to open a standalone viewer for guitar and concert ukulele. Select two
+chords, scrub the change and turn on **Skeleton** or **Contacts**. **Reference…** opens a local photo
+beside the model. The studio uses the app's geometry, grip solver and Metal shaders.
+Use **File → Export Hand Motion…** to save an animated GLB. **Load GLB…** lets you inspect
+skinned models, scrub their animation clips and adjust individual morph targets.
+
+Run `tools/check-models.sh` to test asset compilation, geometry, poses and transitions without opening
+a window. See [Editing and inspecting models](docs/models.md) for the asset format and capture commands.
 
 ## Privacy
 

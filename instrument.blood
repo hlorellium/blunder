@@ -1,0 +1,109 @@
+/// Strings are numbered in downstroke order, independent of pitch.
+namespace blunder
+
+@derive(std.Json, Copy, Eq)
+pub enum Strings { Guitar, HighG }
+
+pub const HIGH_G: [i64; 4] = [67, 60, 64, 69]
+pub const HIGH_G_NAMES: [str; 4] = ["high G", "C", "E", "A"]
+pub const HIGH_G_SHORT: [str; 4] = ["G", "C", "E", "A"]
+
+pub fn Strings.count(k: Strings) -> u64 { match k { .Guitar => 6, .HighG => 4 } }
+
+pub fn Strings.name(k: Strings) -> str { match k { .Guitar => "guitar", .HighG => "ukulele" } }
+
+pub fn Strings.title(k: Strings) -> str { match k { .Guitar => "Guitar", .HighG => "Ukulele" } }
+
+pub fn Strings.count_words(k: Strings) -> str { match k { .Guitar => "six", .HighG => "four" } }
+
+pub fn Strings.string_name(k: Strings, s: u64) -> str {
+    match k { .Guitar => STRING_NAMES[s].clone(), .HighG => HIGH_G_NAMES[s].clone() }
+}
+
+pub fn Strings.string_short(k: Strings, s: u64) -> str {
+    match k { .Guitar => STRING_SHORT[s].clone(), .HighG => HIGH_G_SHORT[s].clone() }
+}
+
+pub fn Strings.open_note(k: Strings, s: u64) -> i64 {
+    match k { .Guitar => TUNING[s], .HighG => HIGH_G[s] }
+}
+
+pub fn Strings.default_chord(k: Strings) -> u64 { match k { .Guitar => 0, .HighG => C_MAJOR } }
+
+pub fn Strings.default_pair(k: Strings) -> (u64, u64) { match k { .Guitar => (AM, C_MAJOR), .HighG => (C_MAJOR, AM) } }
+
+/// Beginner difficulty rank of chord `ix` on this instrument (lower is easier).
+/// Guitar starts with Em, Am, D, C, G; High-G ukulele starts with 1-finger C and Am.
+pub fn Strings.chord_rank(k: Strings, ix: u64) -> u64 {
+    if k == .Guitar { return std.num.min(ix, BASICS) }
+    match ix {
+        3 => 0  // C (0003, 1 finger)
+        1 => 1  // Am (2000, 1 finger)
+        5 => 2  // F (2010, 2 fingers)
+        4 => 3  // G (0232, 3 fingers)
+        8 => 4  // A (2100, 2 fingers)
+        2 => 5  // D (2220, 3 fingers)
+        0 => 6  // Em (0432, diagonal 3 fingers)
+        6 => 7  // Bm (barre)
+        7 => 8  // E (fret 4 stretch)
+        _ => BASICS
+    }
+}
+
+pub fn Strings.first_steps(k: Strings) -> Vec<Step> {
+    match k {
+        .Guitar => [.Learn(0), .Learn(1), .Change(0, 1), .Rhythm(0), .Learn(2), .Change(1, 2), .Learn(3), .Change(1, 3), .Learn(4), .Change(3, 4)]
+        .HighG => [.Learn(3), .Learn(1), .Change(3, 1), .Rhythm(0), .Learn(5), .Change(1, 5), .Learn(4), .Change(5, 4)]
+    }
+}
+
+pub fn Strings.nearest(k: Strings, p: f32) -> (u64, f32) {
+    let best: u64 = 0
+    for s in 1..k.count() {
+        if (p - k.open_note(s).to_f32()).abs() < (p - k.open_note(best).to_f32()).abs() { best = s }
+    }
+    (best, (p - k.open_note(best).to_f32()) * 100.0)
+}
+
+/// Which string and fret play `note` on this instrument. Notes below the ukulele's
+/// C4 floor are shifted up an octave so melodies remain playable.
+pub fn Strings.place(k: Strings, note: i64) -> (u64, i64) {
+    let n = note
+    if k == .HighG {
+        while n < 60 { n += 12 }
+        while n > 69 + LAST_FRET { n -= 12 }
+        // Prefer lower-pitched strings (C, E, A) before re-entrant high G when frets tie.
+        let order: [u64; 4] = [1, 2, 3, 0]
+        let best_s: u64 = 1
+        let best_f: i64 = 99
+        for s in order {
+            let f = n - HIGH_G[s]
+            if f >= 0 && f <= LAST_FRET && f < best_f {
+                best_s = s
+                best_f = f
+            }
+        }
+        return (best_s, if best_f == 99 { 0 } else { best_f })
+    }
+    let s: u64 = 0
+    while s + 1 < 6 && TUNING[s + 1] <= n { s += 1 }
+    (s, std.num.max(0, n - TUNING[s]))
+}
+
+/// Excitation, string decay and the five resonances of the box.
+/// The waveguide, picking dynamics, room and accompaniment are shared.
+@derive(Copy)
+pub struct StringVoice {
+    place: f32
+    up_place: f32
+    sustain: f32
+    sweep: f32
+    modes: [f32; 5]
+}
+
+pub fn Strings.voice(k: Strings) -> StringVoice {
+    match k {
+        .Guitar => StringVoice { place: 0.18, up_place: 0.15, sustain: 1.0, sweep: 1.0, modes: [98.0, 200.0, 295.0, 460.0, 960.0] }
+        .HighG => StringVoice { place: 0.28, up_place: 0.25, sustain: 0.42, sweep: 0.78, modes: [220.0, 395.0, 575.0, 870.0, 1480.0] }
+    }
+}

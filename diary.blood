@@ -33,7 +33,7 @@ pub fn Progress.keep_play_day(mut p: Progress, day: i64, secs: u64) {
 /// Counts the time something is really being played.
 pub fn App.tick_played(mut a: App, dt: f32) {
     if a.ear.strums != a.diary.seen_strums { a.diary.seen_strums = a.ear.strums; a.diary.quiet = 0.0 }
-    let practising = match a.screen { .Learn => true, .Change => true, .Rhythm => true, .Song => true, .Reading => true, .Jam => true, _ => false }
+    let practising = match a.screen { .Learn => true, .Change => true, .Rhythm => true, .Song => true, .Reading => true, .Scale => true, .Jam => true, _ => false }
     if !practising || !a.mic.active() { a.diary.quiet = 60.0; return }
     a.diary.quiet += dt
     if a.diary.quiet > STILL_PLAYING { return }
@@ -94,6 +94,9 @@ priv fn days_page(a: App, mut v: ui.View<Msg>, p: Page, open: i64) {
     let room: f32 = 350.0
     let today = a.daily.today
     p.press(mut v, "back", "← blunder", left, 20.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
+    p.press(mut v, "inst-guitar", "Guitar", left + 218.0, 20.0, 15.5, .Marker, if a.instrument == .Guitar { c_ink() } else { c_ink_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
+    let _ = p.write(mut v, "inst-dot", "·", left + 271.0, 20.0, 14.0, 15.5, .Marker, c_ink_dim())
+    p.press(mut v, "inst-uke", "Ukulele", left + 284.0, 20.0, 15.5, .Marker, if a.instrument == .HighG { c_ink() } else { c_ink_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
     let _ = p.write(mut v, "t", "Diary", left, 48.0, 200.0, 40.0, .Marker, c_ink())
     // The last row is this week, or as many weeks ago as was turned.
     let first = today - weekday(today).to_i64() - 7 * (WEEKS.to_i64() - 1 + a.diary.back)

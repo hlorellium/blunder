@@ -30,6 +30,8 @@ typedef struct {
     float wipe;                     // 0..1 progress of the board erase-and-write transition
     float focus;                    // how far the eye has settled on the chalkboard, to read it
     float settle;                   // how much smaller the corner still is than at rest
+    int strings, inspection;
+    simd_float4 palette[32];
 } BLFrame;
 
 @interface BLSceneView : NSView
@@ -75,6 +77,10 @@ static NSURL *asset(NSString *name, NSString *kind) {
 @property float lean, step, settle;
 // The tuning pegs show how their strings did.
 @property BOOL pegs;
+@property int strings, inspection;
+#ifdef BL_MODEL_STUDIO
+@property (copy) NSString *capture;
+#endif
 // The guitar is out of the picture.
 @property BOOL alone;
 @property (readonly) BLSceneView *view;
@@ -95,6 +101,9 @@ static NSURL *asset(NSString *name, NSString *kind) {
     _view.wantsLayer=YES;
     CAMetalLayer *layer=(CAMetalLayer *)_view.layer;
     layer.device=_dev;
+#ifdef BL_MODEL_STUDIO
+    layer.framebufferOnly=NO;
+#endif
     layer.backgroundColor=[NSColor colorWithSRGBRed:.06 green:.09 blue:.19 alpha:1].CGColor;
     layer.pixelFormat=MTLPixelFormatBGRA8Unorm;
     layer.allowsNextDrawableTimeout=YES;
@@ -199,10 +208,10 @@ static NSURL *asset(NSString *name, NSString *kind) {
     return made;
 }
 
-// Finger numbers, string names, muted and open marks, twelve cells in a row.
+// Finger numbers, string names, muted and open marks, thirteen cells in a row.
 - (void)loadMarks {
-    NSArray *all=@[@"1",@"2",@"3",@"4",@"E",@"A",@"D",@"G",@"B",@"e",@"×",@"○"];
-    const int side=160, w=side*12;
+    NSArray *all=@[@"1",@"2",@"3",@"4",@"E",@"A",@"D",@"G",@"B",@"e",@"×",@"○",@"C"];
+    const int side=160, w=side*(int)all.count;
     NSMutableData *data=[NSMutableData dataWithLength:w*side];
     CGColorSpaceRef gray=CGColorSpaceCreateDeviceGray();
     CGContextRef ctx=CGBitmapContextCreate(data.mutableBytes,w,side,8,w,gray,(CGBitmapInfo)kCGImageAlphaNone);
@@ -211,7 +220,7 @@ static NSURL *asset(NSString *name, NSString *kind) {
     NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
     NSFont *face=[NSFont fontWithName:@"AvenirNext-Heavy" size:132] ?: [NSFont boldSystemFontOfSize:132];
     NSDictionary *at=@{NSFontAttributeName:face,NSForegroundColorAttributeName:NSColor.whiteColor};
-    for (int i=0;i<12;i++) {
+    for (int i=0;i<all.count;i++) {
         NSRect ink=[all[i] boundingRectWithSize:NSMakeSize(1e4,1e4) options:NSStringDrawingUsesDeviceMetrics attributes:at];
         [all[i] drawWithRect:NSMakeRect(i*side+(side-ink.size.width)/2-ink.origin.x,(side-ink.size.height)/2-ink.origin.y,0,0) options:0 attributes:at];
     }
@@ -283,9 +292,11 @@ static NSURL *asset(NSString *name, NSString *kind) {
     _focus=_chalk.x>0 ? fminf(1,_focus+settle) : fmaxf(0,_focus-settle);
     BLFrame u={.res={w,h},.pt={pt.width,pt.height},.time=_still ? 12 : now-_born,.calm=calm(),.cm=cm,.size=size,.light=light,
                .fresh=_stale || _moving || _still,.elapsed=_drawn>0 ? MIN(.1,now-_drawn) : 0,
-               .view={part.width,part.height},.from={from,0},.panel=_panel,.chalk=_chalk,.lean=lean,.pegs=_pegs,
+               .view={part.width,part.height},.from={from,0},.panel=_panel,.chalk=_chalk,.lean=lean,.pegs=_pegs,.strings=_strings,
                .settle=_there ? _settle : 0,
                .wipe=_still ? 1 : _wipe,.focus=_focus*_focus*(3-2*_focus)};
+    u.inspection=_inspection;
+    memcpy(u.palette,surfacePalette[_strings==4],sizeof u.palette);
     Station from_=stations[AT_BOARD], to_=stations[_corner], all[3]={step_towards(&from_,&to_,_there ? _step : 0),from_,to_};
     float right[3], up[3], away[3]; axes(&to_,right,up,away);
     u.face[0]=(simd_float4){to_.at[0],to_.at[1],to_.at[2],to_.half[0]};
@@ -303,7 +314,7 @@ static NSURL *asset(NSString *name, NSString *kind) {
         simd_float4 c=simd_mul(eye,simd_make_float4(at,1));
         return (simd_float2){pt.width*.5f-c.x/c.z*zoom,pt.height*.5f+c.y/c.z*zoom};
     };
-    for (int s=0;s<6;s++) {
+    for (int s=0;s<_strings;s++) {
         simd_float2 a=seen(marks[s].at), b=seen(names[s]);
         u.mark[s]=(simd_float4){a.x,a.y,marks[s].shown,tint[s]};
         simd_float2 h=marks[s].correcting ? seen(marks[s].heard) : b;
@@ -359,8 +370,36 @@ static NSURL *asset(NSString *name, NSString *kind) {
             [cmd presentDrawable:top];
         }
     }
+#ifdef BL_MODEL_STUDIO
+    id<MTLBuffer> pixels=nil;
+    NSUInteger row=(w*4+255)&~255;
+    if (_capture) {
+        pixels=[_dev newBufferWithLength:row*h options:MTLResourceStorageModeShared];
+        id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+        [blit copyFromTexture:to.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+                   sourceSize:MTLSizeMake(w,h,1) toBuffer:pixels destinationOffset:0
+         destinationBytesPerRow:row destinationBytesPerImage:row*h];
+        [blit endEncoding];
+    }
+#endif
     [cmd presentDrawable:to];
     [cmd commit];
+#ifdef BL_MODEL_STUDIO
+    if (pixels) {
+        [cmd waitUntilCompleted];
+        CGColorSpaceRef rgb=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context=CGBitmapContextCreate(pixels.contents,w,h,8,row,rgb,
+            kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst);
+        CGImageRef image=CGBitmapContextCreateImage(context);
+        NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithCGImage:image];
+        NSData *png=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (![png writeToFile:_capture atomically:YES]) NSLog(@"Could not save %@",_capture);
+        CGImageRelease(image);
+        CGContextRelease(context);
+        CGColorSpaceRelease(rgb);
+        _capture=nil;
+    }
+#endif
     return YES;
 }
 @end

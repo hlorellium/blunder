@@ -50,6 +50,7 @@ pub fn App.chalk_marks(a: App) -> [f32; 4] {
             a.song_marks()
         }
         .Reading => [118.0, 28.0, 78.0, BOARD_W]
+        .Scale => [118.0, 28.0, 78.0, BOARD_W]
         .Check => [124.0, 26.0, 92.0, 12.0 + 58.0 * a.check.name().len().to_f32()]
         _ => [0.0; 4]
     }
@@ -83,19 +84,21 @@ pub fn App.board_id(a: App) -> u64 {
     if a.chalk_marks()[0] <= 0.0 { return 0 }
     // Nobody wipes the board on the way out.
     if a.leaving() { return a.board_seen }
-    match a.screen {
-        .Home => if a.on_shelf() { 3 } else if a.daily.day_over { 2 } else { 1 }
-        .Tuner => 4
-        .Rhythm => 5
+    let base = match a.screen {
+        .Home => if a.on_shelf() { 3u64 } else if a.daily.day_over { 2u64 } else { 1u64 }
+        .Tuner => 4u64
+        .Rhythm => 5u64
         .Learn => 100 + a.lesson.chord
         .Change => if a.neck.watching { 1000000 + a.drill.a * 1000 + a.drill.b } else { 200 + a.drill.now() }
         // One page for the whole test, so the eraser is never heard while a strum rings.
-        .Check => 6
+        .Check => 6u64
         // The bits of a tune come and go on paper, so the title stays.
         .Reading => 2000000 + a.play.song
+        .Scale => 3000000 + a.scale.scale
         .Song => 300 + a.play.song * 4 + (if a.song_on() { 1u64 } else { 0u64 }) + (if a.play.session.done { 2u64 } else { 0u64 })
-        _ => 0
+        _ => 0u64
     }
+    if base == 0 { 0 } else if a.instrument == .HighG { base + 10000000 } else { base }
 }
 
 /// Writes on the board as a tilted `Page`, so every word, rule, underline and
@@ -128,6 +131,33 @@ pub fn Page.tick_box(p: Page, mut v: ui.View<Msg>, key: str, x: f32, y: f32, wel
         } else if done {
             m.line(x + 6.5, y + 8.8, x + 13.5, y + 8.2, 2.5, c_chalk_dim())
         }
+    }
+}
+
+/// The instrument somebody drew in the corner, tilted on the board `Page`.
+pub fn Page.instrument_doodle(p: Page, mut v: ui.View<Msg>, kind: Strings, x: f32, y: f32) {
+    if kind == .HighG { p.ukulele_doodle(mut v, x, y) } else { p.guitar_doodle(mut v, x, y) }
+}
+
+/// A little concert ukulele in the corner of the board.
+pub fn Page.ukulele_doodle(p: Page, mut v: ui.View<Msg>, x: f32, y: f32) {
+    p.draw(mut v, "doodle") { mut m =>
+        let body: [(f32, f32); 12] = [(-10.0, 12.0), (-15.0, 24.0), (-6.0, 35.0), (6.0, 35.0), (15.0, 24.0), (10.0, 12.0), (9.0, 4.0), (10.0, -4.0), (3.0, -9.0), (-3.0, -9.0), (-10.0, -4.0), (-9.0, 4.0)]
+        for i in 0..12u64 {
+            let a = body[i]
+            let b = body[(i + 1) % 12]
+            m.line(x + 24.0 + a.0, y + 66.0 + a.1, x + 24.0 + b.0, y + 66.0 + b.1, 2.3, c_chalk())
+        }
+        m.ring(x + 24.0, y + 76.0, 4.2, 2.3, c_chalk())
+        m.line(x + 21.5, y + 57.0, x + 21.5, y + 32.0, 2.3, c_chalk())
+        m.line(x + 26.5, y + 57.0, x + 26.5, y + 32.0, 2.3, c_chalk())
+        let head = [(x + 20.0, y + 32.0), (x + 19.0, y + 22.0), (x + 29.0, y + 22.0), (x + 28.0, y + 32.0)]
+        for i in 0..4u64 { m.line(head[i].0, head[i].1, head[(i + 1) % 4].0, head[(i + 1) % 4].1, 2.3, c_chalk()) }
+        m.line(x + 18.0, y + 91.0, x + 30.0, y + 90.0, 2.3, c_chalk())
+        m.dot(x + 17.5, y + 25.0, 1.5, c_chalk())
+        m.dot(x + 17.5, y + 29.5, 1.5, c_chalk())
+        m.dot(x + 30.5, y + 25.0, 1.5, c_chalk())
+        m.dot(x + 30.5, y + 29.5, 1.5, c_chalk())
     }
 }
 
@@ -189,10 +219,10 @@ pub fn chalk_btn(mut v: ui.View<Msg>, key: str, text: str, size: f32, color: ui.
 /// The chord to play, chalked large, with the way to its other version. That goes under the name when the hand
 /// is close to it, and beside it when the headstock is. The guitar can still reach in front of the board, so
 /// these words have an edge.
-pub fn chalk_head(mut v: ui.View<Msg>, ix: u64, easy: bool, under: bool, back: |mut ui.View<Msg>| -> ()) {
+pub fn chalk_head(mut v: ui.View<Msg>, kind: Strings, ix: u64, easy: bool, under: bool, back: |mut ui.View<Msg>| -> ()) {
     v.stack("head", ui.Box { w: .Hug, h: .Hug }) { mut v =>
         // A line of chalk has a lot of air above it. The name moves up into it, clear of the tuning peg.
-        v.col("chord", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v => chalk_chord(mut v, ix, easy, under) }
+        v.col("chord", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v => chalk_chord(mut v, kind, ix, easy, under) }
         v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v => back(mut v) }
     }
 }
@@ -209,34 +239,34 @@ pub fn chalk_name(mut v: ui.View<Msg>, name: str, more: str, back: |mut ui.View<
 }
 
 /// The way from one chord to another, in the same place.
-pub fn chalk_pair(mut v: ui.View<Msg>, from: u64, to: u64, easy: bool, back: |mut ui.View<Msg>| -> ()) {
+pub fn chalk_pair(mut v: ui.View<Msg>, kind: Strings, from: u64, to: u64, easy: bool, back: |mut ui.View<Msg>| -> ()) {
     let words = "${chord_name(from)} → ${chord_name(to)}"
     let size = 60.0 * std.num.min(1.0, 318.0 / std.num.max(v.measure_text(words, ui.Font.sized(60.0, CHALK_FACE)), 1.0))
     v.stack("head", ui.Box { w: .Hug, h: .Hug }) { mut v =>
         v.col("pair", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.row("names", ui.Box { w: .Hug, h: .Fixed { pt: 80.0 }, align: .Center }) { mut v => edged(mut v, "name", words, size, CHALK_FACE, c_chalk()) }
             v.row("versions", ui.Box { w: .Hug, gap: 10.0, pad: ui.Insets { left: 11.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                for ix in [from, to] { if has_easy(ix) { v.col_ix(ix, ui.Box { w: .Hug }) { mut v => edged(mut v, "which", version_name(ix, easy), 14.5, MARKER_FACE, c_chalk()) } } }
+                for ix in [from, to] { if has_easy_for(kind, ix) { v.col_ix(ix, ui.Box { w: .Hug }) { mut v => edged(mut v, "which", version_name(ix, easy), 14.5, MARKER_FACE, c_chalk()) } } }
             }
             v.row("switch-row", ui.Box { w: .Hug, pad: ui.Insets { left: 11.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                if has_easy(from) && has_easy(to) { chalk_switch(mut v, if easy { "⇄ full shapes" } else { "⇄ easy shapes" }, easy, 14.5) }
-                else if has_easy(from) || has_easy(to) { chalk_switch(mut v, other_version(if has_easy(to) { to } else { from }, easy), easy, 14.5) }
+                if has_easy_for(kind, from) && has_easy_for(kind, to) { chalk_switch(mut v, if easy { "⇄ full shapes" } else { "⇄ easy shapes" }, easy, 14.5) }
+                else if has_easy_for(kind, from) || has_easy_for(kind, to) { chalk_switch(mut v, other_version(if has_easy_for(kind, to) { to } else { from }, easy), easy, 14.5) }
             }
         }
         v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v => back(mut v) }
     }
 }
 
-priv fn chalk_chord(mut v: ui.View<Msg>, ix: u64, easy: bool, under: bool) {
+priv fn chalk_chord(mut v: ui.View<Msg>, kind: Strings, ix: u64, easy: bool, under: bool) {
     v.row("chord", ui.Box { w: .Hug, h: .Fixed { pt: if under { 118.0 } else { 132.0 } }, align: if under { .Start } else { .Center }, gap: 12.0 }) { mut v =>
         edged(mut v, "name", chord_name(ix), 82.0 * name_fit(ix), CHALK_FACE, c_chalk())
-        if !under { chalk_version(mut v, ix, easy, if chord_name(ix).len() > 1 { 15.0 } else { 17.0 }) }
+        if !under { chalk_version(mut v, kind, ix, easy, if chord_name(ix).len() > 1 { 15.0 } else { 17.0 }) }
     }
-    if under { v.col("under", ui.Box { w: .Hug, pad: ui.Insets { left: 11.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => chalk_version(mut v, ix, easy, 14.5) } }
+    if under { v.col("under", ui.Box { w: .Hug, pad: ui.Insets { left: 11.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => chalk_version(mut v, kind, ix, easy, 14.5) } }
 }
 
-priv fn chalk_version(mut v: ui.View<Msg>, ix: u64, easy: bool, size: f32) {
-    if !has_easy(ix) { return }
+priv fn chalk_version(mut v: ui.View<Msg>, kind: Strings, ix: u64, easy: bool, size: f32) {
+    if !has_easy_for(kind, ix) { return }
     v.col("version", ui.Box { w: .Hug, gap: 0.0 }) { mut v =>
         edged(mut v, "which", version_name(ix, easy), size, MARKER_FACE, c_chalk())
         chalk_switch(mut v, other_version(ix, easy), easy, size)

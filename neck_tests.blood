@@ -314,7 +314,7 @@ priv fn placed(a: Chord, b: Chord) -> ([f32; 12], [f32; 25]) needs { NeckView } 
     for s in 0..6u64 { frets[s] = a.frets[s]; fingers[s] = a.fingers[s]; frets[6 + s] = b.frets[s]; fingers[6 + s] = b.fingers[s] }
     let at: [f32; 12] = [0.0; 12]
     let wire: [f32; 25] = [0.0; 25]
-    assert NeckView.place(frets, fingers, mut at, mut wire) == 0
+    assert NeckView.place(a.kind.count().to_i32(), frets, fingers, mut at, mut wire) == 0
     (at, wire)
 }
 
@@ -362,5 +362,58 @@ test "a finger that two chords share stays in one spot between any two chords in
                 for s in 0..6u64 { if fixed[s] { assert at[s] == at[6 + s] } }
             }
         }
+    }
+}
+
+test "the concert neck fits every ukulele grip and preserves the guitar scale" {
+    provide { NeckView } {
+        for i in 0..UKE_CHORDS.len {
+            let chord = shape_for(.HighG, i, false)
+            let (at, wire) = placed(chord, chord)
+            assert (wire[12] - 18.81).abs() < 0.001
+            for s in 0..6u64 {
+                if chord.frets[s] <= 0 { assert at[s] == -1.0; continue }
+                let f = chord.frets[s].to_u64()
+                assert at[s] > wire[f - 1] && at[s] < wire[f]
+            }
+        }
+        let (shared, _) = placed(shape_for(.HighG, 1, false), shape_for(.HighG, 5, false))
+        assert shared[0] == shared[6]
+        let (crowded, _) = placed(shape_for(.HighG, 2, false), shape_for(.HighG, 2, false))
+        assert crowded[0] < crowded[1] && crowded[1] < crowded[2]
+        let (_, guitar) = placed(shape(0, false), shape(0, false))
+        assert (guitar[12] - 32.4).abs() < 0.001
+    }
+}
+
+test "ukulele shares the live hand, finger lift and change preview across unified screens" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("/nowhere", [], Progress {}, .Pretend)
+        let rect: [f32; 4] = [360.0, 100.0, 480.0, 400.0]
+        a.update(.SetInstrument(.HighG), 0.0)
+        let whole = neck_frame(a, rect, false)
+        assert whole.kind == .HighG && whole.camera == STUDIO_VIEW
+        a.update(.Open(.Learn(5)), 0.0)
+        a.update(.ShowFinger, 0.0)
+        a.lesson.show = 1.0
+        let lift = neck_frame(a, rect, true)
+        assert lift.kind == .HighG && lift.pose == 1.0 && lift.camera == FRET_VIEW && lift.tint[0] == TINT_TARGET
+        assert lift.fingers[0] == 2 && lift.fingers[6] == 0 && lift.fingers[8] == 1
+        a.update(.StudyChange, 0.0)
+        for _ in 0..150u64 { a.update(.Tick, 1.0 / 60.0) }
+        let motion = neck_frame(a, rect, true)
+        assert motion.kind == .HighG && motion.camera == HAND_VIEW && (motion.pose - 0.5).abs() < 0.01
+        assert motion.fingers[3] == 3 && motion.fingers[6] == 2
+        a.update(.PauseChange, 0.0)
+        a.update(.Tick, 0.1)
+        assert neck_frame(a, rect, true).pose == motion.pose
+        a.update(.PracticeChange, 0.0)
+        let live = neck_frame(a, rect, true)
+        assert !a.neck.watching && live.pose < 0.0 && live.hand && live.fingers[3] == 3
+        a.update(.Open(.Tune), 0.0)
+        let pegs = neck_frame(a, rect, true)
+        assert pegs.kind == .HighG && pegs.camera == PEG_VIEW && !pegs.hand && pegs.pose < 0.0
+        a.update(.SetInstrument(.Guitar), 0.0)
+        assert neck_frame(a, rect, false).kind == .Guitar && !a.neck.watching
     }
 }

@@ -85,8 +85,12 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             }
             return run_analyze(opts, songs)?
         }
-        let (progress, said) = recover_progress(home)
-        let app = App.new(home, move songs, move progress, if args.contains("--pretend") { Mic.Pretend } else { Mic.Asking })
+        let (guitar_progress, said) = recover_progress_for(home, .Guitar)
+        let (uke_progress, _) = recover_progress_for(home, .HighG)
+        let start_inst = guitar_progress.instrument
+        let app = App.new(home, move songs, move guitar_progress, if args.contains("--pretend") { Mic.Pretend } else { Mic.Asking })
+        app.other_progress = move uke_progress
+        if start_inst == .HighG { app.set_instrument(.HighG) }
         app.note = said
         app.finish_recordings()
         app.start_relisten()
@@ -100,10 +104,22 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         } else {
             for e in ENGINES { if e.name() == chosen { app.ear.engine = e } }
         }
+        let inst_flag = flag(args, "--instrument")
+        if inst_flag == "ukulele" { app.set_instrument(.HighG) }
+        else if inst_flag == "guitar" { app.set_instrument(.Guitar) }
         let first = flag(args, "--open")
+        if first == "ukulele" || first.starts_with("ukulele:") {
+            app.set_instrument(.HighG)
+            if first == "ukulele:changes" { app.update(.StudyChange, 0.0) }
+            if first == "ukulele:tune" { app.open(.Tune) }
+            for i in 0..CHORDS.len {
+                if first == "ukulele:${CHORDS[i].name}" { app.open(.Learn(i)) }
+            }
+        }
         if step_of(first) is .Some(s) { app.open(s) }
         if first == "songs" { app.update(.SetTab(.Songs), 0.0) }
         if first == "diary" { app.update(.SetTab(.Diary), 0.0) }
+        if first == "path" { app.update(.SetTab(.Path), 0.0) }
         if first.starts_with("diary:") { app.update(.SetTab(.Diary), 0.0); app.update(.DiaryDay(app.daily.today - (std.num.parse_u64(part(first, 6, first.len())) ?? 0).to_i64()), 0.0) }
         if first == "chords" { app.update(.SetTab(.Chords), 0.0) }
         if first == "workshop" { app.workshop = true }
@@ -177,8 +193,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                         dt = 1.0 / 60.0
                         // A picture takes a while to be loaded and saved, so the film has its own clock.
                         if clock.elapsed_ns() < 1500000000 { dt = 0.0 } else {
-                            if frame == 4 { let to = flag(args, "--to"); if to == "songs" { a.update(.SetTab(.Songs), 0.0) } else if to == "recordings" { a.update(.SetTab(.Takes), 0.0) } else if to == "tune" { a.update(.Open(.Tune), 0.0) } else { a.update(.Go(.Jam), 0.0) } }
-                            if frame == 54 { a.update(.Go(.Home), 0.0) }
+                            if !a.neck.watching && frame == 4 { let to = flag(args, "--to"); if to == "songs" { a.update(.SetTab(.Songs), 0.0) } else if to == "recordings" { a.update(.SetTab(.Takes), 0.0) } else if to == "tune" { a.update(.Open(.Tune), 0.0) } else { a.update(.Go(.Jam), 0.0) } }
+                            if !a.neck.watching && frame == 54 { a.update(.Go(.Home), 0.0) }
                             frame += 1
                         }
                     }

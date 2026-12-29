@@ -433,7 +433,7 @@ priv fn draw_leaf(a: App, mut v: ui.View<Msg>, song: Song, first: u64, pages: u6
             end -= tw + 16.0
         }
         if !tune && (single || !left) && a.play.aids.diagram && !a.play.session.targets.is_empty() {
-            let c = shape(a.play.session.targets[a.song_shown()].chord, a.easy)
+            let c = shape_for(a.instrument, a.play.session.targets[a.song_shown()].chord, a.easy)
             p.chord(mut v, c, end-24.0, 5.0, 50.0)
             let name = chord_name(a.play.session.targets[a.song_shown()].chord)
             let tw = line_width(mut v, name, 21.0, .Marker)
