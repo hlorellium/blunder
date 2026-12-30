@@ -910,11 +910,10 @@ float3 finished(float2 uv, constant U &u, texture2d<float> hdr, texture2d<float>
 // Lies over the words on the board. Chalk only catches on the high spots of a board, so the board itself is drawn
 // again wherever the chalk missed it. Subtle felt-eraser sweep sheen, tray-edge dust, time-of-day light and the
 // erase-then-write transition all live here in board coordinates.
-fragment float4 chalk(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> hdr [[texture(0)]], texture2d<float> blur [[texture(1)]],
-                      texture2d<float> g [[texture(2)]], texture2d<float> gh [[texture(3)]], texture2d<float> halo [[texture(4)]]) {
-    if (g.sample(near,v.uv).a>=.1 || gh.sample(near,v.uv).a>=.1) return 0;         // words in front of the guitar stay whole
+float4 chalkOver(float2 uv, constant U &u, float3 roomC, texture2d<float> g, texture2d<float> gh) {
+    if (g.sample(near,uv).a>=.1 || gh.sample(near,uv).a>=.1) return float4(0);     // words in front of the guitar stay whole
     // Where the writing starts and how big it is, as `board_place` in board.blood has it.
-    float2 P=v.uv*u.pt; float k=max(u.pt.x/1180,u.pt.y/786.7), big=max(1.,min(u.pt.x/1180,u.pt.y/780)), size=clamp(min((u.pt.y-90*big-74*k)/512,u.pt.x/850),.5,k);
+    float2 P=uv*u.pt; float k=max(u.pt.x/1180,u.pt.y/786.7), big=max(1.,min(u.pt.x/1180,u.pt.y/780)), size=clamp(min((u.pt.y-90*big-74*k)/512,u.pt.x/850),.5,k);
     if (any(u.eye[0]!=u.eye[2])) {                                                // a step away, the writing is where the board is
         float2 full=max(u.pt.x/1.5,u.pt.y)*float2(1.5,1); float3 d=lookFrom(u.eye[0],u.eye[1],P/full);
         P=seenFrom(u.eye[2],u.eye[3],u.eye[0].xyz+d*(2.54-u.eye[0].z)/d.z).xy*full;
@@ -922,7 +921,7 @@ fragment float4 chalk(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float2 d=P-float2(40,74)*k, q=float2(d.x*.99955-d.y*.03002,d.x*.03002+d.y*.99955)/size;
     float2 room=float2(350*k/size,u.chalk.x)-q;
     float in_=smoothstep(-16.,-10.,q.x)*smoothstep(-16.,-10.,q.y)*smoothstep(0.,6.,room.x)*smoothstep(0.,12.,room.y)*smoothstep(0.,4.,u.pt.y-94*big-P.y);
-    if (in_<=0) return 0;
+    if (in_<=0) return float4(0);
 
     // Height-field chalk thresholding: slate micro-pits, 35-degree stick drag and gentle hand pressure.
     float bold=smoothstep(-6.,6.,q.y-u.chalk.y)*smoothstep(-6.,6.,u.chalk.z-q.y)*smoothstep(-8.,8.,u.chalk.w-q.x);
@@ -964,10 +963,13 @@ fragment float4 chalk(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float night=smoothstep(.72,1.,h);
     float3 chalkTint=mix(float3(.93,.95,.88),float3(1.0,.90,.78),sunset*.55);
     chalkTint=mix(chalkTint,float3(.82,.88,.92),night*.35);
-    float3 c=saturate(finished(v.uv,u,hdr,blur,halo));
     float filmDust=saturate(dust+smear);
     float a=gone+(1.-gone)*filmDust;
-    return float4(c*gone+chalkTint*filmDust,a)*in_*(1-u.lean);
+    return float4(roomC*gone+chalkTint*filmDust,a)*in_*(1-u.lean);
+}
+fragment float4 chalk(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> hdr [[texture(0)]], texture2d<float> blur [[texture(1)]],
+                      texture2d<float> g [[texture(2)]], texture2d<float> gh [[texture(3)]], texture2d<float> halo [[texture(4)]]) {
+    return chalkOver(v.uv,u,saturate(finished(v.uv,u,hdr,blur,halo)),g,gh);
 }
 
 // What `light` lays over a point of the window: its colour and how much of it.
@@ -997,4 +999,60 @@ fragment float4 finish(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<
     c=mix(mix(rgb(0xfff4dc),hourAt(saturate(u.light.hour)).rim,.35),c,saturate(d-g+.5));
     float a=saturate(d+g+.5);
     return float4(c*a,a);
+}
+
+// Unified single-pass Web composite: combines finished room/guitar/hand, UI paper (`uiBack`),
+// UI typography (`uiInk`), exact corner paper-lighting (`over`), chalkboard height-field dust (`chalkOver`),
+// and subtle shared sun-shaft warmth + film halation with zero cross-canvas copies.
+fragment float4 compose(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> hdr [[texture(0)]], texture2d<float> blur [[texture(1)]],
+                        texture2d<float> above [[texture(2)]], texture2d<float> halo [[texture(3)]], texture2d<float> g [[texture(4)]],
+                        texture2d<float> gh [[texture(5)]], texture2d<float> uiBack [[texture(6)]], texture2d<float> uiInk [[texture(7)]]) {
+    float2 uv=v.uv;
+    if (u.inspection>0) return float4(hdr.sample(smooth,uv).rgb,1);
+    float3 roomC=saturate(finished(uv,u,hdr,blur,halo));
+    float4 bk=uiBack.sample(smooth,uv), tx=uiInk.sample(smooth,uv);
+    float4 ui=float4(tx.rgb+bk.rgb*(1.-tx.a),tx.a+bk.a*(1.-tx.a));
+    if (u.light.paper>0. && u.lean>0. && ui.a>.001) {
+        float4 s=over(uv,u,above);
+        ui.rgb=ui.rgb*(1.-s.a)+s.rgb*(s.a*ui.a);
+    }
+    float3 c=ui.rgb+roomC*(1.-ui.a);
+    if (u.chalk.x>0. && u.lean<1.) {
+        float4 ch=chalkOver(uv,u,roomC,g,gh);
+        c=ch.rgb+c*(1.-ch.a);
+    }
+    // Shared room atmosphere: window sun shafts & soft film halation gently bridge onto paper slips in the room.
+    if (u.lean<1. && ui.a>.01) {
+        float w=saturate(u.light.hour), night=smoothstep(.72,1.,w), still=1.-u.calm;
+        float k=min(u.pt.x/1180,u.pt.y/780);
+        float2 q=(uv*u.view+u.from-u.pt*.5)/k;
+        float3 hl=halo.sample(smooth,uv).rgb;
+        c+=hl*hl*(.035*(1.-.5*night)*ui.a*(1.-u.lean));
+        float sh=shafts(q,u.time*still)*(1.-night)*(1.-u.lean);
+        if (sh>.02) c=mix(c,hourAt(w).sunlit,sh*.028*ui.a);
+    }
+    return float4(saturate(c),1);
+}
+// Unified composite over a pre-finished room texture (for split next-chord panel or 1-tap cached corner settle).
+fragment float4 composeFlat(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> base [[texture(0)]], texture2d<float> above [[texture(1)]],
+                            texture2d<float> g [[texture(2)]], texture2d<float> gh [[texture(3)]], texture2d<float> uiBack [[texture(4)]], texture2d<float> uiInk [[texture(5)]]) {
+    float2 uv=v.uv;
+    float2 roomUv=uv;
+    if (u.settle>0.) {
+        float2 p=abs(float2(.5)+(uv-.5)/max(.5,1.-u.settle));
+        roomUv=1.-abs(1.-p);
+    }
+    float3 roomC=base.sample(smooth,roomUv).rgb;
+    float4 bk=uiBack.sample(smooth,uv), tx=uiInk.sample(smooth,uv);
+    float4 ui=float4(tx.rgb+bk.rgb*(1.-tx.a),tx.a+bk.a*(1.-tx.a));
+    if (u.light.paper>0. && u.lean>0. && ui.a>.001) {
+        float4 s=over(uv,u,above);
+        ui.rgb=ui.rgb*(1.-s.a)+s.rgb*(s.a*ui.a);
+    }
+    float3 c=ui.rgb+roomC*(1.-ui.a);
+    if (u.chalk.x>0. && u.lean<1.) {
+        float4 ch=chalkOver(uv,u,roomC,g,gh);
+        c=ch.rgb+c*(1.-ch.a);
+    }
+    return float4(saturate(c),1);
 }

@@ -37,11 +37,13 @@ async function onlyHere() {
 
 export async function start() {
   await onlyHere()
-  const back = $('back'), ink = $('ink'), stage = $('stage')
+  // Unified single-canvas compositor: WebGPU paper (`back`) and 2D typography (`ink`) render offscreen
+  // and are composited into `#room` in one WebGL2 pass with shared room lighting, chalk dust and halation.
+  const back = document.createElement('canvas'), ink = document.createElement('canvas'), stage = $('stage')
   const [, , room, [how, draw], module] = await Promise.all([
     openFonts(),
     openFiles(text => { $('trouble').textContent = text; $('trouble').hidden = !text }),
-    openRoom($('room'), $('light')),
+    openRoom($('room')),
     renderer(back, e => fail(e)),
     WebAssembly.compileStreaming(fetch('surface.wasm')),
   ])
@@ -134,6 +136,7 @@ export async function start() {
       }
       if (stats.keep) { stats.keep = false; stats.kept = { ...frame, quads: frame.quads.slice(), tris: frame.tris.slice(), strokes: frame.strokes.slice(), clips: clip.slice() } }
       draw(frame, wide, high, scale, { baseInk: words })
+      room.setUI(back, ink, nq + nt + ns > 0, frame.runs.length > 0)
       stats.frames++
       stats.last = { shapes: nq, triangles: nt, words: nr, lines: ns, pictures: nm, icons: ni }
       return 1n
@@ -229,7 +232,7 @@ export async function start() {
   }
   const once = () => {
     const from = performance.now()
-    try { app.page_turn(handle, wide, high) } catch (e) { return fail(e) }
+    try { app.page_turn(handle, wide, high); room.present() } catch (e) { return fail(e) }
     const took = performance.now() - from
     stats.turns++; stats.slowest = Math.max(stats.slowest * .99, took)
     return took

@@ -37,14 +37,6 @@ const COPY = `#version 300 es
 precision highp float;
 uniform sampler2D from_; in vec2 uv_; out vec4 ink_;
 void main() { ink_ = textureLod(from_, uv_, 0.); }`
-// 1-tap UV-folded corner settle zoom (matches settled() in scene.metal without rerunning 48-tap blur + halo + finish).
-const SETTLE_COPY = `#version 300 es
-precision highp float;
-uniform sampler2D from_; uniform vec2 step_; in vec2 uv_; out vec4 ink_;
-void main() {
-  vec2 p = abs(vec2(.5) + (uv_ - .5) / max(.5, 1. - step_.x));
-  ink_ = textureLod(from_, 1. - abs(1. - p), 0.);
-}`
 
 // To neck_view.h, 0 is long ago, as on a Mac that has been on for a while. A page's own clock starts at 0.
 const seconds = () => 1000 + performance.now() / 1000
@@ -74,7 +66,7 @@ async function loadHand() {
   return { x, keep, handBin }
 }
 
-export async function openRoom(canvas, over) {
+export async function openRoom(canvas) {
   const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: 'high-performance' })
   if (!gl || !gl.getExtension('EXT_color_buffer_float')) throw Error('this browser cannot draw it (WebGL 2 is missing or turned off)')
   const programs = compile(gl)
@@ -154,6 +146,17 @@ export async function openRoom(canvas, over) {
   if (typeof requestIdleCallback === 'function') setTimeout(() => requestIdleCallback(prefetch, { timeout: 3000 }), 1500)
   else setTimeout(prefetch, 2000)
   const black = texture(gl.NEAREST, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255])))
+  const clearTex = texture(gl.NEAREST, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0])))
+  const uiBackTex = texture(gl.LINEAR, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0])))
+  const uiInkTex = texture(gl.LINEAR, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0])))
+  const uploadUI = (tex, src) => {
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src)
+  }
   let here = 0, there = null, came = false
   const go = to => {
     if (to === here) return
@@ -346,19 +349,51 @@ export async function openRoom(canvas, over) {
     return { v, g, gh, at, blur: noGlow ? black : v.blur, some, w, h, geomChanged: !sceneSame || !armSame }
   }
 
-  const words = over.getContext('2d')
   const desk = x.room(1024)
-  let last = '', emptied = true, resting = null, kept = null, overBox = [0, 0], chalkAt = 0, chalkKey = '', cornerKey = ''
+  let resting = null, kept = null, cornerKey = '', uiState = null, uiDirty = false, roomDirty = false, pending = null
   x.neck_start(seconds())
   // Shaders are only made ready when something is drawn with them, so that happens before the page shows.
   return {
     ready: c => c === 0 || (c === here && came),
+    // Called by host.js right after WebGPU (`back`) and 2D (`ink`) redraw changed UI bytes.
+    setUI(back, ink, hasBack, hasInk) {
+      uiState = { back, ink, hasBack, hasInk }
+      uiDirty = true
+    },
+    // Unified single-pass composite into the one visible `#room` canvas, run once per frame after UI updates.
+    present() {
+      if (!pending || (!roomDirty && !uiDirty)) return
+      if (uiDirty && uiState) {
+        if (uiState.hasBack) uploadUI(uiBackTex, uiState.back)
+        if (uiState.hasInk) uploadUI(uiInkTex, uiState.ink)
+        uiDirty = false
+      }
+      const bk = uiState?.hasBack ? uiBackTex : clearTex
+      const tx = uiState?.hasInk ? uiInkTex : clearTex
+      gl.bindVertexArray(cover)
+      gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(false)
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frame)
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, pending.frameBytes)
+      if (pending.mode === 'corner') {
+        const { v0, at, g, gh } = pending
+        pass('composeFlat', null, [v0.corner, at, g, gh, bk, tx])
+      } else if (pending.nextShown && views[1]) {
+        const { d, nextLeft, scale } = pending
+        pass('finish', d.v.corner, [d.v.picture, d.blur, d.at, d.v.halo], d.some)
+        pass('copy', d.v.corner, [views[1].out], { blend: true, at: [Math.round(nextLeft * scale), 0], box: [0, 0, views[1].w, views[1].h] })
+        pass('composeFlat', null, [d.v.corner, d.at, d.g, d.gh, bk, tx])
+      } else {
+        const { d } = pending
+        pass('compose', null, [d.v.picture, d.blur, d.at, d.v.halo, d.g, d.gh, bk, tx], d.some)
+      }
+      roomDirty = false
+    },
     // What blunder_neck_show is given, with every list already taken out of the app's memory. Returns the string that was plucked, or -1.
     show(a) {
       const wide = canvas.clientWidth, high = canvas.clientHeight, scale = Math.min(Math.min(3, devicePixelRatio || 1), Math.sqrt(8.3e6 / Math.max(1, wide * high)))
       const w = Math.round(wide * scale), h = Math.round(high * scale)
       if (w < 8 || h < 8) return -1
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = over.width = w; canvas.height = over.height = h; x.neck_stale(); kept = null; chalkKey = ''; cornerKey = '' }
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; x.neck_stale(); kept = null; cornerKey = ''; roomDirty = true }
       go(Math.max(0, Math.min(PLACES.length - 1, a.corner)))
       hang(a.strings === 6 ? 1 : 0)
       let to = desk
@@ -379,52 +414,26 @@ export async function openRoom(canvas, over) {
       const same = main.rests && resting && kept && Math.abs(hour - resting[0]) < 1e-3 && Math.abs(paper - resting[1]) < 4e-3
       resting = main.rests ? [hour, paper] : null
       if (same) return picked
-      // Static corners (Table, Tapes): render the 1:1 settled room + paper light ONCE and zoom via a 1-tap shader during
-      // the 0.24s settle animation instead of rerunning 48-tap blur + halo + 4K WebGL->2D drawImage every frame.
+      // Static corners (Table, Tapes): render the 1:1 settled room ONCE into v0.corner and composite UI + paper light
+      // in 1 pass during settle/scroll/hover without rerunning 48-tap blur or bloom.
       if (there && main.alone && main.lean >= 1 && !main.hand && main.chalk <= 0 && hit > 1 && muddy > 1) {
         const ck = `${here}|${w}|${h}|${Math.round(hour * 500)}|${Math.round(paper * 250)}`
         const v0 = sized(0, main.res[0], main.res[1])
         if (ck !== cornerKey) {
           const d = kept = draw(0, main, a.strings, scale, true)
+          // Bake pure finished room into v0.corner (zero paper inverse-alpha so composeFlat shades only UI).
+          gl.bufferSubData(gl.UNIFORM_BUFFER, 11 * 4, ZERO_F32)
           pass('finish', v0.corner, [d.v.picture, d.blur, d.at, d.v.halo], d.some)
-          const none = paper <= .01
-          if (!none) {
-            pass('light', null, [d.at], { clear: true, box: [0, 0, w, h] })
-            words.clearRect(0, 0, w, h)
-            words.drawImage(canvas, 0, 0, w, h, 0, 0, w, h)
-            overBox = [w, h]
-          } else if (!emptied) { words.clearRect(0, 0, overBox[0] || w, overBox[1] || h); overBox = [0, 0] }
-          emptied = none
-          cornerKey = ck; chalkKey = ''
+          cornerKey = ck
         }
-        gl.bindVertexArray(cover)
-        gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(false)
-        pass('settleCopy', null, [v0.corner], { set: [main.settle, 0] })
+        pending = { mode: 'corner', v0, at: there, g: v0.surface[0].color, gh: v0.surface[1].color, frameBytes: read(0).frame.slice() }
+        roomDirty = true
         return picked
       }
       cornerKey = ''
       const d = kept = draw(0, main, a.strings, scale)
-      // The light that lies over the words is drawn first and lifted onto its own canvas, as a page can't show two pictures from one place.
-      const none = main.chalk <= 0 && (paper <= .01 || !main.lean)
-      if (!none) {
-        const k = Math.max(wide / 1180, high / 786.7) * scale, lit = main.chalk <= 0
-        const bw = lit ? w : Math.min(w, Math.floor(500 * k)), bh = lit ? h : Math.min(h, Math.floor(740 * k))
-        const wipe = main.wipe
-        const nowMs = performance.now()
-        const ck = `${lit ? 1 : 0}|${bw}|${bh}|${a.chalk[0].toFixed(1)},${a.chalk[1].toFixed(1)},${a.chalk[2].toFixed(1)},${a.chalk[3].toFixed(1)}|${Math.round(hour * 500)}|${Math.round(paper * 250)}|${main.lean.toFixed(3)}`
-        // On a calm settled board, chalk dust only drifts via slow sun shafts (~18 s cycle), so updating #light at 10 Hz
-        // is visually identical while avoiding a WebGL->2D copy stall on 5 of every 6 frames.
-        const active = d.geomChanged || lit || wipe < .999 || hit < 1 || muddy < 1 || a.near > 0 || ck !== chalkKey || emptied
-        if (active || nowMs - chalkAt >= 100) {
-          pass(lit ? 'light' : 'chalk', null, lit ? [d.at] : [d.v.picture, d.blur, d.g, d.gh, d.v.halo], { clear: true, box: [0, h - bh, bw, bh] })
-          words.clearRect(0, 0, Math.max(bw, overBox[0]), Math.max(bh, overBox[1]))
-          words.drawImage(canvas, 0, 0, bw, bh, 0, 0, bw, bh)
-          overBox = [bw, bh]; chalkAt = nowMs; chalkKey = ck
-        }
-      } else if (!emptied) { words.clearRect(0, 0, overBox[0] || w, overBox[1] || h); overBox = [0, 0]; chalkKey = '' }
-      emptied = none
-      pass('finish', null, [d.v.picture, d.blur, d.at, d.v.halo], d.some)
-      if (next.shown && views[1]) pass('copy', null, [views[1].out], { blend: true, at: [Math.round(next.left * scale), 0], box: [0, 0, views[1].w, views[1].h] })
+      pending = { mode: 'live', d, nextShown: !!next.shown, nextLeft: next.left, scale, frameBytes: read(0).frame.slice() }
+      roomDirty = true
       return picked
     },
     place: (strings, frets, fingers, count) => {
@@ -440,7 +449,7 @@ export async function openRoom(canvas, over) {
 function compile(gl) {
   const make = (kind, code) => { const s = gl.createShader(kind); gl.shaderSource(s, code); gl.compileShader(s); return s }
   const vertex = make(gl.VERTEX_SHADER, COVER), all = {}
-  const codes = { ...shaders, blur: { code: BLUR, textures: ['from_'] }, haloBlur: { code: HALO_BLUR, textures: ['from_'] }, copy: { code: COPY, textures: ['from_'] }, settleCopy: { code: SETTLE_COPY, textures: ['from_'] } }
+  const codes = { ...shaders, blur: { code: BLUR, textures: ['from_'] }, haloBlur: { code: HALO_BLUR, textures: ['from_'] }, copy: { code: COPY, textures: ['from_'] } }
   for (const [name, { code }] of Object.entries(codes)) if (name !== 'surface') {
     const program = gl.createProgram(), s = make(gl.FRAGMENT_SHADER, code)
     gl.attachShader(program, vertex); gl.attachShader(program, s); gl.linkProgram(program)
