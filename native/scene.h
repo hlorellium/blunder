@@ -17,6 +17,28 @@ static NSURL *asset(NSString *name, NSString *kind) {
     return u ?: [NSURL fileURLWithPath:[NSString stringWithFormat:@"native/%@.%@",name,kind]];
 }
 
+// Finger numbers, string names, muted and open marks, thirteen cells in a row.
+enum { markSide=160, markCount=13 };
+static NSData *drawMarks(void) {
+    NSArray *all=@[@"1",@"2",@"3",@"4",@"E",@"A",@"D",@"G",@"B",@"e",@"×",@"○",@"C"];
+    const int side=markSide, w=side*markCount;
+    NSMutableData *data=[NSMutableData dataWithLength:w*side];
+    CGColorSpaceRef gray=CGColorSpaceCreateDeviceGray();
+    CGContextRef ctx=CGBitmapContextCreate(data.mutableBytes,w,side,8,w,gray,(CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    NSGraphicsContext *was=NSGraphicsContext.currentContext;
+    NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    NSFont *face=[NSFont fontWithName:@"AvenirNext-Heavy" size:132] ?: [NSFont boldSystemFontOfSize:132];
+    NSDictionary *at=@{NSFontAttributeName:face,NSForegroundColorAttributeName:NSColor.whiteColor};
+    for (int i=0;i<all.count;i++) {
+        NSRect ink=[all[i] boundingRectWithSize:NSMakeSize(1e4,1e4) options:NSStringDrawingUsesDeviceMetrics attributes:at];
+        [all[i] drawWithRect:NSMakeRect(i*side+(side-ink.size.width)/2-ink.origin.x,(side-ink.size.height)/2-ink.origin.y,0,0) options:0 attributes:at];
+    }
+    NSGraphicsContext.currentContext=was;
+    CGContextRelease(ctx);
+    return data;
+}
+
 @interface BLScene : NSObject {
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
@@ -196,26 +218,10 @@ static NSURL *asset(NSString *name, NSString *kind) {
     return rgba;
 }
 
-// Finger numbers, string names, muted and open marks, thirteen cells in a row.
 - (void)loadMarks {
-    NSArray *all=@[@"1",@"2",@"3",@"4",@"E",@"A",@"D",@"G",@"B",@"e",@"×",@"○",@"C"];
-    const int side=160, w=side*(int)all.count;
-    NSMutableData *data=[NSMutableData dataWithLength:w*side];
-    CGColorSpaceRef gray=CGColorSpaceCreateDeviceGray();
-    CGContextRef ctx=CGBitmapContextCreate(data.mutableBytes,w,side,8,w,gray,(CGBitmapInfo)kCGImageAlphaNone);
-    CGColorSpaceRelease(gray);
-    NSGraphicsContext *was=NSGraphicsContext.currentContext;
-    NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
-    NSFont *face=[NSFont fontWithName:@"AvenirNext-Heavy" size:132] ?: [NSFont boldSystemFontOfSize:132];
-    NSDictionary *at=@{NSFontAttributeName:face,NSForegroundColorAttributeName:NSColor.whiteColor};
-    for (int i=0;i<all.count;i++) {
-        NSRect ink=[all[i] boundingRectWithSize:NSMakeSize(1e4,1e4) options:NSStringDrawingUsesDeviceMetrics attributes:at];
-        [all[i] drawWithRect:NSMakeRect(i*side+(side-ink.size.width)/2-ink.origin.x,(side-ink.size.height)/2-ink.origin.y,0,0) options:0 attributes:at];
-    }
-    NSGraphicsContext.currentContext=was;
-    CGContextRelease(ctx);
+    const int side=markSide, w=side*markCount;
     _marks=[_dev newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm width:w height:side mipmapped:NO]];
-    [_marks replaceRegion:MTLRegionMake2D(0,0,w,side) mipmapLevel:0 withBytes:data.bytes bytesPerRow:w];
+    [_marks replaceRegion:MTLRegionMake2D(0,0,w,side) mipmapLevel:0 withBytes:drawMarks().bytes bytesPerRow:w];
 }
 
 - (void)resize:(CGFloat)scale {

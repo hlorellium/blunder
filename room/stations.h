@@ -3,7 +3,9 @@
 // Metres and radians, in the room's own space: x to the right, y up, z into the room.
 #ifndef STATIONS
 #define STATIONS
+#ifndef __wasm__
 #include <math.h>
+#endif
 typedef struct {
     const char *name;         // of its picture in native/
     float x, y, z;            // the eye

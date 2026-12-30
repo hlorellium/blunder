@@ -1,5 +1,4 @@
-// Stands in for native/: what Blunder asks of the Mac besides a window. The 3D guitar and hand are not in the browser yet.
-// sound.js is the microphone and the speaker, and listen.js the note network.
+// Stands in for native/: what Blunder asks of the Mac besides a window. neck.js draws the room, the guitar and the hand, sound.js is the microphone and the speaker, and listen.js the note network.
 import { put } from './files.js'
 import { soundCalls } from './sound.js'
 import { networkCalls } from './listen.js'
@@ -43,10 +42,15 @@ export function macCalls(mem, room, stats) {
     },
     blunder_neck_calm: () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 0,
     blunder_neck_ready: corner => room.ready(corner) ? 1 : 0,
-    // host, frame, light, chalk, shapes, camera, strings, corner, near, ...
-    blunder_neck_show: (host, frame, fn, light, ln, chalk, cn, shapes, sn, camera, strings, corner, near) => {
-      room.show(mem.floats(light, ln)[0], corner, near, mem.floats(light, ln)[3])
-      return -1
+    blunder_neck_close: nothing,
+    blunder_neck_place: (strings, frets, n, fingers, nf, at, na, wire, nw) => {
+      const [a, w] = room.place(strings, mem.longs(frets, n), mem.bytes(fingers, nf), nw)
+      mem.floats(at, na).set(a); mem.floats(wire, nw).set(w)
+      return 0
     },
+    blunder_neck_show: (host, frame, fn, light, ln, chalk, cn, shapes, sn, camera, strings, corner, near, fingers, fgn, tint, tn, energy, en,
+      pose, pulse, phase, stroke, hand, full, focus, covered, reset, split, heard, hn) => room.show({ hour: stats.hour,
+      frame: mem.floats(frame, fn), light: mem.floats(light, ln), chalk: mem.floats(chalk, cn), shapes: mem.bytes(shapes, sn * 8), fingers: mem.bytes(fingers, fgn), tint: mem.bytes(tint, tn),
+      energy: mem.floats(energy, en), heard: mem.bytes(heard, hn * 8), camera, strings, corner, near, pose, pulse, phase, stroke, hand, full, focus, covered, reset, split }),
   }
 }

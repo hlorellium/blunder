@@ -121,3 +121,10 @@ The headless checks cover the compiler, the baked hand, SceneKit bounds, fingert
 deliberately invalid grips, all full and easy shapes, and 19 intermediate frames between each
 consecutive pair in each book. They also export and reimport two chord changes, comparing the
 joint positions, orientations and string stops to the solver at every keyframe. Run `./make-app.sh` to package the current catalog into Blunder.
+
+## The browser's copy
+
+`sh web/build.sh` exports the models again when something in `native/` or `assets/` is newer, so a change made here shows there too.
+To open the guitar in Blender or another 3D tool, take `build/models/web/guitar.glb`. It is written from the code and the
+catalog and never read back, so changes belong in those. After changing a pose or the hand's solver, also run
+`sh web/hand/build.sh bake`.

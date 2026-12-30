@@ -1,10 +1,12 @@
-// Writes the guitar and the ukulele the app builds (native/model_kit.h) as GLB files, for the browser and for any 3D tool.
+// Writes the guitar, the ukulele, the sleeve and the pick the app builds (native/model_kit.h) as GLB files, for the browser and for any 3D tool.
 //   export-models models.plist out-folder
 // Every part stays a node of its own, in centimetres and neck coordinates, as the lesson has them. `extras.paint` of a
 // material is its number in native/materials.h, which is what the shader goes by.
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import "../native/model_kit.h"
+static BOOL calm(void) { return YES; }
+#import "../native/scene.h"
 
 typedef struct { NSMutableData *bin; NSMutableArray *views, *accessors, *meshes, *nodes, *materials; NSMutableDictionary *paints, *shapes; } Out;
 
@@ -120,8 +122,18 @@ static void drawOnce(SCNNode *model) {
 
 static BOOL save(const BLLayout *l, NSString *file) {
     Out o={[NSMutableData data],[NSMutableArray array],[NSMutableArray array],[NSMutableArray array],[NSMutableArray array],[NSMutableArray array],[NSMutableDictionary dictionary],[NSMutableDictionary dictionary]};
-    SCNNode *model=buildInstrument([SCNNode node],l);
-    model.name=l==&concert ? @"ukulele" : @"guitar";
+    SCNNode *model;
+    if (l) {
+        model=buildInstrument([SCNNode node],l);
+        model.name=l==&concert ? @"ukulele" : @"guitar";
+    } else {
+        // What belongs to the player: the sleeve, which `BLArm` puts on the wrist, and the pick.
+        model=[SCNNode node];
+        model.name=@"player";
+        __unused BLArm *arm=[[BLArm alloc] initIn:model];
+        profile(model,pickOutline(),1.05,.13,.04,pigment(Pick)).name=@"pick";
+        for (SCNNode *n in [model childNodesPassingTest:^BOOL(SCNNode *n, BOOL *stop) { return n.hidden; }]) n.hidden=NO;
+    }
     drawOnce(model);
     int root=add(&o,model,l==&concert);
     while (o.bin.length%4) [o.bin appendBytes:"\0" length:1];
@@ -137,8 +149,35 @@ static BOOL save(const BLLayout *l, NSString *file) {
     return [glb writeToFile:file atomically:YES];
 }
 
+// The numbers and letters that lie on the strings, in the Mac's own lettering.
+static BOOL saveMarks(NSString *file) {
+    NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:markSide*markCount pixelsHigh:markSide bitsPerSample:8
+        samplesPerPixel:1 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceWhiteColorSpace bytesPerRow:markSide*markCount bitsPerPixel:8];
+    memcpy(rep.bitmapData,drawMarks().bytes,markSide*markSide*markCount);
+    return [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:file atomically:YES];
+}
+
+// The colour and gloss of every paint, and the hand-tuned poses.
+static BOOL saveCatalog(NSString *file) {
+    NSMutableArray *palette=[NSMutableArray array], *held=[NSMutableArray array];
+    for (int k=0;k<2;k++) {
+        const BLLayout *l=k ? &concert : &guitar;
+        for (int i=0;i<32;i++) for (int c=0;c<4;c++) [palette addObject:@(surfacePalette[k][i][c])];
+        for (NSString *key in [[instrumentSpec(l)[@"poses"] allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+            float a[28];
+            if (!knownPose(l,key.UTF8String,a,28)) return NO;
+            NSMutableArray *v=[NSMutableArray array];
+            for (int i=0;i<28;i++) [v addObject:@(a[i])];
+            [held addObject:@{@"strings":@(l->strings),@"key":key,@"pose":v}];
+        }
+    }
+    return [[NSJSONSerialization dataWithJSONObject:@{@"palette":palette,@"poses":held} options:NSJSONWritingSortedKeys error:nil] writeToFile:file atomically:YES];
+}
+
 int main(int argc, const char **argv) { @autoreleasepool {
     if (argc!=3 || !loadModels(@(argv[1]))) { fprintf(stderr,"export-models models.plist out-folder\n"); return 1; }
     NSString *to=@(argv[2]);
-    return save(&guitar,[to stringByAppendingPathComponent:@"guitar.glb"]) && save(&concert,[to stringByAppendingPathComponent:@"ukulele.glb"]) ? 0 : 1;
+    return save(&guitar,[to stringByAppendingPathComponent:@"guitar.glb"]) && save(&concert,[to stringByAppendingPathComponent:@"ukulele.glb"]) &&
+        save(NULL,[to stringByAppendingPathComponent:@"player.glb"]) && saveMarks([to stringByAppendingPathComponent:@"marks.png"]) &&
+        saveCatalog([to stringByAppendingPathComponent:@"catalog.json"]) ? 0 : 1;
 } }

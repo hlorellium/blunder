@@ -2,7 +2,7 @@
 import { renderer, readRuns, setFace, fontOf } from './render.js'
 import { fileCalls, openFiles, flush, listFiles } from './files.js'
 import { macCalls, watchDrops } from './mac.js'
-import { openRoom } from './room.js'
+import { openRoom } from './neck.js'
 
 const EV = { resize: 2, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, blur: 12, focus: 13, keyUp: 18 }
 const CAP_TRIS = 1n, CAP_REDUCE_MOTION = 65536n, WHEEL_PRECISE = 0x00400000
@@ -39,6 +39,7 @@ export async function start() {
   const mem = {
     bytes: (p, n) => new Uint8Array(app.memory.buffer, p >>> 0, n),
     floats: (p, n) => new Float32Array(app.memory.buffer, p >>> 0, n),
+    longs: (p, n) => new BigInt64Array(app.memory.buffer, p >>> 0, n),
     text: (p, n) => decoder.decode(new Uint8Array(app.memory.buffer, p >>> 0, n)),
   }
   const now = () => BigInt(Math.round(performance.now() * 1e6))
@@ -106,7 +107,7 @@ export async function start() {
 
   function size() {
     wide = Math.max(320, stage.clientWidth); high = Math.max(240, stage.clientHeight); scale = Math.min(3, devicePixelRatio || 1)
-    for (const c of stage.querySelectorAll('canvas')) { c.width = Math.round(wide * scale); c.height = Math.round(high * scale) }
+    for (const c of [back, ink]) { c.width = Math.round(wide * scale); c.height = Math.round(high * scale) }
     push(EV.resize, 0, wide * 16, high * 16)
   }
   function fail(e) {
@@ -135,11 +136,19 @@ export async function start() {
   window.blunder.open = named
 
   const mods = e => (e.metaKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.ctrlKey ? 8 : 0)
+  let held = false
+  const place = e => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
   const point = (kind, e) => { const r = stage.getBoundingClientRect(); push(kind, mods(e), (e.clientX - r.left) * 16, (e.clientY - r.top) * 16) }
-  stage.addEventListener('pointermove', e => point(EV.move, e))
-  stage.addEventListener('pointerdown', e => { if (e.button) return; stage.setPointerCapture(e.pointerId); point(EV.move, e); point(EV.down, e) })
-  stage.addEventListener('pointerup', e => { if (!e.button) point(EV.up, e) })
-  stage.addEventListener('pointercancel', () => push(EV.blur))
+  stage.addEventListener('pointermove', e => { if (held) room.drag(...place(e)); else point(EV.move, e) })
+  stage.addEventListener('pointerdown', e => {
+    if (e.button) return
+    stage.setPointerCapture(e.pointerId)
+    // A press on the guitar plucks a string or turns the neck, and isn't the page's.
+    held = room.down(...place(e))
+    if (!held) { point(EV.move, e); point(EV.down, e) }
+  })
+  stage.addEventListener('pointerup', e => { if (e.button) return; if (held) room.up(...place(e)); else point(EV.up, e); held = false })
+  stage.addEventListener('pointercancel', () => { held = false; push(EV.blur) })
   stage.addEventListener('pointerleave', () => push(EV.move, 0, -16, -16))
   stage.addEventListener('wheel', e => {
     e.preventDefault()

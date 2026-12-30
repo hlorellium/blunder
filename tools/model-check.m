@@ -18,6 +18,10 @@ int main(int argc, const char **argv) {
             assert([instrument getBoundingBoxMin:&low max:&high]);
             assert(low.x<0 && high.x>l->scale && high.x<l->scale*1.6f);
             assert(fabs(high.y+low.y)<.2f);
+            // Every part has a place, also the rods that point straight down.
+            [instrument enumerateHierarchyUsingBlock:^(SCNNode *n, BOOL *stop) {
+                for (int c=0;c<4;c++) for (int r=0;r<4;r++) assert(isfinite(n.simdWorldTransform.columns[c][r]));
+            }];
         }
         puts("Model checks passed");
     }

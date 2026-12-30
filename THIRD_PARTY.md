@@ -25,6 +25,14 @@ Blunder is not affiliated with or endorsed by Spotify.
 - Copyright 2022 Google LLC, [Apache License 2.0](web/vendor/LICENSE.txt)
 - Source: <https://github.com/tensorflow/tfjs>
 
+## Three.js
+
+`web/vendor/three.js` draws the guitar and the hand in the browser. It is the parts of the npm package `three` 0.188.0 that
+`web/js/neck.js` imports, with its GLTFLoader, bundled into one file with esbuild and otherwise unchanged.
+
+- Copyright 2010-2026 Three.js authors, [MIT License](web/vendor/three-LICENSE.txt)
+- Source: <https://github.com/mrdoob/three.js>
+
 ## WebXR generic hand, by Amazon
 
 `hand/left.glb` is the starting point for the fretting hand. `hand/bake.py` changes it (smoother, with knuckles, tendons,

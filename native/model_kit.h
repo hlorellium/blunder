@@ -146,10 +146,12 @@ static void positionWire(SCNNode * __strong *wire, const BLLayout *l, int s, int
     _hand=[SCNNode node];
     [arm addChildNode:_hand];
     _sleeve=[SCNNode node];
+    _sleeve.name=@"sleeve";
     [arm addChildNode:_sleeve];
     part(_sleeve,[SCNCone coneWithTopRadius:6.2 bottomRadius:2.62 height:44],pigment(Sleeve),xyz(0,22,0));
     // The concert wide shot sees past the forearm. Continue the fabric beyond the frame.
     _upperSleeve=part(_sleeve,[SCNCylinder cylinderWithRadius:6.2 height:104],pigment(Sleeve),xyz(0,95.98,0));
+    _upperSleeve.name=@"upper";
     _upperSleeve.hidden=YES;
     for (int i=0;i<3;i++) {
         SCNCylinder *cuff=[SCNCylinder cylinderWithRadius:2.68+.08*i height:i==1 ? .40 : .12];

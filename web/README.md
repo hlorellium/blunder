@@ -3,14 +3,14 @@
 The whole app, compiled to WebAssembly. Every screen opens and can be pressed. It hears the guitar, plays, and keeps your progress,
 songs and recordings.
 
-    brew install llvm lld
+    brew install llvm lld glslang spirv-cross
     sh web/build.sh              # builds build/web
     python3 web/serve.py         # http://localhost:8123, on this computer only
     node web/wires.mjs           # checks that the page answers everything the app asks for
     sh web/compare.sh            # judges your saved strums on the Mac and in a browser, and lists what differs
 
 `http://localhost:8123/#learn:Em` opens a place by the name `--open` takes. In the console, `await blunder.run(3000)` turns
-the loop for three seconds and says how many milliseconds a turn takes.
+the loop for three seconds and says how many milliseconds a turn takes, and `blunder.hour = 1` holds the light at night.
 
 ## How it works
 
@@ -21,7 +21,15 @@ it needs. Here the page answers the same questions.
 - `files.blood`: files, the clock and other programs, asked of the page.
 - `js/host.js`: the window: events, fonts, frames.
 - `js/render.js`: draws the frames with WebGPU, or Canvas 2D where there is none. From Blood, with changes listed at its top.
-- `js/room.js`: the painted room and its light, a plain copy of `native/scene.metal`.
+- `js/neck.js`: the room, the guitar and the hand. Nothing about them is written twice:
+  - `hand/hand.c` compiles the Mac's own code to `hand.wasm`: the camera, the strings, the finger marks and the hand
+    (`native/neck_view.h` and what it includes).
+  - `tools/export-models.m` writes the guitar, the ukulele, the sleeve and the pick as GLB files, and the paints and poses.
+  - Three.js loads them and writes down which surface is where, as SceneKit does on the Mac.
+  - `shader.py` turns `native/scene.metal` into the browser's language. It stops with the line when it meets something it
+    doesn't know. Put that in `SPECIAL`.
+  - `js/hands.bin` is how the Mac holds every chord. After changing the solver or a chord, run `sh web/hand/build.sh bake`,
+    and `sh web/hand/build.sh compare` to check that both hold them the same.
 - `js/files.js`: the player's files. The app has them in memory, and what changes is written to the browser's storage
   (IndexedDB) right after, all of it or nothing. The sound of a recording is only in memory while it is needed: `here` in
   `web.blood` holds back a message that plays one until its sound has arrived.
@@ -35,8 +43,6 @@ it needs. Here the page answers the same questions.
 
 ## What is missing
 
-- **The guitar and the hand**, the chalk's grain, the curtains, the leaves, the outlines round what can be pressed, and the
-  camera's way between places (they fade).
 - **The Mac's files.** The browser has its own progress, and each browser and address has its own too. Clearing the site's
   data removes it, and a browser that is short of room may do so by itself. Safari does after a week without a visit.
 - **Screen readers.** The Mac's window tells them what is on the screen; the page doesn't yet.

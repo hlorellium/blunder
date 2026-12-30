@@ -237,7 +237,9 @@ static int pressed(const BLNeck *n, float px, float py) {
 }
 
 static BLSpan spanOf(V start, V end, float radius) {
-    V delta=end-start, y=xyz(0,1,0), way=simd_normalize(delta), half=simd_normalize(y+way), c=simd_cross(y,half);
+    V delta=end-start, y=xyz(0,1,0), way=simd_normalize(delta);
+    if (way.y<-.99999f) return (BLSpan){(end+start)*.5f,xyz(radius,simd_length(delta),radius),{(simd_float4){1,0,0,0}},NO};   // straight down: half a turn
+    V half=simd_normalize(y+way), c=simd_cross(y,half);
     return (BLSpan){(end+start)*.5f,xyz(radius,simd_length(delta),radius),{(simd_float4){c.x,c.y,c.z,simd_dot(y,half)}},NO};
 }
 // One string, in four rods: from its post to the nut, to where it is pressed, a little further, and to the bridge. Shared by the
