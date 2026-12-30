@@ -29,6 +29,8 @@ build, and become part of the app.
 - Copyright (c) 2026 Anomaly, [MIT License](licenses/blood.txt)
 - Blood's own [third-party notices](licenses/blood-third-party.md) and the [Unicode license](licenses/UNICODE-LICENSE.txt)
 - Source: <https://github.com/anomalyco/blood>
+- `web/js/render.js`, `web/js/abi.js` and `web/js/ui.wgsl` are copied from its `ui.web` and `ui` packages at v0.0.25.
+  `render.js` is changed, as it says at its top
 
 ## LRCLIB
 

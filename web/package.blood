@@ -1,0 +1,15 @@
+/// Blunder in a browser: the whole app, built for WebAssembly. The Mac's side of it (native/) is played by the page's
+/// own scripts in js/, so nothing outside this folder knows about the browser. See README.md.
+Package {
+    name: "blunder_web"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "blunder", source: .Path { path: "../app" }, caps: [.Fs, .Env, .Stdio, .Clock, .Process], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["page_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

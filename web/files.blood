@@ -1,0 +1,150 @@
+/// The player's files, kept by the page (js/files.js). Blunder reads and writes them as it does on the Mac.
+namespace blunder_web
+
+shareable extern service PageFiles {
+    /// How long a file is, -1 for a folder, or -2 if there is none.
+    fn size(path: [u8]) -> i64 = "page_file_size"
+    fn read(path: [u8], at: u64, mut out: [u8]) -> u64 = "page_file_read"
+    /// Writes at a place in the file, and makes it if there is none. `whole` drops what was there.
+    fn write(path: [u8], at: u64, bytes: [u8], whole: i32) = "page_file_write"
+    /// When it last changed, in nanoseconds.
+    fn changed(path: [u8]) -> i64 = "page_file_changed"
+    fn make_dir(path: [u8]) = "page_file_dir"
+    /// The names in a folder, one a line, folders with a slash after them. Returns how many bytes they take.
+    fn list(path: [u8], mut out: [u8]) -> u64 = "page_file_list"
+    fn remove(path: [u8]) -> i32 = "page_file_remove"
+    fn rename(from: [u8], to: [u8]) -> i32 = "page_file_rename"
+    /// A number for an open file, and the path of one.
+    fn open(path: [u8]) -> i32 = "page_file_open"
+    fn path_of(fd: i32, mut out: [u8]) -> u64 = "page_file_path"
+    fn close(fd: i32) = "page_file_close"
+}
+
+shareable extern service PageClock {
+    fn now() -> i64 = "page_now"
+    fn wall() -> i64 = "page_wall"
+    fn zone(ns: i64) -> i64 = "page_zone"
+}
+
+priv fn missing(path: str) -> std.sys.IoError { std.sys.io(.NotFound, path) }
+
+priv fn size_of(path: str) -> i64 needs { PageFiles } { PageFiles.size(std.bytes.of_str(path).view_of()) }
+
+priv fn whole(path: str) -> Vec<u8> needs { PageFiles } fails { std.sys.IoError } {
+    let size = size_of(path)
+    if size == -1 { fail std.sys.io(.IsDir, path) }
+    if size < 0 { fail missing(path) }
+    let out: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
+    if size > 0 { let _ = PageFiles.read(std.bytes.of_str(path).view_of(), 0, mut out.slice_mut(0, size.to_u64())) }
+    out
+}
+
+priv fn put(path: str, at: u64, bytes: [u8], all: bool) needs { PageFiles } { PageFiles.write(std.bytes.of_str(path).view_of(), at, bytes, if all { 1i32 } else { 0i32 }) }
+
+priv fn look(path: str) -> std.sys.Stat needs { PageFiles } fails { std.sys.IoError } {
+    let size = size_of(path)
+    if size == -2 { fail missing(path) }
+    let ns = PageFiles.changed(std.bytes.of_str(path).view_of())
+    std.sys.Stat { kind: if size == -1 { .Dir } else { .File }, len: if size < 0 { 0 } else { size.to_u64() }, modified: std.time.Timestamp { ns }, inode: 0 }
+}
+
+priv fn opened(path: str, how: std.sys.OpenHow) -> std.os.Fd needs { PageFiles } fails { std.sys.IoError } {
+    let there = size_of(path)
+    if there == -1 { fail std.sys.io(.IsDir, path) }
+    let makes = match how { .ReadWriteCreate | .ReadWriteCreateNoFollow | .ReadCreate | .Truncate | .Append | .CreateNew | .ReadWriteCreateNew | .ReadWriteCreateTrunc => true, _ => false }
+    if there < 0 && !makes { fail missing(path) }
+    if there >= 0 && (how is .CreateNew | .ReadWriteCreateNew) { fail std.sys.io(.Exists, path) }
+    if there < 0 || (how is .Truncate | .ReadWriteCreateTrunc) { put(path, 0, [], true) }
+    std.os.from_raw(PageFiles.open(std.bytes.of_str(path).view_of()))
+}
+
+priv fn path_of(fd: std.os.Fd) -> str needs { PageFiles } fails { std.sys.IoError } {
+    let out: [u8; 1024] = [0u8; 1024]
+    let n = PageFiles.path_of(fd.borrow().raw_fd(), mut out)
+    if n == 0 { fail std.sys.io(.Invalid, "") }
+    std.text.from_utf8_slice(out[0..n]) catch { _ => fail std.sys.io(.Invalid, "") }
+}
+
+priv fn gone(path: str) needs { PageFiles } fails { std.sys.IoError } {
+    if PageFiles.remove(std.bytes.of_str(path).view_of()) == 0i32 { fail missing(path) }
+}
+
+priv fn moved(from: str, to: str) needs { PageFiles } fails { std.sys.IoError } {
+    if PageFiles.rename(std.bytes.of_str(from).view_of(), std.bytes.of_str(to).view_of()) == 0i32 { fail missing(from) }
+}
+
+pub layer Files: std.sys.Fs needs { PageFiles, PageClock } {
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { whole(path)? }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { let b = whole(path)?; into.push_bytes(b.view_of()) }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { let b = whole(path)?; std.text.from_utf8_slice(b.view_of())? }
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } { put(path, 0, bytes.view_of(), true) }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        if size_of(dir) != -1 { fail missing(dir) }
+        let none: [u8; 1] = [0u8]
+        let need = PageFiles.list(std.bytes.of_str(dir).view_of(), mut none)
+        let raw: Vec<u8> = Vec.filled(need, 0u8)
+        if need > 0 { let _ = PageFiles.list(std.bytes.of_str(dir).view_of(), mut raw.slice_mut(0, need)) }
+        let text = std.text.from_utf8_slice(raw.view_of()) catch { _ => "" }
+        let out: Vec<std.sys.DirEntry> = []
+        for name in text.split("\n") {
+            if name.is_empty() { continue }
+            if name.ends_with("/") { out.push(std.sys.DirEntry { name: "${name[0..name.len() - 1]}", kind: .Dir }) }
+            else { out.push(std.sys.DirEntry { name: name.clone(), kind: .File }) }
+        }
+        out
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { look(path)? }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { look(path_of(fd)?)? }
+    fn remove(path: str) fails { std.sys.IoError } { gone(path)? }
+    fn rename(from: str, to: str) fails { std.sys.IoError } { moved(from, to)? }
+    fn create_dir_mode(path: str, _mode: u32) fails { std.sys.IoError } { PageFiles.make_dir(std.bytes.of_str(path).view_of()) }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { fail std.sys.io(.Invalid, path) }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { std.path.normalize(path) }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { size_of(path) != -2 }
+    fn make_dir_all(path: str) fails { std.sys.IoError } { PageFiles.make_dir(std.bytes.of_str(path).view_of()) }
+    fn remove_tree(path: str) fails { std.sys.IoError } { gone(path)? }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { opened(path, how)? }
+    fn read_some(_fd: std.os.Fd, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } { let p = path_of(fd)?; put(p, std.num.max(size_of(p), 0).to_u64(), bytes, false) }
+    fn sync(_fd: std.os.Fd, _how: std.os.SyncMode) fails { std.sys.IoError } { () }
+    fn lock(_fd: std.os.Fd, _how: std.os.FlockMode) fails { std.sys.IoError } { () }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { look(path_of(fd)?)?.len }
+    fn read_at(_fd: std.os.Fd, _at: u64, _len: u64, mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } { put(path_of(fd)?, at, bytes, false); bytes.len() }
+    fn truncate(_fd: std.os.Fd, _len: u64) fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+    fn temp_seed(_leaf: str) -> (i32, u64) { (1, PageClock.now().to_u64()) }
+    fn copy_file_with(from: str, to: str, _opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } { let b = whole(from)?; put(to, 0, b.view_of(), true); b.len() }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { let raw = std.os.into_raw(move fd); PageFiles.close(raw) }
+    fn open_mode_os(path: std.path.OsPath, how: std.sys.OpenHow, _mode: u32) -> std.os.Fd fails { std.sys.IoError } { opened(path.display_safe(), how)? }
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } { let b = whole(path.display_safe())?; into.push_bytes(b.view_of()) }
+    fn write_os(path: std.path.OsPath, bytes: Vec<u8>) fails { std.sys.IoError } { put(path.display_safe(), 0, bytes.view_of(), true) }
+    fn stat_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { look(path.display_safe())? }
+    fn stat_follow_os(path: std.path.OsPath) -> std.sys.Stat fails { std.sys.IoError } { look(path.display_safe())? }
+    fn exists_os(path: std.path.OsPath) -> bool fails { std.sys.IoError } { size_of(path.display_safe()) != -2 }
+    fn remove_os(path: std.path.OsPath) fails { std.sys.IoError } { gone(path.display_safe())? }
+    fn rename_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { moved(from.display_safe(), to.display_safe())? }
+    fn link_os(_from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io(.Denied, to.display_safe()) }
+    fn create_dir_mode_os(path: std.path.OsPath, _mode: u32) fails { std.sys.IoError } { let p = path.display_safe(); PageFiles.make_dir(std.bytes.of_str(p).view_of()) }
+    fn sync_dir_os(_dir: std.path.OsPath) fails { std.sys.IoError } { () }
+    fn mmap_ro_os(path: std.path.OsPath) -> std.ReadMap fails { std.sys.IoError } { fail std.sys.io(.Denied, path.display_safe()) }
+    fn mmap_ro_fd(_fd: std.os.Fd) -> std.ReadMap fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+    fn mmap_shm_ro_fd(_fd: std.os.Fd) -> std.SharedReadMap fails { std.sys.IoError } { fail std.sys.io(.Invalid, "") }
+}
+
+pub layer Hours: std.sys.Clock needs { PageClock } {
+    fn now() -> u64 { PageClock.now().to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: PageClock.wall() } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { PageClock.zone(t.ns) }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// A page can't start other programs, so song providers and the background relisten say that they can't run.
+pub layer NoPrograms: std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } { fail std.sys.io(.NotFound, cmd.program) }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() { () }
+    fn exit(_code: u8) { () }
+}

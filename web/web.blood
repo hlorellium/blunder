@@ -1,0 +1,107 @@
+/// Opens Blunder in a page and turns its loop, as `main` does in a window. The page is the window: js/host.js answers
+/// what ui.WindowHost asks, and js/mac.js stands in for native/.
+namespace blunder_web
+
+struct State {
+    app: blunder.App
+    run: ui.app.Runner<u64, blunder.Msg>
+    drawn: Option<blunder.NeckFrame>
+    clock: std.time.Timer
+    last: u64
+}
+
+const HOME: str = "/blunder"
+
+@export("page_start")
+pub fn page_start(width: f32, height: f32) -> u64 {
+    provide { PageFiles, PageClock } { provide { Files, Hours, NoPrograms, ui.WindowHost, blunder.Sound, blunder.Network } {
+        let songs = blunder.load_songs(HOME) catch { _ => [] }
+        let (guitar, said) = blunder.recover_progress_for(HOME, .Guitar)
+        let (uke, _) = blunder.recover_progress_for(HOME, .HighG)
+        let plays = guitar.instrument
+        let app = blunder.App.new(HOME, move songs, move guitar, .Asking)
+        app.other_progress = move uke
+        if plays == .HighG { app.set_instrument(.HighG) }
+        app.note = said
+        app.club = blunder.Club.new(blunder.seed_of(blunder.stamp_now()))
+        app.see_day(blunder.day_now())
+        blunder.Network.warm()
+        app.engine.wanted = true
+        let run = ui.app.Runner.open<u64, blunder.Msg>()
+        run.set_idle_wait_ms(0)
+        run.font(blunder.CHALK_FACE, "Noteworthy-Bold")
+        run.font(blunder.MARKER_FACE, "MarkerFelt-Wide")
+        run.font(blunder.LYRIC_FACE, "Georgia")
+        std.hot.box_new<State>(State { app: move app, run: move run, drawn: .None, clock: std.time.Timer.start(), last: 0 })
+    } }
+}
+
+/// One turn of the loop. `width` and `height` are the page's.
+@export("page_turn")
+pub fn page_turn(handle: u64, width: f32, height: f32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    provide { PageFiles, PageClock } { provide { Files, Hours, NoPrograms, ui.WindowHost, blunder.Sound, blunder.Network, blunder.NeckView, blunder.Bring } {
+        let clock = s.clock
+        let last = s.last
+        let goes = s.run.next(
+            mut s.app,
+            { _, mut sh =>
+                sh.window(1, "Blunder", width, height)
+                sh.every("tick", std.time.millis(16), blunder.Msg.Tick)
+            },
+            { _, a, mut v => blunder.draw(a, mut v) },
+            { mut a, move msg, mut _cmds =>
+                let dt: f32 = 0.0
+                if msg is .Tick {
+                    let now = clock.elapsed_ns()
+                    // A long stall (a page in the background) must not skip half the song.
+                    dt = std.num.min((now - last).to_f32() / 1.0e9, 0.1)
+                    last = now
+                }
+                a.update(move msg, dt)
+            },
+        )
+        s.last = last
+        blunder.sync_neck(mut s.run, mut s.app, mut s.drawn)
+        blunder.sync_songs(mut s.run, mut s.app)
+        goes
+    } }
+}
+
+/// Saves what is not saved yet: the page is being left.
+@export("page_leave")
+pub fn page_leave(handle: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    provide { PageFiles, PageClock } { provide { Files, Hours } { if s.app.unsaved { s.app.save() } } }
+}
+
+/// Opens a place by the name that `--open` takes, for the page's address: #learn:Em. See main.blood.
+@export("page_open")
+pub fn page_open(handle: u64, name: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let id = std.text.from_utf8_slice(name) catch { _ => return false }
+    provide { PageFiles, PageClock } { provide { Files, Hours, NoPrograms, blunder.Sound, blunder.Network } {
+        if blunder.step_of(id) is .Some(step) { s.app.open(step); return true }
+        if id.starts_with("play:") { s.app.update(.PlaySong("${id[5..id.len()]}"), 0.0); return true }
+        match id {
+            "home" => s.app.update(.Go(.Home), 0.0)
+            "songs" => s.app.update(.SetTab(.Songs), 0.0)
+            "chords" => s.app.update(.SetTab(.Skills), 0.0)
+            "diary" => s.app.update(.SetTab(.Diary), 0.0)
+            "path" => s.app.update(.SetTab(.Path), 0.0)
+            "recordings" => s.app.update(.ShowList, 0.0)
+            "jam" => s.app.update(.Go(.Jam), 0.0)
+            "today" => { s.app.progress.plan.tuned = true; s.app.update(.StartDaily, 0.0) }
+            "test" => s.app.update(.StartCheck, 0.0)
+            "strokes" => s.app.update(.StartStrokes, 0.0)
+            "strings" => s.app.update(.StartStrings, 0.0)
+            "plucks" => s.app.update(.StartPlucks, 0.0)
+            "3d" => s.app.update(.StudyChange, 0.0)
+            _ => return false
+        }
+        true
+    } }
+}

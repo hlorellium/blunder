@@ -43,7 +43,7 @@ pub const FAIR_TRY: u64 = 30
 const BEFORE_DAYS: i64 = 0
 
 /// Today, as the player sees it: practice after midnight still belongs to the evening.
-priv fn day_now() -> i64 needs { std.sys.Clock } {
+pub fn day_now() -> i64 needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     let zone = std.sys.Clock.zone_offset(t) catch { _ => 0i64 }
     (t.ns / 1000000000 + zone - 4 * 3600) / 86400
