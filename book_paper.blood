@@ -112,8 +112,8 @@ priv fn draw_page_turn(mut v: ui.View<Msg>, w: f32, h: f32, g: f32, dir: i64, t:
                 b: base.b * a + shade.b * b + glint.b * sheen
                 a: 1.0
             }
-            c.tri(prev_top, qt, prev_bot, prev_c, col, prev_c, 0u32)
-            c.tri(qt, qb, prev_bot, col, col, prev_c, 0u32)
+            c.tri(prev_top, qt, prev_bot, prev_c, col, prev_c, paper_flag(1u32, (i - 1) * 2, 7u64))
+            c.tri(qt, qb, prev_bot, col, col, prev_c, paper_flag(1u32, (i - 1) * 2 + 1, 7u64))
             prev_top = qt
             prev_bot = qb
             prev_c = col

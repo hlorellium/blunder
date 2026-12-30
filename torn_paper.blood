@@ -62,8 +62,9 @@ pub fn Askew.leaf(k: Askew, mut v: ui.View<Msg>, inset: f32) {
         k.strip(mut c, 0.0, k.h * 0.5, k.w, k.h * 0.5, k.h - pad * 2.0, ui.Color.from_rgb(0xfff3d9u32, 1.0))
     }
     v.canvas_static("lit", size) { mut c =>
-        let cols: u64 = 16
-        let rows: u64 = 3
+        let cols: u64 = 10
+        let rows: u64 = 2
+        let tri_ix: u64 = 0
         for r in 0..rows {
             let v0 = r.to_f32() / rows.to_f32()
             let v1 = (r + 1).to_f32() / rows.to_f32()
@@ -78,13 +79,14 @@ pub fn Askew.leaf(k: Askew, mut v: ui.View<Msg>, inset: f32) {
                 let c10 = askew_tone(u1, v0)
                 let c01 = askew_tone(u0, v1)
                 let c11 = askew_tone(u1, v1)
-                c.tri(k.at(x0, y0), k.at(x1, y0), k.at(x0, y1), c00, c10, c01, 0u32)
-                c.tri(k.at(x1, y0), k.at(x1, y1), k.at(x0, y1), c10, c11, c01, 0u32)
+                c.tri(k.at(x0, y0), k.at(x1, y0), k.at(x0, y1), c00, c10, c01, paper_flag(1u32, tri_ix, 19u64))
+                c.tri(k.at(x1, y0), k.at(x1, y1), k.at(x0, y1), c10, c11, c01, paper_flag(1u32, tri_ix + 1, 19u64))
+                tri_ix += 2
             }
         }
     }
     v.canvas_static("fibres", size) { mut c =>
-        let n = std.num.min(96u64, (k.w * k.h / 1100.0).to_u64())
+        let n = std.num.min(20u64, (k.w * k.h / 4200.0).to_u64())
         for i in 0..n {
             let u = 0.02 + 0.96 * fibre_sample(19, 520 + 4 * i)
             let vv = 0.08 + 0.84 * fibre_sample(19, 521 + 4 * i)
@@ -163,10 +165,11 @@ pub fn Askew.torn(k: Askew, mut v: ui.View<Msg>, key: str, top: bool, seed: i64)
                     let qply1 = k.at(x1, p1)
                     let qout0 = k.at(x0, o0)
                     let qout1 = k.at(x1, o1)
-                    c.tri(qin0, qin1, qply0, l, r, l, 0u32)
-                    c.tri(qin1, qply1, qply0, r, r, l, 0u32)
-                    c.tri(qply0, qply1, qout0, pale, pale, pale, 0u32)
-                    c.tri(qply1, qout1, qout0, pale, pale, pale, 0u32)
+                    let tri_ix = (i - from) * 4
+                    c.tri(qin0, qin1, qply0, l, r, l, paper_flag(1u32, tri_ix, s_u64))
+                    c.tri(qin1, qply1, qply0, r, r, l, paper_flag(1u32, tri_ix + 1, s_u64))
+                    c.tri(qply0, qply1, qout0, pale, pale, pale, paper_flag(3u32, tri_ix + 2, s_u64))
+                    c.tri(qply1, qout1, qout0, pale, pale, pale, paper_flag(3u32, tri_ix + 3, s_u64))
                     c.line(qply0, qply1, pen(0.65 * k.g, lip))
                 }
             }

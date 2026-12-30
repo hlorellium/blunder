@@ -743,9 +743,19 @@ fn stroke_fs(in: StrokeVOut) -> @location(0) vec4<f32> {
         if (fract(t * len / period) > duty) { discard; }
     }
     let ink = f16x4(s.ink);
-    let a = ink.a * cov * fade;
+    var a = ink.a * cov * fade;
     if (a <= 0.0005) { discard; }
-    var out_col = vec4<f32>(ink.rgb * cov * fade, a);
+    // Subtle paper-tooth micro-texture along dark handwriting/pencil strokes so nibs catch paper grain.
+    var rgb = ink.rgb * cov * fade;
+    let luma = dot(ink.rgb, vec3<f32>(0.299, 0.587, 0.114));
+    if (hw < 3.6 && ink.a > 0.2 && luma < 0.45 * ink.a) {
+        let tooth = paper_vnoise(in.pt * 1.15);
+        let edge_w = 1.0 - smoothstep(0.45, 1.0, cov);
+        let grain = 1.0 - (0.04 + 0.08 * edge_w) * tooth;
+        rgb = rgb * grain;
+        a = a * grain;
+    }
+    var out_col = vec4<f32>(rgb, a);
     if (feather > 0.01) {
         out_col = vec4<f32>(ign_dither_srgb(in.pos.xy, out_col), a);
     }
@@ -793,19 +803,45 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
 
 // Premultiplied linear corner colors. Fixed-function rasterization owns shared
 // edges; a diagonal never double blends when a gradient spans two triangles.
+// Paper triangles tag material in info.y bits 0..1 (1=paper, 2=card, 3=pulp),
+// local triangle offset in bits 16..22 (anchoring grain to triangles[i - back].a
+// so paper tooth scrolls with each sheet with zero swimming), and seed in bits 23..31.
+fn paper_hash(p: vec2f) -> f32 {
+    let q = fract(p * vec2f(0.1031, 0.1030));
+    let r = q + dot(q, q.yx + 33.33);
+    return fract((r.x + r.y) * r.x);
+}
+fn paper_vnoise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = paper_hash(i);
+    let b = paper_hash(i + vec2f(1.0, 0.0));
+    let c = paper_hash(i + vec2f(0.0, 1.0));
+    let d = paper_hash(i + vec2f(1.0, 1.0));
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
 @group(0) @binding(8) var<storage, read> triangles: array<TriInst>;
 struct TriVOut {
     @builtin(position) pos: vec4f,
     @location(0) pt: vec2f,
     @location(1) color: vec4f,
     @location(2) @interpolate(flat) clip_ix: u32,
+    @location(3) local_pt: vec2f,
+    @location(4) @interpolate(flat) paper_info: u32,
 }
 @vertex
 fn tri_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> TriVOut {
     let t = triangles[i];
     let pt = array<vec2f,3>(t.a,t.b,t.c)[v];
     let color = array<vec2u,3>(t.ink_a,t.ink_b,t.ink_c)[v];
-    return TriVOut(to_ndc(pt),pt,f16x4(color),t.info.x);
+    let flags = t.info.y;
+    let mat = flags & 3u;
+    let back = (flags >> 16u) & 127u;
+    let anchor = select(vec2f(0.0), triangles[select(0u, i - back, i >= back)].a, mat != 0u);
+    let seed = (flags >> 23u) & 511u;
+    return TriVOut(to_ndc(pt), pt, f16x4(color), t.info.x, pt - anchor, mat | (seed << 2u));
 }
 @fragment
 fn tri_fs(in: TriVOut) -> @location(0) vec4f {
@@ -815,5 +851,29 @@ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
         clip_cov = clip_coverage(clips[slot], in.pt, 0.5 / max(u.scale, 1.0));
         if (clip_cov <= 0.0005) { discard; }
     }
-    return in.color * clip_cov;
+    var col = in.color;
+    let mat = in.paper_info & 3u;
+    if (mat != 0u && col.a > 0.9) {
+        let seed = f32(in.paper_info >> 2u);
+        let s_off = vec2f(seed * 17.31, seed * 29.17);
+        let p = in.local_pt + s_off;
+        // Two-octave cold-press paper tooth (smooth, subtle tactile modulation in linear light).
+        let n_coarse = paper_vnoise(p * 0.24) - 0.5;
+        let n_fine = paper_vnoise(p * 0.72 + vec2f(13.7, 5.1)) - 0.5;
+        let tooth_amp = select(0.032, 0.044, mat == 2u);
+        var mod_v = (n_coarse * 0.55 + n_fine * 0.45) * select(tooth_amp, 0.068, mat == 3u);
+        // Directional cellulose micro-fibres aligned to per-sheet machine grain angle.
+        let ang = fract(seed * 0.618034) * 0.85 - 0.425;
+        let ca = cos(ang);
+        let sa = sin(ang);
+        let gp = vec2f(p.x * ca - p.y * sa, p.x * sa + p.y * ca);
+        let fib = paper_vnoise(gp * vec2f(0.14, 1.25) + vec2f(31.4, 9.2));
+        let umber = smoothstep(0.76, 0.96, fib) * select(0.032, 0.042, mat == 2u);
+        let cotton = smoothstep(0.78, 0.97, paper_vnoise(gp * vec2f(0.18, 1.05) + vec2f(71.1, 43.8))) * 0.022;
+        var rgb = col.rgb * (1.0 + mod_v);
+        rgb = mix(rgb, rgb * vec3f(0.68, 0.52, 0.40), umber);
+        rgb = rgb + vec3f(0.018, 0.017, 0.014) * cotton * col.a;
+        col = vec4f(rgb, col.a);
+    }
+    return col * clip_cov;
 }

@@ -178,15 +178,35 @@ priv fn paper_tone(k: CutLeaf, p: PaperPoint, u: f32, v: f32) -> ui.Color {
 }
 
 // The face, backing and cut edge share these boundary samples.
-const CUT_X: [f32; 13] = [0.0,0.035,0.085,0.15,0.235,0.35,0.5,0.65,0.765,0.85,0.915,0.965,1.0]
-const CUT_Y: [f32; 11] = [0.0,0.046,0.11,0.20,0.33,0.50,0.67,0.80,0.89,0.954,1.0]
+// Flat/stiff sheets (tabs, buttons, resting cardstock) use a compact 5x5 grid (32 face tris vs 240);
+// curled/lifted sheets use a 9x7 corner-clustered grid (96 face tris vs 240) that fits in one canvas.
+const CUT_X_FLAT: [f32; 5] = [0.0, 0.10, 0.50, 0.90, 1.0]
+const CUT_Y_FLAT: [f32; 5] = [0.0, 0.10, 0.50, 0.90, 1.0]
+const CUT_X_CURL: [f32; 9] = [0.0, 0.045, 0.12, 0.25, 0.50, 0.75, 0.88, 0.955, 1.0]
+const CUT_Y_CURL: [f32; 7] = [0.0, 0.06, 0.18, 0.50, 0.82, 0.94, 1.0]
+
+/// True when the sheet is nearly flat (resting cards, tabs, buttons), where a 5x5 grid is exact to < 0.04 pt.
+priv fn CutLeaf.is_flat(k: CutLeaf) -> bool { k.arc < 0.08 && k.return_arc < 0.08 }
+
+/// Packs paper material (bits 0..1: 1=paper, 2=card, 3=pulp), local triangle index (bits 16..22),
+/// and sheet seed (bits 23..31) into unused TriInst flag bits (avoiding bit 2 overlay and bits 8..15 band).
+priv fn paper_flag(mat: u32, tri_idx: u64, seed: u64) -> u32 {
+    (mat & 3u32) | (((tri_idx & 127u64).to_u32()) << 16u32) | ((((seed % 511u64) + 1u64).to_u32()) << 23u32)
+}
 
 /// Clockwise traversal shared by the undercoat and the shadow.
-priv fn paper_boundary(i: u64) -> (f32,f32) {
-    if i <= 12 { (CUT_X[i],0.0f32) }
-    else if i <= 22 { (1.0f32,CUT_Y[i-12]) }
-    else if i <= 34 { (CUT_X[34-i],1.0f32) }
-    else { (0.0f32,CUT_Y[44-i]) }
+priv fn paper_boundary_flat(i: u64) -> (f32, f32) {
+    if i <= 4 { (CUT_X_FLAT[i], 0.0f32) }
+    else if i <= 8 { (1.0f32, CUT_Y_FLAT[i - 4]) }
+    else if i <= 12 { (CUT_X_FLAT[12 - i], 1.0f32) }
+    else { (0.0f32, CUT_Y_FLAT[16 - i]) }
+}
+
+priv fn paper_boundary_curl(i: u64) -> (f32, f32) {
+    if i <= 8 { (CUT_X_CURL[i], 0.0f32) }
+    else if i <= 14 { (1.0f32, CUT_Y_CURL[i - 8]) }
+    else if i <= 22 { (CUT_X_CURL[22 - i], 1.0f32) }
+    else { (0.0f32, CUT_Y_CURL[28 - i]) }
 }
 
 /// Three nested shadow contours. Blur grows with the local air gap, even if
@@ -195,8 +215,7 @@ priv fn paper_boundary(i: u64) -> (f32,f32) {
 priv struct ShadeEdge { inner: ui.canvas.Pt, middle: ui.canvas.Pt, outer: ui.canvas.Pt }
 
 /// Project one perimeter sample onto the table. The outer width is in points.
-priv fn shade_edge(k: CutLeaf, i: u64) -> ShadeEdge {
-    let (u,v) = paper_boundary(i)
+priv fn shade_edge_uv(k: CutLeaf, u: f32, v: f32) -> ShadeEdge {
     let p = paper_point(k,u,v)
     let (dy,blur) = sheet_shadow(k.lift)
     let x = p.x-0.31*dy-0.19*p.z
@@ -214,22 +233,35 @@ priv fn shade_edge(k: CutLeaf, i: u64) -> ShadeEdge {
     }
 }
 
-/// The blurred perimeter needs fewer samples than the cut. Six segments per
-/// side each draw a core triangle and two soft bands, 120 triangles in total.
+/// Blurred perimeter shadow: 12 segments (60 tris) on flat sheets, 16 segments (80 tris) on curled sheets.
 priv fn CutLeaf.shadow(k: CutLeaf, mut c: ui.canvas.Ctx) {
     let ink = ui.Color.from_rgb(0x301c3du32,0.44-0.11*k.lift)
     let half = ink.with_alpha(0.145-0.048*k.lift)
     let clear = ink.with_alpha(0.0)
     let mid = pt(k.w*0.5,k.h*0.5)
-    let a = shade_edge(k,0)
-    for i in [1u64,3,6,9,11,12, 13,15,17,19,21,22, 23,25,28,31,33,34, 35,37,39,41,43,44] {
-        let b = shade_edge(k,i)
-        c.tri(mid,a.inner,b.inner,ink,ink,ink,0u32)
-        c.tri(a.inner,b.inner,a.middle,ink,ink,half,0u32)
-        c.tri(b.inner,b.middle,a.middle,ink,half,half,0u32)
-        c.tri(a.middle,b.middle,a.outer,half,half,clear,0u32)
-        c.tri(b.middle,b.outer,a.outer,half,clear,clear,0u32)
-        a = b
+    let a = shade_edge_uv(k, 0.0, 0.0)
+    if k.is_flat() {
+        for i in [1u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] {
+            let (u, v) = paper_boundary_flat(i)
+            let b = shade_edge_uv(k, u, v)
+            c.tri(mid,a.inner,b.inner,ink,ink,ink,0u32)
+            c.tri(a.inner,b.inner,a.middle,ink,ink,half,0u32)
+            c.tri(b.inner,b.middle,a.middle,ink,half,half,0u32)
+            c.tri(a.middle,b.middle,a.outer,half,half,clear,0u32)
+            c.tri(b.middle,b.outer,a.outer,half,clear,clear,0u32)
+            a = b
+        }
+    } else {
+        for i in [1u64, 2, 4, 6, 7, 8, 9, 11, 13, 14, 15, 16, 18, 20, 21, 22, 23, 25, 27, 28] {
+            let (u, v) = paper_boundary_curl(i)
+            let b = shade_edge_uv(k, u, v)
+            c.tri(mid,a.inner,b.inner,ink,ink,ink,0u32)
+            c.tri(a.inner,b.inner,a.middle,ink,ink,half,0u32)
+            c.tri(b.inner,b.middle,a.middle,ink,half,half,0u32)
+            c.tri(a.middle,b.middle,a.outer,half,half,clear,0u32)
+            c.tri(b.middle,b.outer,a.outer,half,clear,clear,0u32)
+            a = b
+        }
     }
 }
 
@@ -240,7 +272,9 @@ priv fn CutLeaf.contact(k: CutLeaf, mut c: ui.canvas.Ctx) {
     let a = leaf_at(k,0.0,1.0)
     let b = a
     let l = clear
-    for u in CUT_X {
+    let n: u64 = if k.is_flat() { 5u64 } else { 9u64 }
+    for idx in 0..n {
+        let u = if k.is_flat() { CUT_X_FLAT[idx] } else { CUT_X_CURL[idx] }
         let p = paper_point(k,u,1.0)
         let q = project_paper(p)
         let air = k.lift*24.0+p.z
@@ -259,47 +293,57 @@ priv fn CutLeaf.contact(k: CutLeaf, mut c: ui.canvas.Ctx) {
 /// Continuous stock under the facets seals the fine antialiased joins. Match the
 /// local paper tone at each vertex so shaded curls never show bright seams.
 priv fn CutLeaf.backing(k: CutLeaf, mut c: ui.canvas.Ctx) {
+    let mat: u32 = if k.card { 2u32 } else { 1u32 }
     let mp = paper_point(k,0.47,0.43)
     let mid = project_paper(mp)
     let mc = paper_tone(k,mp,0.47,0.43)
     let p0 = paper_point(k,0.0,0.0)
     let a = project_paper(p0)
     let ac = paper_tone(k,p0,0.0,0.0)
-    for i in 1..45u64 {
-        let (u,v) = paper_boundary(i)
+    let steps: u64 = if k.is_flat() { 16u64 } else { 28u64 }
+    for i in 1..steps + 1 {
+        let (u, v) = if k.is_flat() { paper_boundary_flat(i) } else { paper_boundary_curl(i) }
         let pb = paper_point(k,u,v)
         let b = project_paper(pb)
         let bc = paper_tone(k,pb,u,v)
-        c.tri(mid,a,b,mc,ac,bc,0u32)
+        c.tri(mid,a,b,mc,ac,bc,paper_flag(mat, i - 1, k.stock.seed))
         a = b
         ac = bc
     }
 }
 
-/// One half of the sheet, five rows of twelve quads. Retain the previous
-/// row of positions and normals as colours, sharing each sample across faces.
-priv fn CutLeaf.face(k: CutLeaf, mut c: ui.canvas.Ctx, first: u64) {
-    let above = [pt(0.0,0.0); 13]
-    let colors = [c_clear(); 13]
-    for j in first..first+6 {
-        let v = CUT_Y[j]
+/// Whole sheet face in one static canvas: 32 tris when flat/stiff, 96 tris when curled.
+/// Vertex 0 of triangle 0 is always top-left (u=0, v=0) so the GPU paper shader locks grain to each sheet.
+priv fn CutLeaf.face(k: CutLeaf, mut c: ui.canvas.Ctx) {
+    let mat: u32 = if k.card { 2u32 } else { 1u32 }
+    let flat = k.is_flat()
+    let nx: u64 = if flat { 5u64 } else { 9u64 }
+    let ny: u64 = if flat { 5u64 } else { 7u64 }
+    let above = [pt(0.0,0.0); 9]
+    let colors = [c_clear(); 9]
+    let tri_ix: u64 = 0
+    for j in 0..ny {
+        let v = if flat { CUT_Y_FLAT[j] } else { CUT_Y_CURL[j] }
         let prev = above[0]
         let ink = colors[0]
-        for i in 0..13u64 {
-            let u = CUT_X[i]
+        for i in 0..nx {
+            let u = if flat { CUT_X_FLAT[i] } else { CUT_X_CURL[i] }
             let p = paper_point(k,u,v)
             let q = project_paper(p)
             let color = paper_tone(k,p,u,v)
-            if i > 0 && j > first {
+            if i > 0 && j > 0 {
                 // Align the diagonal with the ruling of the bend, whichever
                 // way the corner faces, so the sheen follows a continuous arc.
+                let f0 = paper_flag(mat, tri_ix, k.stock.seed)
+                let f1 = paper_flag(mat, tri_ix + 1, k.stock.seed)
                 if k.stock.left == k.stock.top {
-                    c.tri(prev,above[i],above[i-1],ink,colors[i],colors[i-1],0u32)
-                    c.tri(above[i],q,above[i-1],colors[i],color,colors[i-1],0u32)
+                    c.tri(prev,above[i],above[i-1],ink,colors[i],colors[i-1],f0)
+                    c.tri(above[i],q,above[i-1],colors[i],color,colors[i-1],f1)
                 } else {
-                    c.tri(prev,above[i],q,ink,colors[i],color,0u32)
-                    c.tri(prev,q,above[i-1],ink,color,colors[i-1],0u32)
+                    c.tri(prev,above[i],q,ink,colors[i],color,f0)
+                    c.tri(prev,q,above[i-1],ink,color,colors[i-1],f1)
                 }
+                tri_ix += 2
             }
             prev = above[i]
             ink = colors[i]
@@ -316,10 +360,13 @@ priv fn CutLeaf.edge(k: CutLeaf, mut c: ui.canvas.Ctx) {
     let base = k.dye ?? ui.Color.from_rgb(0xfff3d9u32,1.0)
     let edge = ui.Color { r: base.r*0.79, g: base.g*0.72, b: base.b*0.65, a: 1.0 }
     let thick: f32 = if k.card { 2.8 } else { 1.4 }
+    let flat = k.is_flat()
+    let nx: u64 = if flat { 5u64 } else { 9u64 }
+    let ny: u64 = if flat { 5u64 } else { 7u64 }
     let a = leaf_at(k,0.0,1.0)
     let b = pt(a.x,a.y+thick)
-    for i in 1..13u64 {
-        let u = CUT_X[i]
+    for i in 1..nx {
+        let u = if flat { CUT_X_FLAT[i] } else { CUT_X_CURL[i] }
         let p = leaf_at(k,u,1.0)
         let q = pt(p.x,p.y+thick-0.7*paper_point(k,u,1.0).ny.abs())
         c.tri(a,p,b,edge,edge,edge,0u32)
@@ -331,8 +378,8 @@ priv fn CutLeaf.edge(k: CutLeaf, mut c: ui.canvas.Ctx) {
         let side = ui.Color { r: base.r*0.86, g: base.g*0.80, b: base.b*0.74, a: 1.0 }
         let sa = leaf_at(k,1.0,0.0)
         let sb = pt(sa.x+1.5,sa.y+1.2)
-        for j in 1..11u64 {
-            let v = CUT_Y[j]
+        for j in 1..ny {
+            let v = if flat { CUT_Y_FLAT[j] } else { CUT_Y_CURL[j] }
             let p = leaf_at(k,1.0,v)
             let q = pt(p.x+1.5,p.y+1.2)
             c.tri(sa,p,sb,side,side,side,0u32)
@@ -343,10 +390,11 @@ priv fn CutLeaf.edge(k: CutLeaf, mut c: ui.canvas.Ctx) {
     }
 }
 
-/// Fibres follow the bend. Three noise octaves warp the grain direction across
-/// the sheet. Cardstock uses shorter, tighter matte pulp flecks.
+/// Macro cotton/linen threads that follow the sheet bend. Fine paper tooth and
+/// cellulose micro-flecks are shaded per pixel on the GPU, so only hero fibres
+/// are emitted as strokes (cutting ~80% of fibre strokes across dense screens).
 priv fn paper_fibres(k: CutLeaf, mut c: ui.canvas.Ctx) {
-    let n = std.num.min(116u64,(k.w*k.h/(if k.card { 520.0 } else { 640.0 })).to_u64())
+    let n = std.num.min(20u64,(k.w*k.h/(if k.card { 2800.0 } else { 3400.0 })).to_u64())
     let seed = k.stock.seed
     for i in 0..n {
         let u = 0.024+0.952*fibre_sample(seed,520+4*i)
@@ -382,17 +430,23 @@ priv fn sheet_study(mut v: ui.View<Msg>, s: ui.Size, lift: f32, seed: u64, stren
             // A narrow cut catches light on the upper edge; thick cardstock catches it along the left edge too.
             let rim = ui.Color.from_rgb(0xfffef2u32,if card { 0.90 } else { 0.86 })
             let rw: f32 = if card { 1.1 } else { 0.85 }
-            for i in 1..13u64 {
-                c.line(leaf_at(k,CUT_X[i-1],0.0),leaf_at(k,CUT_X[i],0.0),pen(rw,rim))
+            let flat = k.is_flat()
+            let nx: u64 = if flat { 5u64 } else { 9u64 }
+            let ny: u64 = if flat { 5u64 } else { 7u64 }
+            for i in 1..nx {
+                let u0 = if flat { CUT_X_FLAT[i-1] } else { CUT_X_CURL[i-1] }
+                let u1 = if flat { CUT_X_FLAT[i] } else { CUT_X_CURL[i] }
+                c.line(leaf_at(k,u0,0.0),leaf_at(k,u1,0.0),pen(rw,rim))
             }
             if card {
-                for j in 1..11u64 {
-                    c.line(leaf_at(k,0.0,CUT_Y[j-1]),leaf_at(k,0.0,CUT_Y[j]),pen(0.9,rim.with_alpha(0.62)))
+                for j in 1..ny {
+                    let v0 = if flat { CUT_Y_FLAT[j-1] } else { CUT_Y_CURL[j-1] }
+                    let v1 = if flat { CUT_Y_FLAT[j] } else { CUT_Y_CURL[j] }
+                    c.line(leaf_at(k,0.0,v0),leaf_at(k,0.0,v1),pen(0.9,rim.with_alpha(0.62)))
                 }
             }
         }
-        v.canvas_static("upper",s) { mut c => k.face(mut c,0) }
-        v.canvas_static("lower",s) { mut c => k.face(mut c,5) }
+        v.canvas_static("face",s) { mut c => k.face(mut c) }
         v.canvas_static("fibres",s) { mut c => paper_fibres(k,mut c) }
         v.end_memo(move group)
     }
@@ -488,28 +542,36 @@ priv fn pulp_tone(k: CutLeaf, p: PaperPoint, u: f32, v: f32) -> ui.Color {
 
 /// Shaded body mesh of a torn strip, inset from the top and bottom so the ragged
 /// tear strips own the outer contour without any rectangular edge poking through.
-priv fn torn_body_face(k: CutLeaf, mut c: ui.canvas.Ctx, inset: f32, first: u64) {
+priv fn torn_body_face(k: CutLeaf, mut c: ui.canvas.Ctx, inset: f32) {
     let v0 = inset / k.h
     let v1 = 1.0 - v0
-    let above = [pt(0.0,0.0); 13]
-    let colors = [c_clear(); 13]
-    for j in first..first+6 {
-        let v = v0 + (v1 - v0) * CUT_Y[j]
+    let flat = k.is_flat()
+    let nx: u64 = if flat { 5u64 } else { 9u64 }
+    let ny: u64 = if flat { 5u64 } else { 7u64 }
+    let above = [pt(0.0,0.0); 9]
+    let colors = [c_clear(); 9]
+    let tri_ix: u64 = 0
+    for j in 0..ny {
+        let bv = if flat { CUT_Y_FLAT[j] } else { CUT_Y_CURL[j] }
+        let v = v0 + (v1 - v0) * bv
         let prev = above[0]
         let ink = colors[0]
-        for i in 0..13u64 {
-            let u = CUT_X[i]
+        for i in 0..nx {
+            let u = if flat { CUT_X_FLAT[i] } else { CUT_X_CURL[i] }
             let p = paper_point(k, u, v)
             let q = project_paper(p)
             let color = paper_tone(k, p, u, v)
-            if i > 0 && j > first {
+            if i > 0 && j > 0 {
+                let f0 = paper_flag(1u32, tri_ix, k.stock.seed)
+                let f1 = paper_flag(1u32, tri_ix + 1, k.stock.seed)
                 if k.stock.left == k.stock.top {
-                    c.tri(prev, above[i], above[i-1], ink, colors[i], colors[i-1], 0u32)
-                    c.tri(above[i], q, above[i-1], colors[i], color, colors[i-1], 0u32)
+                    c.tri(prev, above[i], above[i-1], ink, colors[i], colors[i-1], f0)
+                    c.tri(above[i], q, above[i-1], colors[i], color, colors[i-1], f1)
                 } else {
-                    c.tri(prev, above[i], q, ink, colors[i], color, 0u32)
-                    c.tri(prev, q, above[i-1], ink, color, colors[i-1], 0u32)
+                    c.tri(prev, above[i], q, ink, colors[i], color, f0)
+                    c.tri(prev, q, above[i-1], ink, color, colors[i-1], f1)
                 }
+                tri_ix += 2
             }
             prev = above[i]
             ink = colors[i]
@@ -523,19 +585,21 @@ priv fn torn_body_face(k: CutLeaf, mut c: ui.canvas.Ctx, inset: f32, first: u64)
 priv fn torn_body_backing(k: CutLeaf, mut c: ui.canvas.Ctx, inset: f32) {
     let v0 = inset / k.h
     let v1 = 1.0 - v0
+    let flat = k.is_flat()
     let mp = paper_point(k, 0.5, 0.5)
     let mid = project_paper(mp)
     let mc = paper_tone(k, mp, 0.5, 0.5)
     let p0 = paper_point(k, 0.0, v0)
     let a = project_paper(p0)
     let ac = paper_tone(k, p0, 0.0, v0)
-    for i in 1..45u64 {
-        let (u, bv) = paper_boundary(i)
+    let steps: u64 = if flat { 16u64 } else { 28u64 }
+    for i in 1..steps + 1 {
+        let (u, bv) = if flat { paper_boundary_flat(i) } else { paper_boundary_curl(i) }
         let v = v0 + (v1 - v0) * bv
         let pb = paper_point(k, u, v)
         let b = project_paper(pb)
         let bc = paper_tone(k, pb, u, v)
-        c.tri(mid, a, b, mc, ac, bc, 0u32)
+        c.tri(mid, a, b, mc, ac, bc, paper_flag(1u32, i - 1, k.stock.seed))
         a = b
         ac = bc
     }
@@ -596,12 +660,13 @@ priv fn torn_edge_chunk(k: CutLeaf, mut c: ui.canvas.Ctx, top: bool, seed: u64, 
         let cply = paper_tone(k, pply, u, y_ply / k.h)
         let cout = pulp_tone(k, pout, u, y_out / k.h)
         if i > from {
+            let tri_ix = (i - from - 1) * 4
             // Surface face from inset to delaminated ply line.
-            c.tri(prev_in, qin, prev_ply, prev_cin, cin, prev_cply, 0u32)
-            c.tri(qin, qply, prev_ply, cin, cply, prev_cply, 0u32)
+            c.tri(prev_in, qin, prev_ply, prev_cin, cin, prev_cply, paper_flag(1u32, tri_ix, k.stock.seed))
+            c.tri(qin, qply, prev_ply, cin, cply, prev_cply, paper_flag(1u32, tri_ix + 1, k.stock.seed))
             // Pale fibrous core bevel from ply line to ragged outer tear.
-            c.tri(prev_ply, qply, prev_out, prev_cout, cout, prev_cout, 0u32)
-            c.tri(qply, qout, prev_out, cout, cout, prev_cout, 0u32)
+            c.tri(prev_ply, qply, prev_out, prev_cout, cout, prev_cout, paper_flag(3u32, tri_ix + 2, k.stock.seed))
+            c.tri(qply, qout, prev_out, cout, cout, prev_cout, paper_flag(3u32, tri_ix + 3, k.stock.seed))
             // Delicate shadow along the step where the top ply tore away.
             let lip = ui.Color.from_rgb(0xb89f8du32, if top { 0.24 } else { 0.19 })
             c.line(prev_ply, qply, pen(0.65 * scale, lip))
@@ -685,8 +750,7 @@ priv fn torn_study(mut v: ui.View<Msg>, s: ui.Size, lift: f32, seed: u64, streng
             }
         }
         v.canvas_static("backing", s) { mut c => torn_body_backing(k, mut c, inset) }
-        v.canvas_static("upper", s) { mut c => torn_body_face(k, mut c, inset, 0) }
-        v.canvas_static("lower", s) { mut c => torn_body_face(k, mut c, inset, 5) }
+        v.canvas_static("face", s) { mut c => torn_body_face(k, mut c, inset) }
         for (label, is_top, eseed) in [("top", true, top_seed), ("bot", false, bot_seed)] {
             for ch in 0..chunks {
                 let from = ch * chunk
