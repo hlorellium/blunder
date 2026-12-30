@@ -214,9 +214,14 @@ export async function openRoom(canvas, over) {
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, room)
     hung[k].forEach((b, i) => gl.texSubImage2D(gl.TEXTURE_2D, 0, patch[0], i * layer + patch[1], gl.RGBA, gl.UNSIGNED_BYTE, b))
   }
-  // A corner's picture takes 50 MB in VRAM, so corners are fetched and decoded on demand and only one is kept in GPU memory.
+  // A corner's picture takes 50 MB in VRAM, so only one is decoded in GPU memory at a time.
+  // Blobs are fetched lazily on demand (and prefetched gently after startup so opening Songs/Amp/Tapes has zero network stall).
   const cornerBlobs = [null, null, null]
   const cornerBlob = to => cornerBlobs[to - 1] ??= get(PLACES[to] + '.webp').then(r => r.blob()).catch(e => { cornerBlobs[to - 1] = null; throw e })
+  const prefetch = () => { for (let i = 1; i < PLACES.length; i++) cornerBlob(i).catch(() => {}) }
+  if (typeof requestIdleCallback === 'function') setTimeout(() => requestIdleCallback(prefetch, { timeout: 3000 }), 1500)
+  else setTimeout(prefetch, 2000)
+  const black = texture(gl.NEAREST, () => gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255])))
   let here = 0, there = null, came = false
   const go = to => {
     if (to === here) return
@@ -346,13 +351,17 @@ export async function openRoom(canvas, over) {
       v.trailClear = p.hand ? 0 : (v.trailClear || 0) + Math.max(.016, p.elapsed)
     }
     pass('paint', v.picture, [g, gh, z, zh, letters, room, v.trail[v.flip], at, objects], some)
-    pass('bright', v.small, [v.picture], some)
-    pass('blur', v.across, [v.small], { set: [1 / v.small.w, 0] })
-    pass('blur', v.blur, [v.across], { set: [0, 1 / v.small.h] })
+    // In a settled/settling corner without guitar or hand, `paint` writes glow=0 everywhere, so skip the 3-pass bloom blur.
+    const noGlow = !!p.alone && p.lean >= 1 && !p.hand
+    if (!noGlow) {
+      pass('bright', v.small, [v.picture], some)
+      pass('blur', v.across, [v.small], { set: [1 / v.small.w, 0] })
+      pass('blur', v.blur, [v.across], { set: [0, 1 / v.small.h] })
+    }
     pass('haloDown', v.small, [v.picture], some)
     pass('haloBlur', v.across, [v.small], { set: [1 / v.small.w, 0] })
     pass('haloBlur', v.halo, [v.across], { set: [0, 1 / v.small.h] })
-    return { v, g, gh, at, some, w, h, geomChanged: !sceneSame || !armSame }
+    return { v, g, gh, at, blur: noGlow ? black : v.blur, some, w, h, geomChanged: !sceneSame || !armSame }
   }
 
   const words = over.getContext('2d')
@@ -382,7 +391,7 @@ export async function openRoom(canvas, over) {
       const next = read(1)
       if (next.shown && next.drawn) {
         const d = draw(1, next, a.strings, scale)
-        pass('finish', d.v.out, [d.v.picture, d.v.blur, d.at, d.v.halo], d.some)
+        pass('finish', d.v.out, [d.v.picture, d.blur, d.at, d.v.halo], d.some)
       }
       const main = read(0), [hour, hit, muddy, paper] = a.light
       const same = main.rests && resting && kept && Math.abs(hour - resting[0]) < 1e-3 && Math.abs(paper - resting[1]) < 4e-3
@@ -401,14 +410,14 @@ export async function openRoom(canvas, over) {
         // is visually identical while avoiding a WebGL->2D copy stall on 5 of every 6 frames.
         const active = d.geomChanged || lit || wipe < .999 || hit < 1 || muddy < 1 || a.near > 0 || ck !== chalkKey || emptied
         if (active || nowMs - chalkAt >= 100) {
-          pass(lit ? 'light' : 'chalk', null, lit ? [d.at] : [d.v.picture, d.v.blur, d.g, d.gh, d.v.halo], { clear: true, box: [0, h - bh, bw, bh] })
+          pass(lit ? 'light' : 'chalk', null, lit ? [d.at] : [d.v.picture, d.blur, d.g, d.gh, d.v.halo], { clear: true, box: [0, h - bh, bw, bh] })
           words.clearRect(0, 0, Math.max(bw, overBox[0]), Math.max(bh, overBox[1]))
           words.drawImage(canvas, 0, 0, bw, bh, 0, 0, bw, bh)
           overBox = [bw, bh]; chalkAt = nowMs; chalkKey = ck
         }
       } else if (!emptied) { words.clearRect(0, 0, overBox[0] || w, overBox[1] || h); overBox = [0, 0]; chalkKey = '' }
       emptied = none
-      pass('finish', null, [d.v.picture, d.v.blur, d.at, d.v.halo], d.some)
+      pass('finish', null, [d.v.picture, d.blur, d.at, d.v.halo], d.some)
       if (next.shown && views[1]) pass('copy', null, [views[1].out], { blend: true, at: [Math.round(next.left * scale), 0], box: [0, 0, views[1].w, views[1].h] })
       return picked
     },

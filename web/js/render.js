@@ -998,6 +998,7 @@ export async function renderer(back, fail, overlay = null) {
         const compositeLayer = (canvas, view, inkCtx, layer, runsInfo, runBuckets) => {
           inkCtx.setTransform(scale, 0, 0, scale, 0, 0)
           inkCtx.clearRect(0, 0, w, h)
+          inkHasContent.set(inkCtx, true)
           compositeBands(canvas, view, inkCtx, layer, runsInfo, runBuckets)
           passApi.submitLayers(view, [])
         }
@@ -1329,11 +1330,20 @@ function paintRunBand(ink, list, scale) {
 // stable ascending 8-bit band order per layer pass; integer `0..255` filters to that exact band;
 // all other values (including `NaN`, `±Infinity`, non-integers, and values `> 255`) match none
 // (still honoring `clear`).
+const inkHasContent = new WeakMap()
 export function labels(ink, runs, width, height, scale, layer = 'all', clear = true, band = -1) {
+  const wantBand = parseBandFilter(band)
+  if (wantBand === -2 || !runs || !runs.length) {
+    if (clear && inkHasContent.get(ink) !== false) {
+      ink.setTransform(scale, 0, 0, scale, 0, 0)
+      ink.clearRect(0, 0, width, height)
+      inkHasContent.set(ink, false)
+    }
+    return
+  }
   ink.setTransform(scale, 0, 0, scale, 0, 0)
   if (clear) ink.clearRect(0, 0, width, height)
-  const wantBand = parseBandFilter(band)
-  if (wantBand === -2 || !runs || !runs.length) return
+  inkHasContent.set(ink, true)
   ink.textBaseline = 'alphabetic'
   const passes = layer === 'base' ? [false] : layer === 'overlay' ? [true] : [false, true]
   const paint = r => paintRun(ink, r, scale)
@@ -1376,6 +1386,9 @@ export function readRuns(buffer, r, nr, text, nt, clips = null, clipCount = 0) {
     const sizeMilli = data.getUint16(p + RUN.sizeMilli, true)
     if (sizeMilli === 0) continue
     const [red, green, blue, alpha] = new Uint8Array(buffer, p + RUN.rgba, 4)
+    // Skip fully transparent runs (e.g. offscreen/screen-reader-only text): otherwise their bands
+    // trigger per-band WebGPU->2D canvas interleaving copies for zero visible pixels.
+    if (alpha === 0) continue
     const rawAlign = data.getUint8(p + RUN.align)
     const banded = (rawAlign & (RUN_BANDED | RUN_CLIP_INDEX)) === (RUN_BANDED | RUN_CLIP_INDEX)
     let bounds, radii = null
