@@ -281,24 +281,24 @@ pub fn said_note(note: i64) -> str {
 }
 
 /// The strings by the names a beginner tells them apart by.
-priv fn string_word(s: u64) -> str { match s { 0 => "low E", 5 => "high E", _ => STRING_NAMES[s].clone() } }
+priv fn string_word(k: Strings, s: u64) -> str { k.string_name(s) }
 
 /// "G: high E string, fret 3, third finger"
-pub fn where_is(note: i64) -> str {
-    let (s, fret) = place(note)
+pub fn where_is(k: Strings, note: i64) -> str {
+    let (s, fret) = k.place(note)
     let how = if fret == 0 { "open" } else { "fret $fret, ${FINGERS[finger_at(fret).to_u64()]} finger" }
-    "${said_note(note)}: ${string_word(s)} string, $how"
+    "${said_note(note)}: ${string_word(k, s)} string, $how"
 }
 
 /// How to get from the note that was played to the one on the page.
-pub fn way_to(note: i64, heard: i64) -> str {
-    let (s, fret) = place(note)
-    let (hs, hf) = place(heard)
+pub fn way_to(k: Strings, note: i64, heard: i64) -> str {
+    let (s, fret) = k.place(note)
+    let (hs, hf) = k.place(heard)
     let name = said_note(note)
-    if (note - heard) % 12 == 0 { return "This $name is on the ${string_word(s)} string, ${if fret == 0 { "open" } else { "fret $fret" }}." }
-    if fret == 0 { return if hs == s { "$name is the same string with no finger on it." } else { "$name is the open ${string_word(s)} string." } }
+    if (note - heard) % 12 == 0 { return "This $name is on the ${string_word(k, s)} string, ${if fret == 0 { "open" } else { "fret $fret" }}." }
+    if fret == 0 { return if hs == s { "$name is the same string with no finger on it." } else { "$name is the open ${string_word(k, s)} string." } }
     let under = "under your ${FINGERS[finger_at(fret).to_u64()]} finger"
-    if hs != s { return "$name is on the ${string_word(s)} string, fret $fret, $under." }
+    if hs != s { return "$name is on the ${string_word(k, s)} string, fret $fret, $under." }
     let by = fret - hf
     let far = by.abs()
     "$name is ${number_word(far.to_u64()).lower()} ${if far == 1 { "fret" } else { "frets" }} ${if by > 0 { "higher" } else { "lower" }}, $under."
@@ -354,9 +354,9 @@ priv fn bar_song(song: Song, b: u64) -> str {
 }
 
 /// Which fingers the notes take: "Your first finger plays fret 1, your third plays fret 3."
-priv fn finger_hint(notes: Vec<Tone>) -> (u64, str) {
+priv fn finger_hint(strings: Strings, notes: Vec<Tone>) -> (u64, str) {
     let frets: Vec<i64> = []
-    for t in notes { let (_, f) = place(t.note); if f > 0 && !frets.contains(f) { frets.push(f) } }
+    for t in notes { let (_, f) = strings.place(t.note); if f > 0 && !frets.contains(f) { frets.push(f) } }
     frets.sort()
     let used: Vec<u8> = []
     let out = ""
@@ -399,17 +399,17 @@ pub fn Reading.bit_for(r: Reading, song: Song, bar: u64) -> Option<u64> {
 }
 
 /// The two lines on the paper: what to do, and a word of help with it.
-pub fn Reading.words(r: Reading, song: Song) -> (str, str) {
+pub fn Reading.words(r: Reading, song: Song, k: Strings) -> (str, str) {
     let s = r.session
-    if r.wrong is .Some(h) && s.at < s.targets.len() { return ("That was ${said_note(h)}.", way_to(s.targets[s.at].note ?? 0, h)) }
+    if r.wrong is .Some(h) && s.at < s.targets.len() { return ("That was ${said_note(h)}.", way_to(k, s.targets[s.at].note ?? 0, h)) }
     let bit = r.bit()
     match r.turn {
         .Ready => match bit {
             .Notes(i) => {
                 let n = r.page.len()
-                let (k, _) = finger_hint(r.page)
+                let (used, _) = finger_hint(k, r.page)
                 let notes = if i > 0 { "${number_word(n)} new ${if n == 1 { "note" } else { "notes" }}" } else { "${number_word(n)} ${if n == 1 { "note" } else { "notes" }}" }
-                let fingers = if k == 0 { "no fingers needed" } else { "${number_word(k).lower()} ${if k == 1 { "finger" } else { "fingers" }}" }
+                let fingers = if used == 0 { "no fingers needed" } else { "${number_word(used).lower()} ${if used == 1 { "finger" } else { "fingers" }}" }
                 ("$notes, $fingers.", if n == 1 { "Press it to hear it and see where it lives. Then play it." } else { "Press one to hear it and see where it lives. Then play them, from low to high." })
             }
             .Bar(b) => {
@@ -422,21 +422,21 @@ pub fn Reading.words(r: Reading, song: Song) -> (str, str) {
             .Line(i) => ("The whole line, with the club.", "They keep the time. You are the tune.")
         }
         .Hear => ("Listen first.", "Follow the notes with your eyes.")
-        .Find => if bit is .Notes(_) { (if s.targets.len() == 1 { "Your turn." } else { "Your turn, from low to high." }, if s.at < s.targets.len() { where_is(s.targets[s.at].note ?? 0) } else { "" }) } else { ("Your turn. No beat yet.", "Take each note when you find it.") }
+        .Find => if bit is .Notes(_) { (if s.targets.len() == 1 { "Your turn." } else { "Your turn, from low to high." }, if s.at < s.targets.len() { where_is(k, s.targets[s.at].note ?? 0) } else { "" }) } else { ("Your turn. No beat yet.", "Take each note when you find it.") }
         .Beat => if s.beat < 0.0 {
                 let n = s.meter.taps(-s.beat)
                 (if bit is .Line(_) { "Ready in $n. You are the tune." } else if r.rounds > 0 { "Once more, in $n." } else { "Now with the beat, in $n." }, if bit is .Bar(b) { bar_song(song, b) } else { "" })
             } else { (if bit is .Line(_) { "You are the tune." } else if r.rounds > 0 { "Once more." } else { "Now with the beat." }, if bit is .Bar(b) { bar_song(song, b) } else { "" }) }
-        .Over => r.verdict(song)
+        .Over => r.verdict(song, k)
     }
 }
 
 /// What to say when a bit is over.
-priv fn Reading.verdict(r: Reading, song: Song) -> (str, str) {
+priv fn Reading.verdict(r: Reading, song: Song, k: Strings) -> (str, str) {
     let s = r.session
     let (good, all) = (s.count(.Good), s.targets.len())
     match r.bit() {
-        .Notes(i) => { let (_, hint) = finger_hint(r.page); (if i == 0 { "Those are all the notes of this line." } else { "Now you know those too." }, hint) }
+        .Notes(i) => { let (_, hint) = finger_hint(k, r.page); (if i == 0 { "Those are all the notes of this line." } else { "Now you know those too." }, hint) }
         .Bar(b) => {
             if good < all {
                 for k in 0..all { if s.marks[k] == .Missed { return ("Nearly. The ${said_note(s.targets[k].note ?? 0)} got away.", "Play it again, or go on: it comes back in the whole line.") } }

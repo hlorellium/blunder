@@ -28,7 +28,7 @@ pub fn draw_reading(a: App, mut v: ui.View<Msg>) {
         let size = std.num.clamp(44.0 * 316.0 / std.num.max(v.measure_text(song.title, ui.Font.sized(44.0, CHALK_FACE)), 1.0), 20.0, 44.0)
         v.row("title-at", ui.Box { w: .Hug, h: .Fixed { pt: 67.0 }, align: .Center }) { mut v => edged(mut v, "title", song.title, size, CHALK_FACE, c_chalk()) }
         chalk_rule(mut v, "rule", std.num.min(330.0, v.measure_text(song.title, ui.Font.sized(size, CHALK_FACE)) + 14.0), c_chalk_yellow())
-        let line = reading_line(r)
+        let line = reading_line(r, a.instrument)
         let fit = std.num.min(1.0, 330.0 / std.num.max(v.measure_text(line, ui.Font.sized(17.0, MARKER_FACE)), 1.0))
         edged(mut v, "where", line, 17.0 * fit, MARKER_FACE, c_chalk())
     })
@@ -45,9 +45,9 @@ priv fn neck_back_row(mut v: ui.View<Msg>) {
 }
 
 /// Where a note is when one was asked about, and otherwise where in the tune this is.
-priv fn reading_line(r: Reading) -> str {
+priv fn reading_line(r: Reading, k: Strings) -> str {
     let told = r.pressed is .Some(_) || (r.bit() is .Notes(_) && r.turn == .Hear)
-    if told && r.shown() is .Some(i) { return where_is(r.page[i].note) }
+    if told && r.shown() is .Some(i) { return where_is(k, r.page[i].note) }
     let line = r.line_of(r.bit())
     let (from, to) = r.lines[line]
     let place = if r.lines.len() > 1 { "line ${line + 1} of ${r.lines.len()}" } else { "a tune of ${to - from} ${if to - from == 1 { "bar" } else { "bars" }}" }
@@ -184,7 +184,7 @@ priv fn music_strip(a: App, mut v: ui.View<Msg>, song: Song, w: f32, g: f32) {
     let (from, to) = r.lines[r.line_of(r.bit())]
     let due = r.shown()
     sheet(mut v, "music", 0, Sheet { w, h: MUSIC_H, g, seed: 7, stock: .Torn, lean: -0.35, bend: 0.2 }, .None) { mut v, p =>
-        let (head, more) = r.words(song)
+        let (head, more) = r.words(song, a.instrument)
         let (head_ink, more_ink) = if !a.mic.active() { (c_ink_red(), c_ink_dim()) } else if r.wrong is .Some(_) { (c_ink_red(), c_ink()) } else { (c_ink(), c_ink_dim()) }
         if !a.mic.active() { let (line, _) = mic_line(a.mic); head = line; more = "You can still hear the notes and look at them." }
         let hw = p.write(mut v, "head", head, MUSIC_LEFT, 19.0, w - 60.0, 26.0, .Marker, head_ink)
@@ -234,7 +234,7 @@ priv fn music_strip(a: App, mut v: ui.View<Msg>, song: Song, w: f32, g: f32) {
                 for k in 0..x.notes.len() { if k != i { wide = std.num.min(wide, (x.notes[k] - x.notes[i]).abs()) } }
                 v.stack_at("press", i, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v =>
                     let at = p.at(x.notes[i] - 8.0, low - 20.0)
-                    told(mut v, where_is(t.note), at.x, at.y, 16.0 * g, 16.0 * g)
+                    told(mut v, where_is(a.instrument, t.note), at.x, at.y, 16.0 * g, 16.0 * g)
                     p.band(mut v, "b", x.notes[i] - wide * 0.5, 66.0, wide, MUSIC_H - 78.0, false, .Read(.Note(i)))
                 }
             }

@@ -68,7 +68,7 @@ test "a wrong note is named, and the right one clears it" {
     assert r.session.at == 1 && r.wrong is .None
     pluck(mut r, mut ear, 66.0, 2)
     assert r.session.at == 1 && r.wrong == .Some(66)
-    let (head, more) = r.words(song)
+    let (head, more) = r.words(song, .Guitar)
     assert head == "That was F sharp." && more == "G is one fret higher, under your third finger."
     assert r.lettered(1) && !r.lettered(2)
     pluck(mut r, mut ear, 67.0, 3)
@@ -90,14 +90,22 @@ test "the note before that still rings is no mistake" {
 }
 
 test "the way to the right note is said from where the finger is" {
-    assert way_to(67, 65) == "G is two frets higher, under your third finger."
-    assert way_to(65, 67) == "F is two frets lower, under your first finger."
-    assert way_to(64, 65) == "E is the same string with no finger on it."
-    assert way_to(59, 64) == "B is the open B string."
-    assert way_to(60, 64) == "C is on the B string, fret 1, under your first finger."
-    assert way_to(64, 52) == "This E is on the high E string, open."
-    assert where_is(66) == "F sharp: high E string, fret 2, second finger"
-    assert where_is(40) == "E: low E string, open"
+    assert way_to(.Guitar, 67, 65) == "G is two frets higher, under your third finger."
+    assert way_to(.Guitar, 65, 67) == "F is two frets lower, under your first finger."
+    assert way_to(.Guitar, 64, 65) == "E is the same string with no finger on it."
+    assert way_to(.Guitar, 59, 64) == "B is the open B string."
+    assert way_to(.Guitar, 60, 64) == "C is on the B string, fret 1, under your first finger."
+    assert way_to(.Guitar, 64, 52) == "This E is on the high E string, open."
+    assert where_is(.Guitar, 66) == "F sharp: high E string, fret 2, second finger"
+    assert where_is(.Guitar, 40) == "E: low E string, open"
+}
+
+test "on the ukulele the hints name the ukulele's own strings" {
+    assert where_is(.HighG, 60) == "C: C string, open"
+    assert where_is(.HighG, 62) == "D: C string, fret 2, second finger"
+    assert where_is(.HighG, 72) == "C: A string, fret 3, third finger"
+    assert way_to(.HighG, 64, 62) == "E is the open E string."
+    assert way_to(.HighG, 65, 64) == "F is one fret higher, under your first finger."
 }
 
 test "the same note twice has to be plucked twice" {
@@ -152,7 +160,7 @@ test "missed notes get one more round and their letters, and never hold anyone u
         assert wait_for(mut a, 60.0) { a => a.reading.rounds == 1 } < 60.0
         assert a.reading.lettered(13) && !a.reading.lettered(12)
         assert wait_for(mut a, 60.0) { a => a.reading.turn == .Over } < 60.0
-        let (head, _) = a.reading.words(a.songs[0].song)
+        let (head, _) = a.reading.words(a.songs[0].song, a.instrument)
         assert head == "Nearly. The D got away."
         assert a.reading.next_words() == "The whole line →"
         // One quick note out of fifteen doesn't spoil the line.
