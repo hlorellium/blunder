@@ -130,7 +130,7 @@ static NSArray *triple(V v) { return @[@(v.x),@(v.y),@(v.z)]; }
         memcpy(data+3*i,&v,12);
     }
     NSNumber *normal=[self append:data count:count type:@"VEC3" format:5126];
-    NSNumber *triangles=[self append:handModel.index.bytes count:handModel.triangles*3 type:@"SCALAR" format:5125];
+    NSNumber *triangles=[self append:handModel.index count:handModel.triangles*3 type:@"SCALAR" format:5125];
     const BLContour *shape=handContours();
     NSMutableArray *targets=[NSMutableArray array], *names=[NSMutableArray array], *defaults=[NSMutableArray array];
     float curves[HandJoints+1][Frames];

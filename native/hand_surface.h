@@ -23,7 +23,7 @@ static SCNGeometry *handSurface(const BLBones *bones, SCNMaterial *skin) {
                 floatComponents:YES componentsPerVector:size bytesPerComponent:sizeof(float)
                 dataOffset:offset dataStride:sizeof(HandVertex)];
         };
-    SCNGeometryElement *el=[SCNGeometryElement geometryElementWithData:handModel.index
+    SCNGeometryElement *el=[SCNGeometryElement geometryElementWithData:[NSData dataWithBytesNoCopy:(void *)handModel.index length:handModel.triangles*12 freeWhenDone:NO]
         primitiveType:SCNGeometryPrimitiveTypeTriangles primitiveCount:handModel.triangles bytesPerIndex:sizeof(int)];
     SCNGeometry *surface=[SCNGeometry geometryWithSources:@[
         stream(SCNGeometrySourceSemanticVertex,3,offsetof(HandVertex,position)),

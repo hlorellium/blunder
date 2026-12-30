@@ -1,4 +1,9 @@
+#import "portable.h"
+#ifdef __APPLE__
 #import "model_library.h"
+#else
+#include "../web/hand/poses.h"
+#endif
 
 // How the hand holds a chord. The chord says where fingertips press; every joint angle is then solved so
 // the fingertips land exactly, bones keep their length, joints stay within what a hand can do, and
@@ -334,18 +339,9 @@ static BOOL referenceGrip(const BLLayout *l, const int64_t *frets, const uint8_t
         key[s]='0'+MAX(0,frets[s]);
         key[l->strings+1+s]='0'+fingers[s];
     }
-    NSDictionary *entry=instrumentSpec(l)[@"poses"][@(key)];
-    if (!entry) return NO;
     BLPose source={0};
-    int j=0;
-    for (NSString *group in @[@"wrist",@"index",@"middle",@"ring",@"little",@"thumb",@"cup"]) {
-        for (NSNumber *v in entry[group]) {
-            if (j>=HandAngles) return NO;
-            source.a[j]=v.floatValue*(j<3 ? 1 : M_PI/180);
-            j++;
-        }
-    }
-    if (j!=HandAngles) return NO;
+    if (!knownPose(l,key,source.a,HandAngles)) return NO;
+    for (int j=3;j<HandAngles;j++) source.a[j]*=M_PI/180;
     BLGrip candidate=*g;
     candidate.pose=source;
     settle(l,&candidate.pose,g->digit,&source,~0u,24);
@@ -364,7 +360,7 @@ static BLGrip grip(const BLLayout *l, const int64_t *frets, const uint8_t *finge
     static struct { const BLLayout *layout; int64_t frets[6]; uint8_t fingers[6]; float back[4]; BLGrip grip; } known[32];
     static int kept;
     static unsigned revision;
-    if (!modelLibrary) loadModels(nil);
+    needModels();
     if (revision!=modelRevision) { kept=0; revision=modelRevision; }
     for (int i=0;i<MIN(kept,32);i++)
         if (known[i].layout==l && !memcmp(known[i].frets,frets,sizeof known[i].frets) && !memcmp(known[i].fingers,fingers,6)
@@ -383,7 +379,9 @@ static BLGrip grip(const BLLayout *l, const int64_t *frets, const uint8_t *finge
     }
     middle=presses ? middle/presses : fret(l,2)-behindFret;
     float least=1e9f;
-    BOOL fitted=referenceGrip(l,frets,fingers,&g);
+    int solved=solvedPose(l,frets,fingers,back,g.pose.a,HandAngles);
+    if (solved>0) { carryTips(&g); g.valid=YES; }
+    BOOL fitted=solved>=0 || referenceGrip(l,frets,fingers,&g);
     for (int k=0;!fitted && k<8;k++) {
         BLPose p={{middle+(k&1 ? 2.2f : .4f),k&2 ? 7 : 5.5f,k&2 ? -5.5f : -7}};
         for (int i=0;i<4;i++) { p.a[7+4*i]=.52f; p.a[8+4*i]=.87f; p.a[9+4*i]=.49f; }

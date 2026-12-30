@@ -1,5 +1,4 @@
-#import <Foundation/Foundation.h>
-#import <simd/simd.h>
+#import "portable.h"
 
 typedef simd_float3 V;
 static V xyz(float x, float y, float z) { return (V){x,y,z}; }

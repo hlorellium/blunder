@@ -7,11 +7,9 @@ typedef struct { V taper, bend; int joint; } BLContour;
 static float fingerTaper=1;
 
 static const BLContour *handContours(void) {
-    static NSMutableData *storage;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        storage=[NSMutableData dataWithLength:handModel.points*sizeof(BLContour)];
-        BLContour *shape=storage.mutableBytes;
+    static BLContour *shape;
+    if (!shape) {
+        shape=calloc(handModel.points,sizeof(BLContour));
         for (int i=0;i<handModel.points;i++) {
             const HandPoint *p=&handModel.point[i];
             int j=p->joint[0];
@@ -36,8 +34,8 @@ static const BLContour *handContours(void) {
                 shape[i]=(BLContour){mask*side,mask*near*bulge,chain[joint]};
             }
         }
-    });
-    return storage.bytes;
+    }
+    return shape;
 }
 
 static void handFlex(const BLBones *bones, float *flex) {
@@ -82,7 +80,7 @@ static void deformHand(const BLBones *bones, V *at, V *normal) {
         rest+=fingerTaper*shape[i].taper+flex[shape[i].joint]*shape[i].bend;
         at[i]=simd_act(q,rest)+2*simd_mul(d,simd_conjugate(q)).vector.xyz;
     }
-    const int *index=handModel.index.bytes;
+    const int *index=handModel.index;
     for (int i=0;i<3*handModel.triangles;i+=3) {
         int a=handModel.corner[index[i]].point, b=handModel.corner[index[i+1]].point, c=handModel.corner[index[i+2]].point;
         V n=simd_cross(at[b]-at[a],at[c]-at[a]);

@@ -29,45 +29,54 @@ static struct {
     V cupAxis[4];
     const HandPoint *point;
     const HandCorner *corner;
-    NSData *file, *index;
+    const int *index;
+    BOOL loaded;
 } handModel;
 
+// Reads hand.bin, whose `bytes` have to stay where they are.
+static BOOL readHand(const void *bytes, size_t length) {
+    const int *head=bytes;
+    if (length<16 || head[3]!=HandJoints || length!=16+HandJoints*28+(size_t)head[0]*sizeof(HandPoint)
+        +(size_t)head[1]*sizeof(HandCorner)+(size_t)head[2]*12) return NO;
+    const float *f=(const float *)(head+4);
+    for (int i=0;i<HandJoints;i++,f+=7) {
+        handModel.rest[i]=(Frame){xyz(f[0],f[1],f[2])*handSize,simd_normalize(simd_quaternion(f[3],f[4],f[5],f[6]))};
+        handModel.away[i]=undo(handModel.rest[i]);
+    }
+    for (int i=0;i<5;i++) {
+        int up=WristJoint;
+        for (int k=i==Thumb ? 3 : 4;k>=0;k--) {
+            int b=bone[i][k];
+            handModel.local[b]=within(handModel.away[up],handModel.rest[b]);
+            up=b;
+        }
+    }
+    // In the unposed left hand the fingers extend along -Y. Cupping rotates
+    // the outer metacarpals towards the palm (+X) and the thumb (-Z).
+    for (int i=0;i<4;i++) {
+        V axis=simd_normalize(xyz(.46f,0,1));
+        handModel.cupAxis[i]=simd_act(handModel.away[bone[i][4]].q,axis);
+    }
+    handModel.point=(const HandPoint *)f;
+    handModel.corner=(const HandCorner *)(handModel.point+head[0]);
+    handModel.index=(const int *)(handModel.corner+head[1]);
+    handModel.points=head[0]; handModel.corners=head[1]; handModel.triangles=head[2];
+    return handModel.loaded=YES;
+}
+
+#ifdef __APPLE__
 // A missing model still allows the neck and labels to render.
 static BOOL loadHand(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        NSURL *url=[NSBundle.mainBundle URLForResource:@"hand" withExtension:@"bin"];
-        NSData *file=[NSData dataWithContentsOfURL:url ?: [NSURL fileURLWithPath:@"native/hand.bin"]];
-        const int *head=file.bytes;
-        if (file.length<16 || head[3]!=HandJoints || file.length!=16+HandJoints*28+(size_t)head[0]*sizeof(HandPoint)
-            +(size_t)head[1]*sizeof(HandCorner)+(size_t)head[2]*12) { NSLog(@"hand: hand.bin is missing"); return; }
-        const float *f=(const float *)(head+4);
-        for (int i=0;i<HandJoints;i++,f+=7) {
-            handModel.rest[i]=(Frame){xyz(f[0],f[1],f[2])*handSize,simd_normalize(simd_quaternion(f[3],f[4],f[5],f[6]))};
-            handModel.away[i]=undo(handModel.rest[i]);
-        }
-        for (int i=0;i<5;i++) {
-            int up=WristJoint;
-            for (int k=i==Thumb ? 3 : 4;k>=0;k--) {
-                int b=bone[i][k];
-                handModel.local[b]=within(handModel.away[up],handModel.rest[b]);
-                up=b;
-            }
-        }
-        // In the unposed left hand the fingers extend along -Y. Cupping rotates
-        // the outer metacarpals towards the palm (+X) and the thumb (-Z).
-        for (int i=0;i<4;i++) {
-            V axis=simd_normalize(xyz(.46f,0,1));
-            handModel.cupAxis[i]=simd_act(handModel.away[bone[i][4]].q,axis);
-        }
-        handModel.point=(const HandPoint *)f;
-        handModel.corner=(const HandCorner *)(handModel.point+head[0]);
-        handModel.index=[NSData dataWithBytes:handModel.corner+head[1] length:head[2]*12];
-        handModel.points=head[0]; handModel.corners=head[1]; handModel.triangles=head[2];
-        handModel.file=file;
-    });
-    return handModel.file!=nil;
+    static NSData *file;
+    static BOOL tried;
+    if (tried) return handModel.loaded;
+    tried=YES;
+    NSURL *url=[NSBundle.mainBundle URLForResource:@"hand" withExtension:@"bin"];
+    file=[NSData dataWithContentsOfURL:url ?: [NSURL fileURLWithPath:@"native/hand.bin"]];
+    if (!readHand(file.bytes,file.length)) NSLog(@"hand: hand.bin is missing");
+    return handModel.loaded;
 }
+#endif
 
 static BLBones bend(const BLPose *pose) {
     BLBones o;

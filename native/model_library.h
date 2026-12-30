@@ -50,3 +50,17 @@ static NSDictionary *instrumentSpec(const BLLayout *l) {
     if (!modelLibrary && !loadModels(nil)) NSLog(@"Missing model catalog");
     return modelLibrary[l==&concert ? @"concert" : @"guitar"];
 }
+
+// The Mac solves every hand itself. The browser is given the answers (web/hand/poses.h).
+static int solvedPose(const BLLayout *l, const int64_t *frets, const uint8_t *fingers, const float *back, float *to, int n) { return -1; }
+
+static void needModels(void) { if (!modelLibrary) loadModels(nil); }
+
+// The hand-tuned pose of a shape, as models.json has it: centimetres, then degrees. False when there is none of `n` numbers.
+static BOOL knownPose(const BLLayout *l, const char *key, float *to, int n) {
+    NSDictionary *entry=instrumentSpec(l)[@"poses"][@(key)];
+    int j=0;
+    for (NSString *group in @[@"wrist",@"index",@"middle",@"ring",@"little",@"thumb",@"cup"])
+        for (NSNumber *v in entry[group]) { if (j>=n) return NO; to[j++]=v.floatValue; }
+    return j==n;
+}
