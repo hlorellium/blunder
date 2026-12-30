@@ -170,13 +170,14 @@ export async function openRoom(canvas, over) {
     if (v) {
       for (const t of v.surface) t.dispose()
       if (v.shadow) v.shadow.dispose()
-      for (const t of [...v.trail, v.picture, v.small, v.across, v.blur, v.halo, v.smoothTmp, v.smoothN, v.corner, v.out]) if (t) gl.deleteTexture(t.texture)
+      for (const t of [...v.trail, v.picture, v.roomLit, v.small, v.across, v.blur, v.halo, v.smoothTmp, v.smoothN, v.corner, v.out]) if (t) gl.deleteTexture(t.texture)
     }
     const surface = [0, 1].map(() => makeGBuffer(gl, w, h))
     const shadow = makeShadowTarget(gl, 1024)
     v = views[i] = { w, h, surface, shadow, flip: 0 }
     v.trail = [0, 1].map(() => blank(w >> 1, h >> 1, gl.R16F, gl.NEAREST))
     v.picture = blank(w, h, gl.RGBA16F, gl.LINEAR)
+    v.roomLit = blank(w, h, gl.RGBA16F, gl.NEAREST)
     ;[v.small, v.across, v.blur, v.halo] = [0, 0, 0, 0].map(() => blank(w >> 2, h >> 2, gl.RGBA16F, gl.LINEAR))
     v.smoothTmp = blank(w >> 1, h >> 1, gl.RGBA16F, gl.NEAREST)
     v.smoothN = blank(w >> 1, h >> 1, gl.RGBA16F, gl.LINEAR)
@@ -207,14 +208,14 @@ export async function openRoom(canvas, over) {
   const bytes = x.neck_sizes(1), F = size / 4
   const read = i => {
     const p = shown + i * bytes, f = floats(p, bytes / 4), n = new Int32Array(x.memory.buffer, p, bytes / 4), k = F + 8 + 264 + 22
-    return { frame: new Uint8Array(x.memory.buffer, p, size), res: [f[0], f[1]], pt: [f[2], f[3]], fresh: f[12], elapsed: f[13], from: f[FROM], chalk: f[CHALK], lean: f[LEAN], wipe: f[WIPE], settle: f[SETTLE], eye: f.subarray(F, F + 8), wire: f.subarray(F + 8, F + 272), pick: f.subarray(F + 272, F + 279),
+    return { frame: new Uint8Array(x.memory.buffer, p, size), floats: f, res: [f[0], f[1]], pt: [f[2], f[3]], fresh: f[12], elapsed: f[13], from: f[FROM], chalk: f[CHALK], lean: f[LEAN], wipe: f[WIPE], settle: f[SETTLE], eye: f.subarray(F, F + 8), wire: f.subarray(F + 8, F + 272), pick: f.subarray(F + 272, F + 279),
       sleeve: f.subarray(F + 279, F + 286), shadowEye: f.subarray(F + 286, F + 294), pickRests: n[k], pickHidden: n[k + 1], hand: n[k + 2], handMoved: n[k + 3], alone: n[k + 4], rests: n[k + 5], shown: n[k + 6], drawn: n[k + 7], left: f[k + 8], width: f[k + 9], seen: f[k + 10] }
   }
   // Places in BLFrame, counted in numbers.
   const FROM = 90, CHALK = 96, LEAN = 140, WIPE = 142, SETTLE = 144
   const ZERO_F32 = new Float32Array([0])
   let shown = 0
-  const sceneCur = new Float32Array(286), armCur = new Float32Array(22)
+  const sceneCur = new Float32Array(286), armCur = new Float32Array(22), roomCur = new Float32Array(46)
   const sameFloats = (a, b) => { for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false; return true }
 
   // The guitar and the hand, written down as surfaces, then everything up to the glow.
@@ -313,13 +314,25 @@ export async function openRoom(canvas, over) {
       pass('skinBlurV', v.smoothN, [v.smoothTmp])
     }
     const share = p.seen > 0 ? Math.min(1, p.seen / p.pt[0]) : 1, at = there ?? room, some = { share }
+    // Cached 48-tap blurred & lit room backdrop: recompute only when room/camera/lighting/hover state changes.
+    const ff = p.floats
+    roomCur[0] = w; roomCur[1] = h; roomCur[2] = p.from; roomCur[3] = strings; roomCur[4] = here; roomCur[5] = there ? 1 : 0; roomCur[6] = hangs
+    roomCur[7] = ff[7] > .01 ? 1 : 0; roomCur[8] = ff[8]; roomCur[9] = ff[140]; roomCur[10] = ff[143]; roomCur[11] = zeroSettle ? 0 : ff[144]
+    roomCur.set(ff.subarray(100, 124), 12) // eye[0..5]
+    roomCur.set(ff.subarray(148, 154), 36) // lit[0..3], press[0..1]
+    roomCur.set(ff.subarray(156, 160), 42) // guitar[0..3]
+    const roomSame = v.roomSig && !(ff[152] > 0 && !sceneSame) && sameFloats(roomCur, v.roomSig)
+    if (!roomSame) {
+      pass('roomBake', v.roomLit, [room, at, objects, g])
+      ;(v.roomSig ??= new Float32Array(roomCur.length)).set(roomCur)
+    }
     if (p.fresh > .5) v.trailClear = 0
     if (p.hand || !v.trailClear || v.trailClear < .25) {
       pass('age', v.trail[1 - v.flip], [gh, v.trail[v.flip], g, z, zh], some)
       v.flip = 1 - v.flip
       v.trailClear = p.hand ? 0 : (v.trailClear || 0) + Math.max(.016, p.elapsed)
     }
-    pass('paint', v.picture, [g, gh, z, zh, letters, room, v.trail[v.flip], at, objects, shDepth, v.smoothN], some)
+    pass('paint', v.picture, [g, gh, z, zh, letters, room, v.trail[v.flip], at, objects, shDepth, v.smoothN, v.roomLit], some)
     // In a settled/settling corner without guitar or hand, `paint` writes glow=0 everywhere, so skip the 3-pass bloom blur.
     const noGlow = !!p.alone && p.lean >= 1 && !p.hand
     if (!noGlow) {

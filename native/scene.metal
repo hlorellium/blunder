@@ -396,7 +396,9 @@ float3 outlined(float3 c, float ring, float lit, float night) {
     return mix(c,mix(float3(1.,.965,.87),float3(1.,.86,.47),lit)*mix(1.,.78,night),ring*mix(.90,1.,lit));
 }
 // The music room (room/room.c): local colour, where the sun lands at each hour, line and contact shade, lamp.
-float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float time, float playing, bool close, int taps, float focus, float thing, thread float &open) {
+// Static blurred & lit room layers are baked into `roomLit` by `roomBake` (cached while room state is unchanged),
+// while animated curtains, swaying branch shadows, floating dust motes, tea steam and amp glow run live in `paint`.
+float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float time, float playing, bool close, int taps, float focus, float thing, bool liveAnim, thread float &open) {
     float y=clamp(at.y,.002,.998); float3 L[4];
     float low=close ? 0. : smoothstep(110.,190.,q.y);                                          // the floor, under the neck
     // To read the board the eye settles on it: the board is sharp, and the room behind goes a little softer.
@@ -429,11 +431,11 @@ float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float 
         L[i]/=all;
     }
     L[1]*=1-.08*low;
-    Cloth hung={0,0,0,0}; if (!close) hung=cloths(at,L[3].gb,time);
+    Cloth hung={0,0,0,0}; if (!close && liveAnim) hung=cloths(at,L[3].gb,time);
     L[0]=mix(L[0],hung.own,hung.cover); L[1]*=1-hung.cover; L[2]=mix(L[2],float3(0,.92,.5),hung.cover); L[3].r=mix(L[3].r,hung.lamp,hung.cover);
     L[2].r=max(L[2].r,hung.edge*.62);
     float3 far_=lookInto(at)*(5/2.14);
-    if (!close && (L[1].r+L[1].g+L[1].b)>.005) L[1]*=1-.46*branch(float2(far_.x,1.40+far_.y),time);
+    if (!close && liveAnim && (L[1].r+L[1].g+L[1].b)>.005) L[1]*=1-.46*branch(float2(far_.x,1.40+far_.y),time);
     float t=w*3, sun=t<1 ? mix(L[1].r,L[1].g,t) : t<2 ? mix(L[1].g,L[1].b,t-1) : mix(L[1].b,L[1].g*.60,t-2), night=smoothstep(.72,1.,w);
     float3 v=L[0]*h.veil*mix(.85,1.55,L[2].g)+h.wall*.12*L[2].g;
     v*=mix(.94,1.04,smoothstep(-600.,120.,q.x));                                  // the room falls away from the window
@@ -454,6 +456,91 @@ float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float 
     open=close ? 0. : smoothstep(.72,.96,L[2].b);
     return mix(v,h.window,open);
 }
+// Floating sunlit dust motes drifting lazily in the window shafts (3 depth layers).
+float dustMotes(float2 q, float time) {
+    float v=0.;
+    for (int layer=0;layer<3;layer++) {
+        float sc=layer==0 ? 64. : layer==1 ? 104. : 162.;
+        float spd=layer==0 ? 7.5 : layer==1 ? 4.8 : 2.9;
+        float2 drift=float2(-time*spd*.55+sin(time*.27+layer*2.1)*9.,-time*spd);
+        float2 p=(q+drift)/sc;
+        float2 cell=floor(p), f=fract(p);
+        float h1=hash(cell+float2(layer*37.,11.)), h2=hash(cell+float2(19.,layer*53.));
+        float2 center=float2(.2+.6*h1,.2+.6*h2)+float2(sin(time*.42+h1*6.28),cos(time*.36+h2*6.28))*.11;
+        float d=length((f-center)*sc);
+        float rad=layer==0 ? 2.1 : layer==1 ? 1.55 : 1.15;
+        float glint=.55+.45*sin(time*(.9+h1*1.4)+h2*6.28);
+        v+=smoothstep(rad,rad*.15,d)*glint*(layer==0 ? .55 : layer==1 ? .42 : .30);
+    }
+    return saturate(v);
+}
+// Delicate rising tea steam wisps above the club teacup (both on Home and on the Songs table corner).
+float teaSteam(float2 crop, float2 cup, float2 scale_, float time) {
+    float2 d=(crop-cup)/scale_;
+    if (abs(d.x)>1.2 || d.y<-1.0 || d.y>.15) return 0.;
+    float h_=saturate(-d.y);
+    float v=0.;
+    for (int i=0;i<3;i++) {
+        float fi=float(i);
+        float xOff=(fi-1.)*.34+.26*sin(h_*5.2-time*(.75+.16*fi)+fi*2.1);
+        float w_=.14+.22*h_;
+        float wisp=exp(-pow((d.x-xOff)/w_,2.))*smoothstep(0.,.18,h_)*(1.-smoothstep(.55,1.,h_));
+        v+=wisp*(.65+.35*sin(h_*3.8-time*(1.1+.2*fi)+fi));
+    }
+    return saturate(v*.45);
+}
+// A point of the corner's picture while it comes to rest. The strip that is missing at the edges is folded over.
+float2 settled(float2 at, constant U &u) {
+    float2 mid=u.pt*.5/max(u.pt.x/1.5,u.pt.y)/float2(1.5,1);
+    at=abs(mid+(at-mid)/(1-u.settle));
+    return 1-abs(1-at);
+}
+// Cached full-frame static room backdrop pass (48-tap bokeh blur + lighting + hover outlines, run only when room state changes).
+fragment float4 roomBake(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> room [[texture(0)]],
+                         texture2d<float> next [[texture(1)]], texture2d<float> things [[texture(2)]], texture2d<float> g [[texture(3)]]) {
+    float2 uv=v.uv, P=uv*u.view+u.from;
+    float k=min(u.pt.x/1180,u.pt.y/780);
+    float2 px=1/u.view;
+    float w=saturate(u.light.hour), night=smoothstep(.72,1.,w);
+    Hour h=hourAt(w);
+    float2 crop=P/max(u.pt.x/1.5,u.pt.y)/float2(1.5,1);
+    float2 inRoom=(crop-.5)*float2(1180,786.7);
+    float playing=step(.01,u.size), sky_=0.;
+    float shown=u.lean<=0 && all(u.eye[0]==u.eye[2]) ? u.press.x : 0., thing=shown>0 ? thingAt(things,crop,u.strings)*shown : 0.;
+    float3 c=float3(0);
+    if (u.lean<=0 && all(u.eye[0]==u.eye[2])) {
+        c=music(room,crop,inRoom,h,w,0.,playing,false,12,u.focus,thing,false,sky_);
+    } else {
+        if (u.lean<1) {
+            float3 place=land(u.eye[0].xyz,lookFrom(u.eye[0],u.eye[1],crop),u.face);
+            c=music(room,saturate(seenFrom(u.eye[2],u.eye[3],behindBoard(u.eye[2].xyz,place)).xy),(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,0.,0,false,8,u.focus,0,true,sky_);
+        }
+        if (u.lean>0) {
+            crop=settled(crop,u);
+            float3 place=land(u.eye[4].xyz,lookFrom(u.eye[4],u.eye[5],crop),u.face);
+            float shut; c=mix(c,music(next,crop,(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,0.,0,true,u.lean<1 ? 8 : 12,0,0,false,shut),u.lean);
+        }
+        sky_*=1-u.lean;
+    }
+    if (shown>0) {
+        float lit=litAt(crop,u), near_=0, head=0;
+        c=mix(c,min(c*float3(1.34,1.24,1.08)+float3(.05,.030,.010),1.),thing*lit);
+        float2 gu=onGuitar(crop+float2(u.guitar.w/1.5,0)); float held=guitarLit(gu,u), part=shown*step(-.14,gu.x)*step(abs(gu.y),.42);
+        bool needThing=thing<.999;
+        if (needThing || part>0) {
+            float2 tStep=mix(2.3,4.4,lit)/float2(1180,786.7), gStep=mix(3.6,5.6,held)*k*px;
+            for (int i=0;i<24;i++) {
+                float a=i*.785398, far_=i<8 ? 1. : i<16 ? .66 : .33; float2 to=float2(cos(a+far_),sin(a+far_))*far_;
+                if (needThing && near_<1.) near_=max(near_,thingAt(things,crop+to*tStep,u.strings));
+                if (part>0 && head<1.) head=max(head,step(.1,g.sample(near,uv+to*gStep).a));
+                if ((!needThing || near_>=1.) && (part<=0 || head>=1.)) break;
+            }
+        }
+        c=outlined(c,saturate(near_*shown-thing),lit,night);
+        c=outlined(c,head*part,held,night);
+    }
+    return float4(c,sky_);
+}
 // The light as it lies on whatever is laid down in a corner: a thin dark layer where the sun or the lamp doesn't reach.
 // Paper is drawn in its own colours by the app and this goes over it, so it always shares the room's light.
 float4 shadeOn(texture2d<float> above, float2 at, Hour h, float w) {
@@ -473,16 +560,11 @@ float shafts(float2 q, float time) {
     for (int i=0;i<3;i++) v+=(1-smoothstep(wide[i]*.72,wide[i],abs(s-mid[i])))*(.85+.15*sin(time*.35+i*2.1));
     return v*smoothstep(-640.,-240.,d)*(1-smoothstep(-80.,620.,d));
 }
-// A point of the corner's picture while it comes to rest. The strip that is missing at the edges is folded over.
-float2 settled(float2 at, constant U &u) {
-    float2 mid=u.pt*.5/max(u.pt.x/1.5,u.pt.y)/float2(1.5,1);
-    at=abs(mid+(at-mid)/(1-u.settle));
-    return 1-abs(1-at);
-}
 fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> g [[texture(0)]], texture2d<float> gh [[texture(1)]],
                       texture2d<float> z [[texture(2)]], texture2d<float> zh [[texture(3)]], texture2d<float> marks [[texture(4)]],
                       texture2d<float> room [[texture(5)]], texture2d<float> trail [[texture(6)]], texture2d<float> next [[texture(7)]],
-                      texture2d<float> things [[texture(8)]], texture2d<float> shadow [[texture(9)]], texture2d<float> smoothN [[texture(10)]]) {
+                      texture2d<float> things [[texture(8)]], texture2d<float> shadow [[texture(9)]], texture2d<float> smoothN [[texture(10)]],
+                      texture2d<float> roomLit [[texture(11)]]) {
     float2 uv=v.uv, P=uv*u.view+u.from;
     float k=min(u.pt.x/1180,u.pt.y/780), cm=u.cm;
     float2 q=(P-u.pt*.5)/k, px=1/u.view;
@@ -515,38 +597,48 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float3 c=0; sky_=0;
     if (p.id<1 && m.id<1) {
         float playing=step(.01,u.size);
-        float shown=u.lean<=0 && all(u.eye[0]==u.eye[2]) ? u.press.x : 0., thing=shown>0 ? thingAt(things,crop,u.strings)*shown : 0.;
-        if (u.lean<=0 && all(u.eye[0]==u.eye[2])) c=music(room,crop,inRoom,h,w,time,playing,false,12,u.focus,thing,sky_);
-        else {
-            // The board's picture from a step nearer, until the cut to the corner's.
-            if (u.lean<1) {
-                float3 place=land(u.eye[0].xyz,lookFrom(u.eye[0],u.eye[1],crop),u.face);
-                c=music(room,saturate(seenFrom(u.eye[2],u.eye[3],behindBoard(u.eye[2].xyz,place)).xy),(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,time,0,false,8,u.focus,0,sky_);
-            }
-            if (u.lean>0) {
-                crop=settled(crop,u);
-                float3 place=land(u.eye[4].xyz,lookFrom(u.eye[4],u.eye[5],crop),u.face);
-                float shut; c=mix(c,music(next,crop,(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,time,0,true,u.lean<1 ? 8 : 12,0,0,shut),u.lean);
-            }
-            sky_*=1-u.lean;
-        }
-        if (shown>0) {
-            float lit=litAt(crop,u), near_=0, head=0;
-            c=mix(c,min(c*float3(1.34,1.24,1.08)+float3(.05,.030,.010),1.),thing*lit);
-            // The line round the guitar in the player's hands is found where the guitar and its ink end.
-            float2 gu=onGuitar(crop+float2(u.guitar.w/1.5,0)); float held=guitarLit(gu,u), part=shown*step(-.14,gu.x)*step(abs(gu.y),.42);
-            bool needThing=thing<.999;
-            if (needThing || part>0) {
-                float2 tStep=mix(2.3,4.4,lit)/float2(1180,786.7), gStep=mix(3.6,5.6,held)*k*px;
-                for (int i=0;i<24;i++) {
-                    float a=i*.785398, far_=i<8 ? 1. : i<16 ? .66 : .33; float2 to=float2(cos(a+far_),sin(a+far_))*far_;
-                    if (needThing && near_<1.) near_=max(near_,thingAt(things,crop+to*tStep,u.strings));
-                    if (part>0 && head<1.) head=max(head,step(.1,g.sample(near,uv+to*gStep).a));
-                    if ((!needThing || near_>=1.) && (part<=0 || head>=1.)) break;
+        float4 rb=roomLit.sample(near,uv);
+        c=rb.rgb; sky_=rb.a;
+        // Live 60 FPS room animation over the cached static room backdrop: curtains, branch shadow, tea steam, amp jewel glow.
+        if (u.lean<=0 && all(u.eye[0]==u.eye[2])) {
+            float y_=clamp(crop.y,.002,.998);
+            // Swaying outdoor branch shadow on sunlit far wall patch (1 fetch only inside sunlit wall region).
+            if (crop.x<.62 && crop.y<.72) {
+                float3 L1=room.sample(smooth,float2(crop.x,(y_+1)/4)).rgb;
+                if ((L1.r+L1.g+L1.b)>.005) {
+                    float t_=w*3, sun_=t_<1 ? mix(L1.r,L1.g,t_) : t_<2 ? mix(L1.g,L1.b,t_-1) : mix(L1.b,L1.g*.60,t_-2);
+                    float3 far_=lookInto(crop)*(5/2.14);
+                    float br=branch(float2(far_.x,1.40+far_.y),time)*sun_;
+                    if (br>.002) c=mix(c,c*mix(float3(.76,.74,.78),float3(.88,.86,.92),night),br*.46);
                 }
             }
-            c=outlined(c,saturate(near_*shown-thing),lit,night);
-            c=outlined(c,head*part,held,night);
+            // Gently swaying window curtains (1 fetch only inside right-side window bounding box).
+            if (crop.x>.50 && crop.y<.85) {
+                float2 front=room.sample(smooth,float2(crop.x,(y_+3)/4)).gb;
+                Cloth hung=cloths(crop,front,time);
+                if (hung.cover>.001 || hung.edge>.001) {
+                    float3 cv=hung.own*h.veil*mix(.85,1.55,.92)+h.wall*.12*.92;
+                    cv*=mix(.94,1.04,smoothstep(-600.,120.,inRoom.x));
+                    cv=mix(cv,mix(hung.own*h.beam,hung.own*h.veil*1.9+h.wall*.35,night),.9);
+                    cv=mix(cv,hung.own*float3(1.38,1.10,.76)+.03,hung.lamp*smoothstep(.62,.97,w));
+                    float3 cOwn=cv*cv*mix(1.05,.8,night)+h.wall*.10;
+                    cv=mix(cv,cOwn,saturate(hung.edge*.62*1.25)*.66);
+                    c=mix(c,cv,hung.cover);
+                    sky_*=1.-hung.cover;
+                }
+            }
+            // Warm amp pilot jewel lamp glow (subtle warm pulse at dusk/night).
+            float2 ampJ=(crop-float2(.868,.648))/float2(.024,.032);
+            float ampG=exp(-dot(ampJ,ampJ))*(.10+.22*smoothstep(.45,1.,w))*(.90+.10*sin(time*1.9));
+            c+=rgb(0xffb454)*ampG;
+            // Delicate tea steam rising above the table's teacup in the club room.
+            float st=teaSteam(crop,float2(.428,.558),float2(.018,.048),time);
+            c=mix(c,mix(h.sunlit,white,.35),st*.16*(1.-.45*night));
+        } else if (u.lean>=.99 && u.face[0].x<-.1) {
+            // Table corner (Songs/Skills/Path/Diary): gentle warm steam rising from the bottom-left teacup.
+            float2 cr=settled(crop,u);
+            float st=teaSteam(cr,float2(.108,.812),float2(.042,.095),time);
+            c=mix(c,mix(h.sunlit,white,.45),st*.18*(1.-.4*night));
         }
         float3 quiet=mix(float3(dot(c,float3(.3,.55,.15))),c,1.06)*mix(float3(.90,.84,.80),float3(.86,.86,.9),night)+float3(.015,.01,.012);
         c=mix(c,quiet,playing*(1-sky_*.88));                                      // the room steps back behind the hand
@@ -727,10 +819,15 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         }
         c=mix(c,h.window,min(.55,spill*spill*1.1)*(1-.75*night)*(m.id>0 ? 1. : .6));
     }
-    // Sun in the air: shafts, and a soft bloom out of the window.
+    // Sun in the air: shafts, floating sunlit dust motes, and a soft bloom out of the window.
     bool red=p.id>=10 && p.id<16 && m.id==0 && wrong(u,int(p.id)-10);
-    float air=shafts(q,time)*.10*(1+.5*hit)*(m.id>0 ? .22 : p.id>0 ? .55 : 1.)*(red ? 0. : 1.)*inRoom_;
+    float beam=shafts(q,time);
+    float air=beam*.10*(1+.5*hit)*(m.id>0 ? .22 : p.id>0 ? .55 : 1.)*(red ? 0. : 1.)*inRoom_;
     c=mix(c,h.sunlit,air);
+    if (beam>.04 && !red && inRoom_>.01 && night<.95) {
+        float motes=dustMotes(q,time)*beam*(1.-night)*inRoom_*(m.id>0 ? .20 : p.id>0 ? .35 : .85);
+        c=mix(c,mix(h.sunlit,white,.35),motes*.34);
+    }
     c=mix(c,h.window,haze*haze*mix(.16,.08,night)*(red ? 0. : m.id>0 ? .25 : 1.));
     // A muddy strum: a cloud passes over the sun. The wrong string stays bright.
     if (bad>.02 && !red) { float lum=dot(c,float3(.3,.55,.15)); c=mix(c,mix(h.dark*.75,h.half_*.85,lum),(m.id>0 ? .35 : .75)*bad); glow*=1-bad; }

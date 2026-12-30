@@ -42,19 +42,20 @@ static NSData *drawMarks(void) {
 @interface BLScene : NSObject {
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _paint, _bright, _haloDown, _skinBlurH, _skinBlurV, _finish, _age, _dusting, _lighting;
+    id<MTLRenderPipelineState> _paint, _roomBake, _bright, _haloDown, _skinBlurH, _skinBlurV, _finish, _age, _dusting, _lighting;
     NSData *_walls[2];         // the patch of the wall where an instrument hangs: the guitar, and the ukulele
     int _hangs;
-    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _haloSmall, _halo, _shadowColor, _shadow, _smoothTmp, _smoothN, _marks, _board, _there, _things;
+    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _roomLit, _small, _blur, _haloSmall, _halo, _shadowColor, _shadow, _smoothTmp, _smoothN, _marks, _board, _there, _things;
     MPSImageGaussianBlur *_gauss, *_haloGauss;
     BOOL _came;      // loading the corner's picture is over
     SCNRenderer *_scn[2], *_shadowScn;      // guitar, hand, hand shadow
     SCNNode *_cams[2], *_shadowCam;
     int _w, _h, _flip;
     BLLight _resting;          // the light of the last picture of a corner where nothing moves
-    BOOL _rests;
+    BOOL _rests, _roomBaked;
     simd_float4x4 _lastCam;
     float _lastFov, _lastFrom;
+    struct { float hour, focus, lean, settle, playing, from; simd_float4 lit, guitar, eye[6]; simd_float2 press; int corner, hangs, strings; BOOL hasThere, hasThings; } _roomKey;
 @public
     BLStage stage;             // what neck_view.h keeps between frames, and what the picture is told
     BOOL cacheGeometry, sceneDirty, armDirty;
@@ -135,7 +136,7 @@ static NSData *drawMarks(void) {
         layer.opaque=NO;
         layer.backgroundColor=nil;
         _board=first->_board; _things=first->_things; _marks=first->_marks;
-        _paint=first->_paint; _age=first->_age; _bright=first->_bright; _haloDown=first->_haloDown;
+        _paint=first->_paint; _roomBake=first->_roomBake; _age=first->_age; _bright=first->_bright; _haloDown=first->_haloDown;
         _skinBlurH=first->_skinBlurH; _skinBlurV=first->_skinBlurV; _finish=first->_finish;
         return self;
     }
@@ -147,6 +148,7 @@ static NSData *drawMarks(void) {
     id<MTLLibrary> lib=src ? [_dev newLibraryWithSource:src options:nil error:&e] : nil;
     if (!lib) { NSLog(@"scene: %@",e); return self; }
     _paint=[self pipe:@"paint" format:MTLPixelFormatRGBA16Float from:lib];
+    _roomBake=[self pipe:@"roomBake" format:MTLPixelFormatRGBA16Float from:lib];
     _age=[self pipe:@"age" format:MTLPixelFormatR16Float from:lib];
     _bright=[self pipe:@"bright" format:MTLPixelFormatRGBA16Float from:lib];
     _haloDown=[self pipe:@"haloDown" format:MTLPixelFormatRGBA16Float from:lib];
@@ -257,6 +259,7 @@ static NSData *drawMarks(void) {
         _trail[i]=[self texture:MTLPixelFormatR16Float w:_w/2 h:_h/2];
     }
     _picture=[self texture:MTLPixelFormatRGBA16Float w:_w h:_h];
+    _roomLit=[self texture:MTLPixelFormatRGBA16Float w:_w h:_h];
     _small=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
     _blur=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
     _haloSmall=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
@@ -265,6 +268,7 @@ static NSData *drawMarks(void) {
     _smoothN=[self texture:MTLPixelFormatRGBA16Float w:_w/2 h:_h/2];
     stage.stale=YES;
     sceneDirty=armDirty=YES;
+    _roomBaked=NO;
 }
 
 - (void)pass:(id<MTLRenderPipelineState>)pipe to:(id<MTLTexture>)out in:(id<MTLCommandBuffer>)cmd
@@ -325,6 +329,7 @@ static NSData *drawMarks(void) {
         sceneDirty=armDirty=YES;
     }
     BOOL drawScene=!cacheGeometry || sceneDirty, drawArm=!cacheGeometry || armDirty;
+    BOOL drewScene=drawScene;
     if (drawScene || drawArm) {
         for (int i=0;i<2;i++) {
             _cams[i].simdTransform=camera.simdTransform;
@@ -365,10 +370,21 @@ static NSData *drawMarks(void) {
         }
         sceneDirty=armDirty=NO;
     }
+    // Cached 48-tap blurred & lit room backdrop: recompute only when room/camera/lighting/hover state changes.
+    __typeof__(_roomKey) rk;
+    memset(&rk,0,sizeof rk);
+    rk.hour=u.light.hour; rk.focus=u.focus; rk.lean=u.lean; rk.settle=u.settle; rk.playing=u.size>.01f ? 1.f : 0.f; rk.from=from;
+    rk.lit=u.lit; rk.guitar=u.guitar; rk.press=u.press;
+    memcpy(rk.eye,u.eye,sizeof rk.eye);
+    rk.corner=_corner; rk.hangs=_hangs; rk.strings=u.strings; rk.hasThere=_there!=nil; rk.hasThings=_things!=nil;
+    if (!_roomBaked || (drewScene && u.press.x>0) || memcmp(&rk,&_roomKey,sizeof rk)!=0) {
+        [self pass:_roomBake to:_roomLit in:cmd with:&u textures:@[_board,corner,_things ?: _board,_surface[0]] clip:NO];
+        _roomKey=rk; _roomBaked=YES;
+    }
     // How long ago the hand last covered each pixel, for the shapes it leaves behind.
     [self pass:_age to:_trail[!_flip] in:cmd with:&u textures:@[_surface[1],_trail[_flip],_surface[0],_depth[0],_depth[1]]];
     _flip=!_flip;
-    [self pass:_paint to:_picture in:cmd with:&u textures:@[_surface[0],_surface[1],_depth[0],_depth[1],_marks,_board,_trail[_flip],corner,_things ?: _board,_shadow,_smoothN]];
+    [self pass:_paint to:_picture in:cmd with:&u textures:@[_surface[0],_surface[1],_depth[0],_depth[1],_marks,_board,_trail[_flip],corner,_things ?: _board,_shadow,_smoothN,_roomLit]];
     [self pass:_bright to:_small in:cmd with:&u textures:@[_picture]];
     [_gauss encodeToCommandBuffer:cmd sourceTexture:_small destinationTexture:_blur];
     [self pass:_haloDown to:_haloSmall in:cmd with:&u textures:@[_picture]];
