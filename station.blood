@@ -158,6 +158,9 @@ pub fn App.note_page(mut a: App, dt: f32) {
 /// from the window's top left and covers it, like `crop` in scene.metal, so what is drawn onto it goes along.
 pub fn on_picture(w: f32, h: f32) -> f32 { std.num.max(w, h * 1.5) / 1400.0 }
 
+/// How far the guitar in front of the room moves to the left in a narrow window, to stay in sight. scene.h has the same.
+pub fn guitar_aside(w: f32, h: f32) -> f32 { std.num.max(0.0, std.num.max(w / 1.5, h) * 1.248 - w * 0.88) }
+
 /// Something on a place's picture: `x` and `y` are its middle, measured on the picture when it is 1400 wide.
 pub fn on_spot(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>, f32| -> ()) {
     let s = on_picture(v.width(), v.height())

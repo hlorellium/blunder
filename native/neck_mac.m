@@ -120,16 +120,18 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
     BLShot s={.yaw=_yaw,.pitch=_pitch,.at=(simd_float2){NSMidX(_slot)/win.width,NSMidY(_slot)/win.height}};
     float w=MAX(1,_slot.size.width), h=MAX(1,_slot.size.height);
     if (_mode==BLStudio || _mode==BLAway) {
+        // It hangs on the room's picture, so what is behind it and the labels on it stay where they are in any window.
+        float unit=roomHeight(win), aside=guitarAside(win);
         if (_layout==&concert) {
             s.focus=xyz(35,0,-1.2f); s.roll=1.16f; s.distance=85;
-            s.cm=MIN(win.height/52,win.width/68);
-            s.at=(simd_float2){_mode==BLAway ? 1.9f : .80f,.80f};
+            s.cm=unit*.01907f;
+            s.at=(simd_float2){_mode==BLAway ? 1.9f : (unit*1.200f-aside)/win.width,unit*.793f/win.height};
         } else {
             // Compose around the bridge, with room for the practice menu at left.
             s.focus=xyz(61,0,-2); s.roll=1.16; s.distance=113;
-            s.cm=MIN(win.height/75,win.width/99);
+            s.cm=unit*.01322f;
             // Away is off to the right, for what lies in front of the room.
-            s.at=(simd_float2){_mode==BLAway ? 1.9f : .832f,.844f};
+            s.at=(simd_float2){_mode==BLAway ? 1.9f : (unit*1.248f-aside)/win.width,unit*.837f/win.height};
         }
     } else if (_mode==BLPegs) {
         if (_layout==&concert) {

@@ -34,6 +34,8 @@ pub enum Msg {
     SetTab(HomeTab)
     AllChords(bool)
     PickDeck(Deck)
+    /// Straight to one deck of the skills, from the room.
+    OpenDeck(Deck)
     /// Pick songs to add, or open the folder they are in.
     AddSongs
     RestoreStarters
@@ -512,6 +514,7 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
         }
         .AllChords(all) => { a.all_chords = all }
         .PickDeck(d) => { a.deck = d }
+        .OpenDeck(d) => { a.deck = d; a.update(.SetTab(.Skills), dt) }
         .AddSongs => { a.choosing = true }
         .RestoreStarters => {
             let added = restore_starter_songs(a.home) catch { _ => 0u64 }

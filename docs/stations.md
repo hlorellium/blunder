@@ -67,9 +67,25 @@ If one of these steps isn't enough, change how places work instead of adding an 
 - On Home, things in the picture can be pressed (`room_things` in `home_view.blood`). They show it without being looked for:
   they are sharp in a soft room, have a pale line round them and a paper label. What is pointed at turns gold and lights up.
   All of it is also written on the board, and pointing at a word there lights the thing up (`Page.press_for`).
+- Each thing says by itself what it is for, and no two say the same:
+
+  | Thing | Leads to |
+  | --- | --- |
+  | The guitar's headstock, neck and body | Tune up, Chords, Rhythm |
+  | A song on a music stand | Songs |
+  | The notebook on the piano | Diary |
+  | The tape recorder | Recordings |
+  | The amp | Jam |
+  | The instrument on the wall | swaps it with the one in the player's hands |
+
+- Everything else in the room is only there to live in it: the poster, the clock, the books, the tea, the bag, the plant. It
+  is soft, has quieter colours, and never looks like something to press, so no loose sheet music. The things to press are
+  spread over the whole picture. Judge that with the guitar in front, since it covers the middle.
 - Where the things are is `native/things.png`, from the ids in `thing` in `room/room.c`: red with the guitar on the wall, green
-  with the ukulele. Run `sh room/build.sh things` when one of them moves. The headstock is part of the guitar, so
-  `scene.metal` finds its edge by itself.
+  with the ukulele. Run `sh room/build.sh things` when one of them moves, and check `litAt` in `scene.metal`, which tells them
+  apart by where they are. The guitar in the player's hands isn't in that picture: `onGuitar` says where its parts begin.
+  It hangs on the room's picture, so both stay together in any window. Only in a narrow one it moves to the left
+  (`guitar_aside`).
 - The instrument on the wall is the one the player isn't holding. Only that patch of the board's picture is swapped:
   `wallPatch` in `room/stations.h`, `native/wall.png`, `sh room/build.sh wall`. Render it again when the wall or its light changes.
 

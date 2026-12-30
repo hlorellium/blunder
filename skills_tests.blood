@@ -61,7 +61,7 @@ test "only songs with a tune are melodies, and a change shows up once" {
 test "the things in the room can be pressed, and lead where the board does" {
     let s = on_picture(1180.0, 780.0)
     assert press(skills_app()?, 1152.0 * s, 150.0 * s) is .Some(.SetInstrument(k)) && k == .HighG
-    assert press(skills_app()?, 562.0 * s, 575.0 * s) is .Some(.SetTab(t)) && t == .Songs
+    assert press(skills_app()?, 712.0 * s, 400.0 * s) is .Some(.SetTab(t)) && t == .Songs
     assert press(skills_app()?, 848.0 * s, 852.0 * s) is .Some(.SetTab(t)) && t == .Takes
     assert press(skills_app()?, 1312.0 * s, 615.0 * s) is .Some(.Go(g)) && g == .Jam
     assert press(skills_app()?, 778.0 * s, 78.0 * s) is .Some(.Open(step)) && step is .Tune

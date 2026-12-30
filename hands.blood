@@ -62,6 +62,7 @@ pub fn App.touched(a: App, msg: Msg) -> Option<Touch> {
         .DiaryDay(d) => if d != a.diary.day { .Some(.Card) } else { .None }
         .DiaryTurn(_) => .Some(.Page)
         .AllChords(_) => .Some(.Card)
+        .OpenDeck(_) => .Some(.Card)
         .PickDeck(d) => if d != a.deck { .Some(.Card) } else { .None }
         .DailySong(_) => .Some(.Card)
         .PlayMore => .Some(.Card)

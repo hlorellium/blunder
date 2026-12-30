@@ -2,11 +2,13 @@
 namespace blunder
 
 /// What lights up, and what a press sends, with the pointer at a place in a window of 1180 by 780.
-priv fn pointed_at(x: f32, y: f32) -> (Thing, str) {
+priv fn pointed_at(x: f32, y: f32) -> (Thing, str) { pointed_in(1180.0, x, y) }
+
+priv fn pointed_in(wide: f32, x: f32, y: f32) -> (Thing, str) {
     let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
     a.arrive()
     let app = Pressed { a: move a }
-    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let w = ui.Scene.open<Msg>(8192, wide, 780.0)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
     for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
@@ -19,15 +21,19 @@ priv fn pointed_at(x: f32, y: f32) -> (Thing, str) {
     w.input(mut app, .Up { x, y })
     let _ = w.step(app, mut sh, text)
     let sent = match app.got {
-        .Some(.SetTab(.Songs)) => "songs", .Some(.SetTab(.Takes)) => "takes", .Some(.Go(.Jam)) => "jam"
+        .Some(.SetTab(.Songs)) => "songs", .Some(.SetTab(.Diary)) => "diary", .Some(.OpenDeck(.Chords)) => "chords", .Some(.OpenDeck(.Rhythm)) => "rhythm", .Some(.SetTab(.Skills)) => "skills", .Some(.SetTab(.Takes)) => "takes", .Some(.Go(.Jam)) => "jam"
         .Some(.SetInstrument(_)) => "swap", .Some(.Open(.Tune)) => "tune", .None => "", _ => "other"
     }
     (lit, sent)
 }
 
 test "a thing in the room and its label light up and lead the same way as its word on the board" {
-    let all: [(Thing, str, f32, f32, f32, f32, f32, f32); 5] = [
-        (.Table, "songs", 480.0, 440.0, 465.0, 516.0, 270.0, 452.0)
+    let all: [(Thing, str, f32, f32, f32, f32, f32, f32); 9] = [
+        (.Stand, "songs", 600.0, 340.0, 600.0, 425.0, 270.0, 452.0)
+        (.Stand, "songs", 600.0, 480.0, 545.0, 310.0, 270.0, 452.0)
+        (.Diary, "diary", 667.0, 225.0, 681.0, 278.0, 75.0, 558.0)
+        (.Neck, "chords", 710.0, 160.0, 862.0, 314.0, 826.0, 370.0)
+        (.Body, "rhythm", 940.0, 560.0, 825.0, 626.0, 1120.0, 700.0)
         (.Recorder, "takes", 715.0, 720.0, 714.0, 667.0, 165.0, 555.0)
         (.Amp, "jam", 1120.0, 500.0, 1086.0, 443.0, 262.0, 500.0)
         (.Wall, "swap", 968.0, 160.0, 968.0, 212.0, 267.0, 553.0)
@@ -41,8 +47,21 @@ test "a thing in the room and its label light up and lead the same way as its wo
     }
 }
 
+test "in a narrow window the guitar and what is pressed on it move aside together" {
+    let aside = guitar_aside(800.0, 780.0)
+    assert guitar_aside(1180.0, 780.0) == 0.0 && guitar_aside(860.0, 600.0) == 0.0 && aside > 200.0
+    // The picture is a little smaller here than at 1180 wide.
+    let k = 780.0 / 786.7
+    assert pointed_in(800.0, 940.0 * k - aside, 560.0 * k) == (Thing.Body, "rhythm")
+    assert pointed_in(800.0, 655.0 * k - aside, 60.0 * k) == (Thing.Headstock, "tune")
+    // The recorder is behind the guitar now.
+    assert pointed_in(800.0, 715.0 * k, 720.0 * k) == (Thing.Body, "rhythm")
+}
+
 test "nothing lights up in between, and only the start screen has such things" {
-    assert pointed_at(620.0, 300.0) == (Thing.Nothing, "")
+    // The rug, the wall by the window, and between the neck and the diary.
+    for at in [(660.0f32, 560.0f32), (590.0, 230.0), (900.0, 150.0)] { assert pointed_at(at.0, at.1) == (Thing.Nothing, "") }
+    assert pointed_at(80.0, 500.0) == (Thing.Skills, "skills")
     let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
     assert a.things_shown()
     a.open(.Learn(0))

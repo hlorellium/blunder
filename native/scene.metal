@@ -22,8 +22,9 @@ struct U {
     float focus;                // how far the eye has settled on the chalkboard, to read it
     float settle;               // how much smaller the corner still is than at rest
     int strings, inspection;
-    float4 lit;                 // how much the table, the recorder, the amp and the instrument on the wall are pointed at
-    float2 press;               // how much the things that can be pressed show, and how much the headstock is pointed at
+    float4 lit;                 // how much the song on its stand, the recorder, the amp and the instrument on the wall are pointed at
+    float2 press;               // how much the things that can be pressed show, and how much the diary is pointed at
+    float4 guitar;              // how much its headstock, neck and body are pointed at, and how far it is moved aside
     float4 palette[32];
 };
 struct V { float4 pos [[position]]; float2 uv; };
@@ -316,7 +317,17 @@ float onBoard(float2 at) {
 // What can be pressed in the room (native/things.png) stands out from the rest: it is sharp, with a pale line round it. What
 // is pointed at gets a thicker one and some light. How much of a point is such a thing, and how much it is pointed at.
 float thingAt(texture2d<float> things, float2 at, int strings) { float2 t=things.sample(smooth,at).rg; return strings==6 ? t.g : t.r; }
-float litAt(float2 at, constant U &u) { return at.x<.55 ? u.lit.x : at.x<.70 ? u.lit.y : at.y>.45 ? u.lit.z : u.lit.w; }
+float litAt(float2 at, constant U &u) {
+    if (at.x>.70) return at.y>.45 ? u.lit.z : u.lit.w;
+    return at.y>.84 ? u.lit.y : at.x>.535 && at.y<.371 ? u.press.y : u.lit.x;
+}
+// The guitar in the player's hands is three things to press. Where a point is along it, from the middle of the headstock, and
+// across it, as parts of the picture's height.
+float2 onGuitar(float2 crop) { float2 d=(crop-float2(.5557,.0763))*float2(1.5,1), axis=float2(.485,.875); return float2(dot(d,axis),d.x*axis.y-d.y*axis.x); }
+float guitarLit(float2 at, constant U &u) {
+    float neck=step(at.x,.500), board=step(abs(at.y),.041)*step(at.x,.640);
+    return at.x<.097 ? u.guitar.x : max(neck,board)>0 ? u.guitar.y : u.guitar.z;
+}
 float3 outlined(float3 c, float ring, float lit, float night) {
     return mix(c,mix(float3(1.,.965,.87),float3(1.,.86,.47),lit)*mix(1.,.78,night),ring*mix(.90,1.,lit));
 }
@@ -444,15 +455,15 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         if (shown>0) {
             float lit=litAt(crop,u), near_=0, head=0;
             c=mix(c,min(c*float3(1.34,1.24,1.08)+float3(.05,.030,.010),1.),thing*lit);
-            // The headstock is a part of the guitar, so its line is found where the guitar and its ink end. It fades along the neck.
-            float part=shown*(1-smoothstep(.095,.125,length((crop-float2(.5557,.0800))*float2(1.5,1))));
+            // The line round the guitar in the player's hands is found where the guitar and its ink end.
+            float2 gu=onGuitar(crop+float2(u.guitar.w/1.5,0)); float held=guitarLit(gu,u), part=shown*step(-.14,gu.x)*step(abs(gu.y),.42);
             for (int i=0;i<24;i++) {
                 float a=i*.785398, far_=i<8 ? 1. : i<16 ? .66 : .33; float2 to=float2(cos(a+far_),sin(a+far_))*far_;
                 near_=max(near_,thingAt(things,crop+to*mix(2.3,4.4,lit)/float2(1180,786.7),u.strings));
-                if (part>0) head=max(head,step(1.,partAt(g,z,uv+to*mix(3.6,5.6,u.press.y)*k*px).id));
+                if (part>0) head=max(head,step(1.,partAt(g,z,uv+to*mix(3.6,5.6,held)*k*px).id));
             }
             c=outlined(c,saturate(near_*shown-thing),lit,night);
-            c=outlined(c,head*part,u.press.y,night);
+            c=outlined(c,head*part,held,night);
         }
         float3 quiet=mix(float3(dot(c,float3(.3,.55,.15))),c,1.06)*mix(float3(.90,.84,.80),float3(.86,.86,.9),night)+float3(.015,.01,.012);
         c=mix(c,quiet,playing*(1-sky_*.88));                                      // the room steps back behind the hand
@@ -616,6 +627,8 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         c=mix(c,out_,saturate(edge.x+.38*edge.y)*.92);
     }
 
+    // The part of the guitar that is pointed at.
+    if (p.id>0 && m.id==0 && u.press.x>0 && u.lean<=0) c=mix(c,min(c*float3(1.17,1.09,1.06)+float3(.055,.040,.035),1.),u.press.x*guitarLit(onGuitar(crop+float2(u.guitar.w/1.5,0)),u));
     // The window is so bright that it eats into the edges in front of it.
     float spill=0;
     if (m.id>0 || p.id>0) {

@@ -33,8 +33,14 @@ typedef struct {
     int strings, inspection;
     simd_float4 lit;
     simd_float2 press;
+    simd_float4 guitar;
     simd_float4 palette[32];
 } BLFrame;
+
+// The room's picture is this high in a window: it always fills it, and hangs from the top left.
+static inline float roomHeight(NSSize win) { return MAX(win.width/1.5,win.height); }
+// How far the guitar in front of the room moves to the left in a narrow window, to stay in sight. station.blood has the same.
+static inline float guitarAside(NSSize win) { return MAX(0,roomHeight(win)*1.248f-win.width*.88f); }
 
 @interface BLSceneView : NSView
 @end
@@ -58,7 +64,7 @@ static NSURL *asset(NSString *name, NSString *kind) {
     id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _marks, _board, _there, _things;
     MPSImageGaussianBlur *_gauss;
     float _focus;
-    BOOL _open; int _pointed; float _shown, _lit[5];
+    BOOL _open; int _pointed; float _shown, _lit[8];
     BOOL _came;      // loading the corner's picture is over
     SCNRenderer *_scn[2];      // guitar, hand
     SCNNode *_cams[2];
@@ -335,8 +341,9 @@ static NSURL *asset(NSString *name, NSString *kind) {
     u.inspection=_inspection;
     float quick=_still || _drawn<=0 || calm() ? 1 : MIN(.1,now-_drawn)/.13f;
     _shown=_open ? fminf(1,_shown+quick*.5f) : fmaxf(0,_shown-quick);
-    for (int i=0;i<5;i++) _lit[i]=_open && _pointed==i+1 ? fminf(1,_lit[i]+quick) : fmaxf(0,_lit[i]-quick);
-    u.lit=(simd_float4){_lit[0],_lit[1],_lit[2],_lit[3]}; u.press=(simd_float2){_things ? _shown : 0,_lit[4]};
+    // Skills (9) is the neck and the body together.
+    for (int i=0;i<8;i++) _lit[i]=_open && (_pointed==i+1 || (_pointed==9 && (i==5 || i==6))) ? fminf(1,_lit[i]+quick) : fmaxf(0,_lit[i]-quick);
+    u.lit=(simd_float4){_lit[0],_lit[1],_lit[2],_lit[3]}; u.press=(simd_float2){_things ? _shown : 0,_lit[7]}; u.guitar=(simd_float4){_lit[4],_lit[5],_lit[6],guitarAside(pt)/roomHeight(pt)};
     memcpy(u.palette,surfacePalette[_strings==4],sizeof u.palette);
     Station from_=stations[AT_BOARD], to_=stations[_corner], all[3]={step_towards(&from_,&to_,_there ? _step : 0),from_,to_};
     float right[3], up[3], away[3]; axes(&to_,right,up,away);
