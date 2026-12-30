@@ -1,9 +1,7 @@
 #import <SceneKit/SceneKit.h>
 #import "model_library.h"
 
-// What each surface is made of. scene.metal decides the colour. String and Peg take the string's number.
-enum { Board=1, Bone, Fret, Pearl, Side, Lacquer, Metal, Top, Binding, String=10, Dark=16, Guard, Cream, Cap,
-       Skin=20, Sleeve, Cuff, CuffBand, Peg=24, Pick=30, RestingPick };
+#import "paints.h"
 
 // SceneKit only writes down what is where: the surface's direction, its paint, and the hand's drawn lines.
 static NSString *const writeSurface=@"#pragma arguments\nfloat blId;\n#pragma body\n"

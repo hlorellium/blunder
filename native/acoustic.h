@@ -133,12 +133,6 @@ static void buildBody(SCNNode *model, const BLLayout *l) {
     }
 }
 
-static V post(const BLLayout *l, int s) {
-    int pair=MIN(s,l->strings-1-s);
-    if (l==&concert) return xyz(-3.1f-3.85f*pair,(s<2 ? -1 : 1)*(1.43f-.25f*pair),.23f);
-    return xyz(-3.1-4.25*pair,(s<3 ? -1 : 1)*(1.95-.17*pair),.23);
-}
-
 // Flares out of the nut, narrows a little between the tuners and ends in a low crown.
 static NSBezierPath *headOutline(void) {
     NSBezierPath *path=[NSBezierPath bezierPath];
@@ -195,6 +189,16 @@ static NSBezierPath *buttonOutline(float sign) {
     [path curveToPoint:NSMakePoint(.34,-.80*s) controlPoint1:NSMakePoint(1.10,-.52*s) controlPoint2:NSMakePoint(.50,-.42*s)];
     [path closePath];
     path.flatness=.006;
+    return path;
+}
+
+// A plectrum, point down.
+static NSBezierPath *pickOutline(void) {
+    NSBezierPath *path=[NSBezierPath bezierPath];
+    path.flatness=.02;
+    [path moveToPoint:NSMakePoint(0,-1.6)];
+    [path curveToPoint:NSMakePoint(0,1.4) controlPoint1:NSMakePoint(-.35,-1.6) controlPoint2:NSMakePoint(-2.66,1.4)];
+    [path curveToPoint:NSMakePoint(0,-1.6) controlPoint1:NSMakePoint(2.66,1.4) controlPoint2:NSMakePoint(.35,-1.6)];
     return path;
 }
 

@@ -1,4 +1,5 @@
 #import "instrument_layout.h"
+#import "paints.h"
 
 // A packaged app reads one compiled catalog. Running from source also
 // supports the text version for the built-in profiles and materials.
@@ -7,12 +8,9 @@ static unsigned modelRevision;
 static simd_float4 surfacePalette[2][32];
 
 static NSArray<NSString *> *materialNames(BOOL nylon) {
-    NSString *wire=nylon ? @"nylon" : @"steel";
-    return @[@"", @"fingerboard", @"bone", @"nickel", @"pearl", @"rosewood",
-             @"lacquer", @"chrome", @"spruce", @"binding",
-             wire,wire,wire,wire,wire,wire, @"ebony", @"shell", @"cream", @"chrome",
-             @"skin", @"linen", @"cuff", @"trim", @"chrome", @"chrome", @"chrome",
-             @"chrome", @"chrome", @"chrome", @"pick", @"pick"];
+    NSMutableArray *all=[NSMutableArray array];
+    for (int i=0;i<32;i++) [all addObject:nylon && i>=String && i<Dark ? @"nylon" : @(paintNames[i])];
+    return all;
 }
 
 static BOOL loadModels(NSString *file) {

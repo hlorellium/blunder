@@ -1,5 +1,5 @@
 #import "materials.h"
-#import "hand_motion.h"
+#import "neck_view.h"
 #import "hand_surface.h"
 
 static SCNNode *part(SCNNode *parent, SCNGeometry *g, SCNMaterial *m, V pos) {
@@ -16,18 +16,19 @@ static SCNNode *block(SCNNode *parent, V size, V pos, float bevel, SCNMaterial *
     return part(parent,b,mat,pos);
 }
 
-static void span(SCNNode *node, V start, V end, float radius) {
-    V delta=end-start;
-    node.simdPosition=(end+start)*.5f;
-    node.simdScale=xyz(radius,simd_length(delta),radius);
-    node.simdOrientation=simd_quaternion(xyz(0,1,0),simd_normalize(delta));
+static void span(SCNNode *node, BLSpan s) {
+    node.hidden=s.hidden;
+    if (s.hidden) return;
+    node.simdPosition=s.at;
+    node.simdScale=s.size;
+    node.simdOrientation=s.turn;
 }
 
 static SCNNode *rod(SCNNode *parent, V start, V end, float radius, SCNMaterial *m) {
     SCNCylinder *c=[SCNCylinder cylinderWithRadius:1 height:1];
     c.radialSegmentCount=32;
     SCNNode *n=part(parent,c,m,start);
-    span(n,start,end,radius);
+    span(n,spanOf(start,end,radius));
     return n;
 }
 
@@ -124,19 +125,10 @@ static SCNNode *buildInstrument(SCNNode *world, const BLLayout *l) {
     return model;
 }
 
-// Shared by the lesson view and the model viewer. Keep strings in physical
-// coordinates so imported parts and procedural surfaces use identical contacts.
 static void positionWire(SCNNode * __strong *wire, const BLLayout *l, int s, int f, float wave) {
-    float r=gauge(l,s);
-    float x=f>0 ? fret(l,f) : 0;
-    V nut=xyz(0,stringY(l,s,0),.245);
-    V stop=xyz(x,stringY(l,s,x),f>0 ? .12+r : .245);
-    V mid=xyz(x+8,stringY(l,s,x+8)+wave,.245);
-    span(wire[0],post(l,s),nut,r);
-    wire[1].hidden=f<=0;
-    if (f>0) span(wire[1],nut,stop,r);
-    span(wire[2],stop,mid,r);
-    span(wire[3],mid,xyz(l->scale,stringY(l,s,l->scale),.55),r);
+    BLSpan rods[4]={{{0}}};
+    wireSpans(rods,l,s,f,wave);
+    for (int i=0;i<4;i++) span(wire[i],rods[i]);
 }
 
 @interface BLArm : NSObject {

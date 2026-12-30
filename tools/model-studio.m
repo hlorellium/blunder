@@ -283,7 +283,7 @@ static NSDictionary *chordBook(BOOL uke) {
     [_scene.view removeFromSuperview];
     SCNScene *stage=_stage=[SCNScene scene];
     _scene=[[BLScene alloc] initWithGuitar:stage like:nil];
-    _scene.still=YES;
+    _scene->stage.still=YES;
     [self addSubview:_scene.view positioned:NSWindowBelow relativeTo:_controls];
     _context=nil;
     _arm=[[BLArm alloc] initIn:_scene.handScene.rootNode];
@@ -544,9 +544,9 @@ static NSDictionary *chordBook(BOOL uke) {
     }
     BOOL uke=_layout==&concert;
     NSInteger view=_view.indexOfSelectedItem;
-    _scene.inspection=_mode.indexOfSelectedItem;
-    _sun.enabled=!_scene.inspection;
-    _scene.strings=_layout->strings;
+    _scene->stage.inspection=_mode.indexOfSelectedItem;
+    _sun.enabled=!_scene->stage.inspection;
+    _scene->stage.strings=_layout->strings;
     float taper=2*_taper.floatValue;
     BOOL changed=taper!=fingerTaper;
     fingerTaper=taper;
@@ -596,7 +596,8 @@ static NSDictionary *chordBook(BOOL uke) {
     BLMark marks[6]={0}; V names[6]={0}; uint8_t tint[6]={0}; float energy[6]={0};
     for (int i=0;i<_layout->strings;i++) names[i]=xyz(-.82f,stringY(_layout,i,0),.24f);
     _scene.capture=_shot;
-    BOOL ok=[_scene drawFrom:_camera cm:_cm size:_scene.view.bounds.size from:0
+    BLEye eye={_camera.simdPosition,_camera.simdOrientation,2*atanf(.5f*height/_cm/distance)};
+    BOOL ok=[_scene drawFrom:_camera eye:eye cm:_cm size:_scene.view.bounds.size from:0
                        light:(BLLight){_sun.floatValue,10,10,0} marks:marks names:names size:0 tint:tint energy:energy];
     if (!ok) return;
     _dirty=NO;
