@@ -94,7 +94,7 @@ pub fn App.song_order(a: App) -> Vec<u64> {
 priv fn song_sheet(a: App, mut v: ui.View<Msg>, i: u64, nth: u64, w: f32, g: f32) {
     let e = a.songs[i]
     let k = Sheet { w: w / g, h: 196.0, g, seed: paper_seed(e.slug), lean: askew(nth), lands: a.lands(1 + nth) }
-    sheet(mut v, "song", i, k, .Some(.Open(.Song(e.slug.clone(), false)))) { mut v, p =>
+    sheet(mut v, "song", i, k, .Some(.PlaySong(e.slug.clone()))) { mut v, p =>
         v.shared("sheet:${e.slug}")
         let (left, room) = (17.0f32, k.w - 34.0)
         let _ = p.write(mut v, "t", if e.song.title.is_empty() { e.slug.clone() } else { e.song.title.clone() }, left, 19.0, room, 25.0, .Marker, c_ink())

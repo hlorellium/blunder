@@ -91,6 +91,7 @@ priv fn draw_song_plan(a: App, mut v: ui.View<Msg>) {
                 }
                 if s.loop_start is .Some(_) && !s.once { song_line(mut v, "auto", "A bit faster each time", "", s.auto_speed, .ToggleAutoSpeed) }
             }
+            if !a.daily.active && a.can_help() { song_line(mut v, "help", "Blunder plays what I can't yet", "", a.play.fill, .ToggleHelp) }
             song_line(mut v, "hear", "Let me hear it first", "", s.mode == .Listen, .SetMode(.Listen))
             if !a.note.is_empty() { board_words(mut v, "said", a.note, c_chalk_yellow()) }
         }
@@ -233,7 +234,7 @@ priv fn draw_song_over(a: App, mut v: ui.View<Msg>) {
             else if hard is .Some((sb, eb)) { paper_btn(mut v, "fix", "Slow down bars ${sb + 1} and $eb →", true, -0.8, .FixHardest) }
             else if s.mode == .Play { paper_btn(mut v, "next", "Next →", true, -0.8, .NextStep) }
             else if s.mode == .Listen { paper_btn(mut v, "now", "Now me →", true, -0.8, .SetMode(.Wait)) }
-            else { paper_btn(mut v, "time", "Now in time →", true, -0.8, .Open(.Song(a.songs[a.play.song].slug.clone(), true))) }
+            else { paper_btn(mut v, "time", "Now in time →", true, -0.8, if a.play.melody { .Open(.Song(a.songs[a.play.song].slug.clone(), true)) } else { .PlaySong(a.songs[a.play.song].slug.clone()) }) }
             paper_btn(mut v, "again", "Play it again", false, 0.6, .Restart)
         }
         on_board(mut v) { mut v =>
@@ -341,7 +342,7 @@ priv fn draw_song_playing(a: App, mut v: ui.View<Msg>) {
                 chalk_btn(mut v,"show",if a.play.aids.open { "Close" } else { "Show" },18.0,c_chalk(),.Book(.Show))
             }
             v.row("status",ui.Box { h: .Fixed { pt: 24.0 }, gap: 12.0, align: .Center }) { mut v =>
-                let (line, color) = strip_line(s)
+                let (line, color) = if a.play.ready { ("Strum ${chord_name(chord)} to start", c_chalk_yellow()) } else { strip_line(s) }
                 if !line.is_empty() {
                     let room = if s.streak >= 3 { 234.0f32 } else { 328.0f32 }
                     let fit = std.num.min(1.0,room/std.num.max(1.0,v.measure_text(line,ui.Font.sized(16.0,MARKER_FACE))))

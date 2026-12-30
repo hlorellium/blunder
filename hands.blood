@@ -42,6 +42,8 @@ pub fn App.touched(a: App, msg: Msg) -> Option<Touch> {
         .StudyChange => .Some(.Chalk)
         .ToggleClub => .Some(.Chalk)
         .Open(_) => .Some(if board { .Chalk } else { .Card })
+        .PlaySong(_) => .Some(.Card)
+        .ToggleHelp => .Some(.Chalk)
         .JamBpm(bpm) => if bpm != a.jam.bpm { .Some(.Knob) } else { .None }
         .SetBacking(b) => if b == a.backing { .None } else if a.screen == .Jam { .Some(.Knob) } else { .Some(.Card) }
         .JamToggle => .Some(.Switch)

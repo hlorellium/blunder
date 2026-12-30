@@ -69,7 +69,7 @@ pub fn their_turn(s: Session) -> str {
     if s.mine_next() is .Some(i) { "$now Get ready for ${chord_name(s.targets[i].chord)}." } else { "$now That was your last chord." }
 }
 
-priv fn kind_name(k: Kind) -> str { match k { .Again => "Again", .Work => "Working on", .Play => "Play" } }
+priv fn kind_name(k: Kind) -> str { match k { .Again => "Again", .Work => "Working on", .Play => "Play", .Warm => "Warm up" } }
 
 /// Where in the day this is.
 pub fn part_label(a: App) -> str {

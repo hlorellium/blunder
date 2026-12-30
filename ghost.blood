@@ -65,7 +65,10 @@ pub fn App.ghost_play(mut a: App) {
             } else { a.ghost.wait = 0.02 }
         }
         .Song => {
-            if a.play.session.running && a.play.session.at < a.play.session.targets.len() && !a.play.session.is_theirs(a.play.session.at) {
+            if a.play.ready {
+                if a.play.session.mine_next() is .Some(i) { a.ghost.band.silence(); play_target(mut a.ghost.band, a.play.session.targets[i], a.easy, false) }
+            }
+            else if a.play.session.running && a.play.session.at < a.play.session.targets.len() && !a.play.session.is_theirs(a.play.session.at) {
                 a.ghost.band.silence()
                 play_target(mut a.ghost.band, a.play.session.targets[a.play.session.at], a.easy, false)
             }

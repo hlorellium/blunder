@@ -234,7 +234,7 @@ test "sixty songs scroll, and one of them can still be picked" {
         let _ = w.step(app, mut sh, text)
         w.input(mut app, .Up { x: 600.0, y: 150.0 })
         let _ = w.step(app, mut sh, text)
-        assert app.got is .Some(.Open(.Song(slug, _))) && slug != "song-0"
+        assert app.got is .Some(.PlaySong(slug)) && slug != "song-0"
     }
 }
 

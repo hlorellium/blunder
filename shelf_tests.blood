@@ -65,7 +65,7 @@ test "rhythm starts with the first strum still to learn" {
 priv struct Stand { a: App, opened: str = "" }
 impl ui.App<Msg> for Stand {
     fn draw(s: Self, mut v: ui.View<Msg>) { draw(s.a, mut v) }
-    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { if msg is .Open(step) { s.opened = step.id() } }
+    fn on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) { if msg is .Open(step) { s.opened = step.id() }; if msg is .PlaySong(slug) { s.opened = "song:$slug" } }
 }
 
 priv fn stand(tab: HomeTab) -> Stand fails { BadSong } {

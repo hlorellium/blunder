@@ -121,7 +121,7 @@ priv fn compass_page(a: App, mut v: ui.View<Msg>, p: Page) {
         if a.daily_song() is .Some(i) {
             let e = a.songs[i]
             let mode = a.active_goal_mode(i)
-            p.press(mut v, "def-song", e.song.title, left, y, 17.0, .Marker, c_ink(), false, .Open(.Song(e.slug.clone(), false)))
+            p.press(mut v, "def-song", e.song.title, left, y, 17.0, .Marker, c_ink(), false, .PlaySong(e.slug.clone()))
             if !e.song.hits.is_empty() && !e.song.tones.is_empty() {
                 p.press(mut v, "def-mode", mode.label(), left + 216.0, y + 1.0, 14.5, .Marker, club_blue(), false, .CycleSongGoal(e.slug.clone()))
             } else {
@@ -142,7 +142,7 @@ priv fn compass_page(a: App, mut v: ui.View<Msg>, p: Page) {
                 has_both = !a.songs[i].song.hits.is_empty() && !a.songs[i].song.tones.is_empty()
             }
             let ry = y + k.to_f32() * 32.0
-            p.press(mut v, "pin$k", title, left, ry, 16.5, .Marker, if k == 0 { c_ink() } else { c_ink_dim() }, false, .Open(.Song(t.slug.clone(), false)))
+            p.press(mut v, "pin$k", title, left, ry, 16.5, .Marker, if k == 0 { c_ink() } else { c_ink_dim() }, false, .PlaySong(t.slug.clone()))
             if has_both {
                 p.press(mut v, "pm$k", t.mode.label(), left + 210.0, ry + 1.0, 14.0, .Marker, club_blue(), false, .CycleSongGoal(t.slug.clone()))
             } else {

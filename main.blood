@@ -3,6 +3,8 @@
 ///     blunder                      open the app
 ///     blunder --pretend            a pretend player plays along, with no microphone
 ///     blunder --open learn:Em      start on a step (see `Step.id`), or a song: song:3-ode-to-joy
+///     blunder --open play:01-drunken-sailor   a song as it opens from the table; board: is the same, paused
+///     blunder --open today         today's first part, without tuning
 ///     blunder --pretend --range    try D with two extra bass strings (--open change:Am-D for a drill)
 ///     blunder --pretend --repair   try a full C with the G missing twice
 ///     blunder --pretend --hear     let Blunder play a bit of a tune first (--bit 4 for another bit, --fumble for wrong notes)
@@ -117,6 +119,9 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             }
         }
         if step_of(first) is .Some(s) { app.open(s) }
+        if first.starts_with("play:") { app.update(.PlaySong(part(first, 5, first.len())), 0.0) }
+        if first.starts_with("board:") { app.update(.PlaySong(part(first, 6, first.len())), 0.0); app.update(.PlayPause, 0.0) }
+        if first == "today" { app.progress.plan.tuned = true; app.update(.StartDaily, 0.0) }
         if first == "songs" { app.update(.SetTab(.Songs), 0.0) }
         if first == "diary" { app.update(.SetTab(.Diary), 0.0) }
         if first == "path" { app.update(.SetTab(.Path), 0.0) }

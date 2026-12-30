@@ -11,7 +11,7 @@ pub fn short_title(a: App, id: str) -> str {
 /// A part of the day in the words you'd put on a list.
 priv fn part_words(a: App, p: Part) -> str {
     let what = short_title(a, p.id)
-    match p.kind { .Again => "$what, once more", .Work => "Work on $what", .Play => "Play $what" }
+    match p.kind { .Again => "$what, once more", .Work => "Work on $what", .Play => "Play $what", .Warm => { let (song, _) = piece_name(a, p.id); "Warm up with $song" } }
 }
 
 /// The parts of the day, ticked off as they are done.
@@ -81,7 +81,7 @@ priv fn draw_day_over(a: App, mut v: ui.View<Msg>) {
                 if a.daily_song() is .Some(i) { chalk(mut v, "learned", "You can play all of ${a.songs[i].song.title}!", 19.0, c_chalk_yellow()) }
             }
             let next = ""
-            for p in a.next_day() { if next != "" { next.push(", ") }; next.push(short_title(a, p.id)) }
+            for p in a.next_day() { if p.kind == .Warm { continue }; if next != "" { next.push(", ") }; next.push(short_title(a, p.id)) }
             if next != "" { v.text_box("next", "Next time: $next", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(17.0, CHALK_FACE), color: .Some(c_chalk_blue()) })) }
         }
     }
@@ -154,19 +154,22 @@ pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
         board_page(mut v) { mut v, p =>
             let _ = p.write(mut v, "title", "Blunder", 2.0, 26.0, 286.0, 74.0, .Chalk, c_chalk())
             p.instrument_doodle(mut v, a.instrument, 294.0, 6.0)
-            let _ = p.write(mut v, "motto", "Play, get it wrong, play it again.", 2.0, 108.0, BOARD_W, 17.0, .Chalk, c_chalk_dim())
-            p.press(mut v, "inst-guitar", "Guitar", 2.0, 134.0, 19.0, .Chalk, if a.instrument == .Guitar { c_chalk() } else { c_chalk_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
-            let _ = p.write(mut v, "inst-dot", "·", 78.0, 134.0, 18.0, 19.0, .Chalk, c_chalk_dim())
-            p.press(mut v, "inst-uke", "Ukulele", 96.0, 134.0, 19.0, .Chalk, if a.instrument == .HighG { c_chalk() } else { c_chalk_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
+            // A day with a warm-up has a line more, and the motto makes room for it.
+            let full = a.progress.plan.parts.len() > 3
+            let up: f32 = if full { 26.0 } else { 0.0 }
+            if !full { let _ = p.write(mut v, "motto", "Play, get it wrong, play it again.", 2.0, 108.0, BOARD_W, 17.0, .Chalk, c_chalk_dim()) }
+            p.press(mut v, "inst-guitar", "Guitar", 2.0, 134.0 - up, 19.0, .Chalk, if a.instrument == .Guitar { c_chalk() } else { c_chalk_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
+            let _ = p.write(mut v, "inst-dot", "·", 78.0, 134.0 - up, 18.0, 19.0, .Chalk, c_chalk_dim())
+            p.press(mut v, "inst-uke", "Ukulele", 96.0, 134.0 - up, 19.0, .Chalk, if a.instrument == .HighG { c_chalk() } else { c_chalk_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
             let over = !a.progress.plan.parts.is_empty() && a.part_left() is .None
             let begun = false
             for part in a.progress.plan.parts { if part.done { begun = true } }
-            let tw = p.write(mut v, "today", "Today", 2.0, 166.0, 130.0, 27.0, .Chalk, c_chalk_yellow())
-            let _ = p.write(mut v, "day", "day ${a.progress.day_number(a.daily.today)}", tw + 12.0, 174.0, 90.0, 16.0, .Marker, c_chalk_dim())
+            let tw = p.write(mut v, "today", "Today", 2.0, 166.0 - up, 130.0, 27.0, .Chalk, c_chalk_yellow())
+            let _ = p.write(mut v, "day", "day ${a.progress.day_number(a.daily.today)}", tw + 12.0, 174.0 - up, 90.0, 16.0, .Marker, c_chalk_dim())
             let daily_lbl = if over { "all done →" } else if begun { "carry on →" } else { "start →" }
             let daily_w = line_width(mut v, daily_lbl, 24.5, .Chalk)
-            p.press(mut v, "daily", daily_lbl, BOARD_W - daily_w - 4.0, 167.0, 24.5, .Chalk, c_chalk_yellow(), false, .StartDaily)
-            let y = 210.0f32
+            p.press(mut v, "daily", daily_lbl, BOARD_W - daily_w - 4.0, 167.0 - up, 24.5, .Chalk, c_chalk_yellow(), false, .StartDaily)
+            let y = 210.0f32 - up
             let parts = a.progress.plan.parts
             for i in 0..parts.len() {
                 let part = parts[i]
@@ -179,7 +182,7 @@ pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
                         m.bow(32.0, y + 10.5, 32.0 + lw * 0.5, y + 8.5, 34.0 + lw, y + 9.5, 1.7, c_chalk_dim().with_alpha(0.78))
                     }
                 }
-                y += 27.0
+                y += std.num.min(27.0, 108.0 / parts.len().to_f32())
             }
             y += 8.0
             p.rule(mut v, "opening", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))

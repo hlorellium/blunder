@@ -70,9 +70,9 @@ priv fn play_day(mut a: App, day: i64, well: bool) -> str {
     plan
 }
 
-test "a day is something again, one thing to work on and a piece of the song" {
+test "a day is a warm-up, something again, one thing to work on and a piece of the song" {
     let a = player()?
-    assert ids(a.progress.plan.parts) == "change:Em-Am | learn:D | play:2-four:Verse"
+    assert ids(a.progress.plan.parts) == "warm:1-five:Intro | change:Em-Am | learn:D | play:2-four:Verse"
     assert a.progress.day_number(100) == 1
 }
 
@@ -80,13 +80,13 @@ test "one thing is worked on until it has gone well on two days" {
     let a = player()?
     let _ = play_day(mut a, 100, true)
     a.see_day(101)
-    assert a.progress.plan.parts[1].id == "learn:D"
+    assert a.progress.plan.parts[2].id == "learn:D"
     let _ = play_day(mut a, 101, false)
     a.see_day(102)
-    assert a.progress.plan.parts[1].id == "learn:D"
+    assert a.progress.plan.parts[2].id == "learn:D"
     let _ = play_day(mut a, 102, true)
     a.see_day(103)
-    assert a.progress.plan.parts[1].id == "change:Em-D"
+    assert a.progress.plan.parts[2].id == "change:Em-D"
     assert a.progress.day_number(103) == 4
 }
 
@@ -115,7 +115,7 @@ test "after a long break the first day has nothing new" {
     let a = player()?
     let _ = play_day(mut a, 100, true)
     a.see_day(110)
-    assert a.progress.plan.parts.len() == 3
+    assert a.progress.plan.parts.len() == 4
     for p in a.progress.plan.parts { assert p.kind != .Work }
     // No streak: it is simply the second day.
     assert a.progress.day_number(110) == 2
@@ -157,7 +157,7 @@ test "playing for fun counts, and so do both chords of a change" {
     a.went_well("change:Em-D")
     assert a.knows(D_MAJOR_IX) && a.progress.good_days("learn:D") == 1
     a.went_well("learn:D")
-    assert a.progress.good_days("learn:D") == 1 && a.progress.plan.parts[1].well
+    assert a.progress.good_days("learn:D") == 1 && a.progress.plan.parts[2].well
 }
 
 const D_MAJOR_IX: u64 = 2
@@ -233,12 +233,12 @@ test "days survive a restart, and older progress gets a place in them" {
         let a = App.new("/h", load_songs("/h")?, load_progress("/h"), .Listening)
         a.progress.song = "2-four"
         a.see_day(100)
-        assert ids(a.progress.plan.parts) == "change:Em-Am | learn:D | play:2-four:Verse"
+        assert ids(a.progress.plan.parts) == "warm:06-scarborough-fair:Verse | change:Em-Am | learn:D | play:2-four:Verse"
         a.went_well("change:Em-Am")
         save_progress("/h", a.progress)?
         let b = App.new("/h", load_songs("/h")?, load_progress("/h"), .Listening)
         b.see_day(100)
-        assert b.progress.has("rhythm:0") && b.progress.plan.parts[0].well && b.part_left() == .Some(1)
+        assert b.progress.has("rhythm:0") && b.progress.plan.parts[1].well && b.part_left() == .Some(0)
         assert b.progress.good_days("change:Em-Am") == 1
     }
 }
@@ -313,8 +313,9 @@ test "the path teaches each strum a song uses" {
 test "brand-new daily chords use two blocked sets with a micro-rest, then one set once started" {
     let a = player()?
     a.progress.plan.tuned = true
-    // Skip Again (part 0) to open Work (part 1: learn:D, 0 good days).
+    // Skip the warm-up and Again to open Work (part 2: learn:D, 0 good days).
     a.progress.plan.parts[0].done = true
+    a.progress.plan.parts[1].done = true
     a.go_on()
     assert a.screen == .Learn && a.lesson.goal == STRUMS_TO_PASS * 2
     a.lesson.string = 6
@@ -335,6 +336,7 @@ test "brand-new daily chords use two blocked sets with a micro-rest, then one se
     a.see_day(101)
     a.progress.plan.tuned = true
     a.progress.plan.parts[0].done = true
+    a.progress.plan.parts[1].done = true
     a.go_on()
     assert a.screen == .Learn && a.lesson.goal == STRUMS_TO_PASS
 }
@@ -364,8 +366,42 @@ test "drill micro-rest pauses the pace timer between sets without blocking strum
 test "play more appends a structured extra block after the day is over" {
     let a = player()?
     let _ = play_day(mut a, 100, true)
-    assert a.daily.day_over && a.progress.plan.parts.len() == 3
+    assert a.daily.day_over && a.progress.plan.parts.len() == 4
     a.play_more()
-    assert !a.daily.day_over && a.daily.active && a.progress.plan.parts.len() == 5
-    assert a.progress.plan.parts[4].id == "play:2-four:"
+    assert !a.daily.day_over && a.daily.active && a.progress.plan.parts.len() == 6
+    assert a.progress.plan.parts[5].id == "play:2-four:"
+}
+
+test "a warm-up is what the player holds already, another song each day, and none before there is a chord" {
+    let a = player()?
+    assert a.progress.plan.parts[0].kind == .Warm
+    let first = a.progress.plan.parts[0].id.clone()
+    a.see_day(101)
+    assert a.progress.plan.parts[0].kind == .Warm && a.progress.plan.parts[0].id != first
+    let b = App.new("/h", [entry("2-four", FOUR)?], Progress { done: [], best: [] }, .Listening)
+    b.see_day(100)
+    for p in b.progress.plan.parts { assert p.kind != .Warm }
+}
+
+test "the day starts at the guitar, and a strum starts the warm-up" {
+    provide { std.sys.Host } {
+        let a = player()?
+        a.home = ""
+        a.progress.plan.tuned = true
+        a.go_on()
+        assert a.daily.part == .Some(0) && a.song_on() && a.play.ready && a.play.session.mode == .Play
+        let start = a.play.session.beat
+        // The press itself can sound like a strum, and waiting is no hurry.
+        a.ear.strums += 1
+        a.tick_song(1, 0.1)
+        for _ in 0..200u64 { a.tick_song(1, 0.05) }
+        assert a.play.ready && a.play.session.beat == start
+        a.ear.strums += 1
+        a.tick_song(1, 0.05)
+        assert !a.play.ready && a.play.session.beat > start && a.play.session.beat < start + 1.0
+        // Playing it through is enough, however many came out.
+        for i in 0..a.play.session.targets.len() { if a.play.session.once && !a.play.session.is_theirs(i) && i >= a.play.session.at { a.play.session.marks[i] = .Good; break } }
+        for _ in 0..4000u64 { if a.play.session.done { break }; a.tick_song(1, 0.05) }
+        assert a.play.session.done && a.part_well()
+    }
 }

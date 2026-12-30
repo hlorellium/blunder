@@ -18,6 +18,11 @@ pub struct SongPlay {
     piece_id: str = ""
     piece_bars: Option<(u64, u64)> = .None
     fill: bool = false
+    /// Which chords are the player's goes by what was heard, not by which lessons were done.
+    by_ear: bool = false
+    /// Everything is set, and the first strum starts the count-in. `ready_age` is how long that has been so.
+    ready: bool = false
+    ready_age: f32 = 0.0
     fill_slot: i64 = -100
     since_check: f32 = 0.0
     /// Recordings of the song called `tapes_for`, newest first.
@@ -35,9 +40,12 @@ pub fn SongPlay.clear_piece(mut p: SongPlay) {
     p.piece_id = ""
     p.piece_bars = .None
     p.fill = false
+    p.by_ear = false
+    p.ready = false
 }
 
 pub fn App.reset_session(mut a: App) {
+    a.play.ready = false
     a.play.book = SongBook {}
     a.play.aids.open = false
     a.play.session = Session.of(a.songs[a.play.song].song, a.play.melody, a.play.session.mode, a.play.session.speed)
@@ -55,6 +63,46 @@ pub fn App.reset_session(mut a: App) {
     a.play.slot = -100
     a.band.silence()
 }
+
+/// Takes the player to the guitar, in time with the club, and waits there for a strum: hands need a moment to get from
+/// the mouse to the strings.
+pub fn App.get_ready(mut a: App) {
+    a.play.session.mode = .Play
+    a.reset_session()
+    a.play.session.restart(a.ear)
+    a.play.staged = true
+    a.play.ready = true
+    a.play.ready_age = 0.0
+}
+
+/// A song picked to be played: Blunder takes the chords the player can't hold yet, so there is always something to
+/// perform. Songs that are only a tune, or are being learned from the notes, open as they always did.
+pub fn App.play_song(mut a: App, slug: str) {
+    let .Some(i) = a.song_ix(slug) else { return }
+    if !a.songs[i].error.is_empty() || a.songs[i].song.hits.is_empty() || a.active_goal_mode(i) == .Melody {
+        a.open(.Song(slug.clone(), false))
+        return
+    }
+    a.leave_screen()
+    a.play.clear_piece()
+    a.open_song(i, true)
+    a.play.melody = false
+    a.play.sheet = false
+    a.play.lifted = false
+    a.play.fill = true
+    a.play.by_ear = true
+    a.get_ready()
+}
+
+/// Whether the song has chords that Blunder can take.
+pub fn App.can_help(a: App) -> bool {
+    if a.play.melody { return false }
+    for c in a.songs[a.play.song].song.chords() { if !a.holds(c) { return true } }
+    false
+}
+
+/// Seconds before a strum starts the song. The press that opened it can sound like one.
+const PRESS_RINGS: f32 = 0.5
 
 /// Picking something on the board doesn't start the song. At your own pace it listens for the first chord.
 pub fn App.hold_song(mut a: App) {
@@ -81,6 +129,14 @@ pub fn App.tick_song(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
             a.reset_session()
         }
     }
+    if a.play.ready {
+        a.play.ready_age += dt
+        if a.play.ready_age < PRESS_RINGS { a.play.session.seen_strums = a.ear.strums }
+        a.set_stage()
+        if !a.play.session.running || a.ear.strums <= a.play.session.seen_strums { return }
+        a.play.ready = false
+        a.play.session.seen_strums = a.ear.strums
+    }
     let was_done = a.play.session.done
     a.play.session.tick(a.ear, readings, dt)
     a.set_stage()
@@ -89,6 +145,8 @@ pub fn App.tick_song(mut a: App, readings: u64, dt: f32) needs { std.sys.Fs } {
     if a.play.session.done && !was_done {
         let slug = a.songs[a.play.song].slug.clone()
         let well = a.play.session.mode == .Wait || (a.play.session.mode == .Play && a.play.session.percent() >= 60)
+            // A warm-up isn't a test: playing it through is all there is to it.
+            || (a.play.piece_id.starts_with("warm:") && a.play.session.count(.Good) > 0)
         let whole = !a.play.session.once && !a.play.session.has_theirs()
         // All of the song counts when the player played all of it.
         if well && (whole || a.play.session.once) && !a.play.melody {

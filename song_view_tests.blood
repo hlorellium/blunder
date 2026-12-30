@@ -78,3 +78,51 @@ test "choosing a part or a pace on the board doesn't start the song" {
         assert a.play.session.running && a.song_on()
     }
 }
+
+test "a song picked from the table is at the guitar, with Blunder on the chords that aren't there yet" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = two_chords()?
+        a.home = "/nowhere"
+        a.progress.done.push("learn:Em")
+        a.update(.SetTab(.Songs), 0.0)
+        a.update(.PlaySong("t"), 0.0)
+        assert a.song_on() && a.play.ready && a.station() == .Board
+        // Em Em Am D D Am
+        assert !a.play.session.is_theirs(0) && !a.play.session.is_theirs(1) && a.play.session.is_theirs(2) && a.play.session.is_theirs(3)
+        // Pausing shows the board with everything there is to choose, and going on waits for a strum again.
+        a.update(.PlayPause, 0.0)
+        assert a.song_page() && !a.song_on() && a.can_help()
+        a.update(.PlayPause, 0.0)
+        assert a.song_on() && a.play.ready
+        a.update(.PlayPause, 0.0)
+        a.update(.ToggleHelp, 0.0)
+        assert !a.play.session.has_theirs() && !a.song_on() && !a.play.ready
+        // Looking at the sheet doesn't start anything.
+        a.update(.PlaySong("t"), 0.0)
+        a.update(.ToggleSongSheet, 0.0)
+        assert a.in_book() && !a.play.ready && !a.play.session.running
+    }
+}
+
+test "without a chord to hold yet, the first one of the song is the player's" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = two_chords()?
+        a.update(.PlaySong("t"), 0.0)
+        assert !a.play.session.is_theirs(0) && a.play.session.is_theirs(2)
+    }
+}
+
+test "a song learned from its notes still opens on the notes" {
+    provide { std.sys.Host, Sound, Network } {
+        let song = parse_song("title: N\n[V]\nEm | D\n* E4w | D4w")?
+        let a = App.new("", [Entry { slug: "n", path: "", song: move song, text: "" }], Progress { done: ["learn:Em"], best: [] }, .Pretend)
+        a.pin_song("n")
+        a.update(.PlaySong("n"), 0.0)
+        assert a.song_on() && !a.play.melody
+        a.cycle_song_goal("n")
+        assert a.active_goal_mode(0) == .Melody
+        a.screen = .Home
+        a.update(.PlaySong("n"), 0.0)
+        assert a.screen == .Reading
+    }
+}

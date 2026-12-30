@@ -39,6 +39,10 @@ pub enum Msg {
     GetLyrics
     ShowSongs
     Open(Step)
+    /// To the guitar with this song, ready to play.
+    PlaySong(str)
+    /// Blunder plays the chords the player can't hold yet, or leaves them all to the player.
+    ToggleHelp
     StartDaily
     /// Makes this song the one the days are about.
     DailySong(str)
@@ -524,6 +528,19 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
             else if a.screen == .Song && !(step is .Song(_, _)) { a.place = .Song(a.songs[a.play.song].slug.clone()) }
             a.open(step)
         }
+        .PlaySong(slug) => {
+            a.daily.active = false
+            a.place = .Studio
+            a.play_song(slug)
+        }
+        .ToggleHelp => {
+            let (from, to) = (a.play.session.loop_start, a.play.session.loop_end)
+            a.play.fill = !a.play.fill
+            a.play.by_ear = true
+            a.reset_session()
+            if from is .Some(sb) && to is .Some(eb) { a.play.session.set_loop(sb, eb, a.ear) }
+            a.hold_song()
+        }
         .StudyChange => {
             a.daily.active = false
             let (x, y) = a.instrument.default_pair()
@@ -691,6 +708,8 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
         }
         .ToggleSongSheet => {
             let book = a.in_book()
+            // Reading the sheet isn't playing yet.
+            if a.play.ready { a.play.ready = false; a.play.session.running = false; a.play.staged = false }
             a.play.sheet = !book
             // A tune is only played from the book.
             if book && a.play.melody { a.play.session.running = false; a.play.staged = false; a.play.slot = -100; a.band.silence() }

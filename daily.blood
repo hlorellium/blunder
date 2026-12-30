@@ -1,4 +1,5 @@
-/// A day of practice: something again, one thing to work on, and part of a real song. Then it's over.
+/// A day of practice: a warm-up the player can already perform, something again, one thing to work on, and part of a
+/// real song. Then it's over.
 ///
 /// The song decides what there is to learn: its chords in the order they come, and the changes between
 /// them. One thing is worked on until it has gone well on two days, and keeps coming back until it has on
@@ -6,9 +7,10 @@
 namespace blunder
 
 @derive(std.Json, Eq, Copy)
-pub enum Kind { Again, Work, Play }
+pub enum Kind { Again, Work, Play, Warm }
 
-/// One of the day's parts. `id` is a skill's (see `Step.id`) or a piece of a song's, `play:slug:Section`.
+/// One of the day's parts. `id` is a skill's (see `Step.id`) or a piece of a song's, `play:slug:Section`. A warm-up's is
+/// `warm:slug:Section`.
 @derive(std.Json)
 pub struct Part { kind: Kind, id: str, done: bool = false, well: bool = false }
 
@@ -285,6 +287,27 @@ priv fn App.piece(a: App, i: u64, work: Option<str>) -> str {
     "play:${e.slug}:$best"
 }
 
+/// Something to start the day with: from each song the part with the most bars the player can hold, and another song
+/// each day. Without a part that is at least a quarter theirs there is none.
+priv fn App.warm_up(a: App, day: i64) -> Option<str> {
+    let half: Vec<str> = []
+    let some: Vec<str> = []
+    for e in a.songs {
+        if !e.error.is_empty() || e.song.hits.is_empty() { continue }
+        let best = ""
+        let (most, of) = (0u64, 1u64)
+        for (name, from, to) in sections_of(e.song) {
+            let (yours, all) = a.bars_yours_in(e.song, from, to)
+            if yours * of > most * all { best = name.clone(); most = yours; of = all }
+        }
+        if most * 2 >= of { half.push("warm:${e.slug}:$best") }
+        else if most * 4 >= of { some.push("warm:${e.slug}:$best") }
+    }
+    let from = if half.is_empty() { some } else { half }
+    if from.is_empty() { return .None }
+    .Some(from[day.to_u64() % from.len()].clone())
+}
+
 /// Takes the first part of this kind out of `from`.
 priv fn take_part(mut from: Vec<Part>, kind: Kind) -> Option<Part> {
     let rest: Vec<Part> = []
@@ -296,6 +319,7 @@ priv fn take_part(mut from: Vec<Part>, kind: Kind) -> Option<Part> {
 
 /// The parts of `day`. Those in `kept` are done and stay.
 priv fn App.parts_for(a: App, day: i64, move kept: Vec<Part>) -> Vec<Part> {
+    let fresh = kept.is_empty()
     let used: Vec<str> = []
     for k in kept { used.push(k.id.clone()) }
     let kinds: Vec<Kind> = [.Again, .Work]
@@ -304,6 +328,8 @@ priv fn App.parts_for(a: App, day: i64, move kept: Vec<Part>) -> Vec<Part> {
     if a.progress.back_from_break(day) { kinds = [.Again, .Again]; work = .None }
     if work is .Some(id) { used.push(id.clone()) }
     let out: Vec<Part> = []
+    if take_part(mut kept, .Warm) is .Some(p) { out.push(p) }
+    else if fresh { if a.warm_up(day) is .Some(id) { out.push(Part { kind: .Warm, id }) } }
     for kind in kinds {
         if take_part(mut kept, kind) is .Some(p) { out.push(p); continue }
         let id = if kind == .Work { work.clone() } else { a.progress.shakiest(day, used) }
@@ -375,6 +401,11 @@ pub fn App.go_on(mut a: App) {
             if part.kind == .Work && s is .Learn(_) && a.progress.good_days(id) == 0 {
                 a.lesson.goal = STRUMS_TO_PASS * 2
             }
+        }
+        else if part.kind == .Warm {
+            a.open_piece(id, true)
+            a.play.by_ear = true
+            a.get_ready()
         }
         else { a.open_piece(id, a.progress.good_days(id) >= DAYS_TO_MOVE_ON) }
     }
@@ -479,7 +510,7 @@ pub fn App.open_piece(mut a: App, id: str, in_time: bool) {
 pub fn App.share_out(mut a: App) {
     if !a.play.fill { return }
     let mine: Vec<u64> = []
-    for c in a.songs[a.play.song].song.chords() { if a.knows(c) { mine.push(c) } }
+    for c in a.songs[a.play.song].song.chords() { if if a.play.by_ear { a.holds(c) } else { a.knows(c) } { mine.push(c) } }
     let (from, to) = a.play.piece_bars ?? (0u64, a.songs[a.play.song].song.bars.len())
     let any = false
     for t in a.play.session.targets { if t.bar >= from && t.bar < to && mine.contains(t.chord) { any = true } }

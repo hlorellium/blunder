@@ -79,12 +79,15 @@ pub fn ChordDay.first_fix(d: ChordDay) -> str {
 }
 
 /// How many of a song's bars have only chords that are the player's, and how many bars have chords.
-pub fn App.bars_yours(a: App, song: Song) -> (u64, u64) {
+pub fn App.bars_yours(a: App, song: Song) -> (u64, u64) { a.bars_yours_in(song, 0, song.bars.len()) }
+
+/// The same for bars `[first, last)`.
+pub fn App.bars_yours_in(a: App, song: Song, first: u64, last: u64) -> (u64, u64) {
     let mine: Vec<u64> = []
     for c in song.chords() { if a.holds(c) { mine.push(c) } }
     let yours: u64 = 0
     let all: u64 = 0
-    for b in 0..song.bars.len() {
+    for b in first..last {
         let from = song.meter.start(b)
         let (some, good) = (false, true)
         for h in song.hits {
