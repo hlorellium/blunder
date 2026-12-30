@@ -255,7 +255,7 @@ test "the days of the diary can be pressed, and so can the ways back" {
     let text = ui.OutlineText {}
     for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
     // Monday the 28th is today, so Tuesday the 22nd is the second in the row above.
-    for (x, y) in [(278.0f32, 392.0f32), (438.0, 189.0), (232.0, 116.0)] {
+    for (x, y) in [(278.0f32, 425.0f32), (443.0, 223.0), (140.0, 34.0)] {
         w.input(mut app, .Move { x, y })
         let _ = w.step(app, mut sh, text)
         w.input(mut app, .Down { x, y })

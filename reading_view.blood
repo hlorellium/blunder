@@ -24,7 +24,7 @@ pub fn draw_reading(a: App, mut v: ui.View<Msg>) {
         listening_slip(a, mut v, 0)
         if a.neck.options { draw_options(a, mut v) } else { bits_slip(a, mut v) }
     }, { mut v =>
-        neck_back_row(mut v)
+        neck_back_row(a, mut v)
         let size = std.num.clamp(44.0 * 316.0 / std.num.max(v.measure_text(song.title, ui.Font.sized(44.0, CHALK_FACE)), 1.0), 20.0, 44.0)
         v.row("title-at", ui.Box { w: .Hug, h: .Fixed { pt: 67.0 }, align: .Center }) { mut v => edged(mut v, "title", song.title, size, CHALK_FACE, c_chalk()) }
         chalk_rule(mut v, "rule", std.num.min(330.0, v.measure_text(song.title, ui.Font.sized(size, CHALK_FACE)) + 14.0), c_chalk_yellow())
@@ -40,8 +40,9 @@ pub fn draw_reading(a: App, mut v: ui.View<Msg>) {
     })
 }
 
-priv fn neck_back_row(mut v: ui.View<Msg>) {
-    v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => chalk_btn(mut v, "back", "← songs", 19.0, c_chalk(), .SetTab(.Songs)) }
+priv fn neck_back_row(a: App, mut v: ui.View<Msg>) {
+    let (words, back) = if a.place is .Skills || a.place is .Path { a.way_back() } else { ("← Songs", Msg.SetTab(.Songs)) }
+    v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => chalk_btn(mut v, "back", words.lower(), 19.0, c_chalk(), back) }
 }
 
 /// Where a note is when one was asked about, and otherwise where in the tune this is.

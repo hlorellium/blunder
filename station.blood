@@ -17,7 +17,7 @@ pub fn Station.no_guitar(s: Station) -> bool { s == .Table || s == .Tapes }
 pub fn App.station(a: App) -> Station {
     if a.workshop || a.in_book() { return .Table }
     match a.screen {
-        .Home => match a.home_tab { .Songs => .Table, .Diary => .Table, .Path => .Table, .Takes => .Tapes, _ => .Board }
+        .Home => match a.home_tab { .Songs => .Table, .Skills => .Table, .Diary => .Table, .Path => .Table, .Takes => .Tapes, _ => .Board }
         .Review => .Tapes
         .Check => if a.check.done() { .Tapes } else { .Board }
         .Jam => .Amp

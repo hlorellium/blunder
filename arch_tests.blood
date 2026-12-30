@@ -123,12 +123,13 @@ test "neck_frame projects cameras, tints, and panel split purely across screens"
     a.arrive()
     let shelf = neck_frame(a, [0.0, 0.0, 800.0, 600.0], false)
     assert shelf.camera == AWAY_VIEW && !shelf.hand && shelf.chalk[0] == 0.0
-    a.home_tab = .Chords
+    a.home_tab = .Skills
     a.arrive()
     assert neck_frame(a, [0.0, 0.0, 800.0, 600.0], false).camera == AWAY_VIEW
 
     a.easy = false
     a.open(.Change(AM, C_MAJOR))
+    a.arrive()
     let practice_f = neck_frame(a, [10.0, 20.0, 800.0, 600.0], true)
     assert practice_f.camera == FRET_VIEW && practice_f.split == PANEL_SPLIT && practice_f.full
     assert practice_f.tint[2] == TINT_PLANTED && practice_f.tint[4] == TINT_PLANTED

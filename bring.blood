@@ -63,7 +63,7 @@ pub fn sync_songs(mut r: ui.app.Runner<u64, Msg>, mut a: App) needs { Bring, std
         if size > 0 {
             a.fetching_lyrics = false
             a.refresh_songs()
-            if a.on_shelf() && a.home_tab == .Songs { a.note = std.text.from_utf8(out.slice(0, size)) ?? "" }
+            if a.screen == .Home && a.home_tab == .Songs { a.note = std.text.from_utf8(out.slice(0, size)) ?? "" }
         }
     }
     if Bring.pending() == 0i32 { return }

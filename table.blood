@@ -1,42 +1,86 @@
-/// The club table, seen from above. The songs lie on it as sheets of music: one that is picked up opens where it lies,
-/// and goes back there. The picture below is native/table.png, and its light falls on the paper too.
+/// The club table, seen from above. Everything to look through lies on it, under one row of card tabs: the songs as sheets
+/// of music, the skills as cards, and the notebook with the path and the diary. A song that is picked up opens where it
+/// lies, and goes back there. The picture below is native/table.png, and its light falls on the paper too.
 namespace blunder
 
+/// How far down the tabs reach, before `top_scale`. Nothing else starts above that.
+pub const TABS_H: f32 = 66.0
+
+/// The tabs and what is beside them always fit in one row.
+pub fn top_scale(w: f32, h: f32) -> f32 { std.num.min(grown(w, h), w / 980.0) }
+
+/// How big an open notebook is there: 840 by 600 at 1, below the tabs.
+pub fn notebook_scale(w: f32, h: f32) -> f32 { std.num.min(grown(w, h), std.num.min((w - 40.0) / 860.0, (h - TABS_H * top_scale(w, h) - 16.0) / 610.0)) }
+
 pub fn draw_table(a: App, mut v: ui.View<Msg>) {
-    if a.workshop { draw_workshop(a, mut v) } else if a.in_book() { draw_book(a, mut v) } else if a.home_tab == .Diary { draw_diary(a, mut v) } else if a.home_tab == .Path { draw_path(a, mut v) } else { draw_songs(a, mut v) }
+    if a.workshop { draw_workshop(a, mut v); return }
+    if a.in_book() { draw_book(a, mut v); return }
+    v.stack("club-table", ui.Box { h: .Fill }) { mut v =>
+        match a.home_tab { .Skills => draw_skills(a, mut v), .Diary => draw_diary(a, mut v), .Path => draw_path(a, mut v), _ => draw_songs(a, mut v) }
+        table_top(a, mut v)
+    }
+    v.key(.Escape, ui.Mods {}, .Go(.Home))
 }
 
-priv fn draw_songs(a: App, mut v: ui.View<Msg>) {
+/// The way back, the tabs, and which instrument all of this is for. The same on every tab, in the same place.
+priv fn table_top(a: App, mut v: ui.View<Msg>) {
+    let g = top_scale(v.width(), v.height())
+    // The window's own buttons are in the corner.
+    v.row("top", ui.Box { h: .Hug, gap: 5.0 * g, align: .Start, pad: ui.Insets { left: 84.0, top: 0.0, right: 26.0 * g, bottom: 0.0 } }) { mut v =>
+        sheet(mut v, "back", 0, Sheet { w: 116.0, h: 54.0, g, seed: 31, bend: 0.0 }, .Some(.Go(.Home))) { mut v, p => p.write_mid(mut v, "t", "← blunder", 58.0, 30.0, 104.0, 17.0, .Marker, c_ink()) }
+        v.space()
+        let tabs: [(HomeTab, str, Dye); 4] = [(.Songs, "Songs", .Straw), (.Skills, "Skills", .Sage), (.Path, "Path", .Rose), (.Diary, "Diary", .Cream)]
+        for i in 0..tabs.len {
+            let (tab, name, dye) = tabs[i]
+            let on = a.home_tab == tab
+            // The open one is pulled out a little.
+            let k = Sheet { w: 112.0, h: if on { 64.0 } else { 52.0 }, g, seed: 40 + i, stock: .Card(dye), bend: 0.0 }
+            sheet(mut v, "tab", i, k, if on { .None } else { .Some(.SetTab(tab)) }) { mut v, p =>
+                p.write_mid(mut v, "name", name, 56.0, if on { 36.0 } else { 29.0 }, 96.0, if on { 21.0 } else { 18.5 }, .Marker, if on { c_ink() } else { c_ink_dim() })
+            }
+        }
+        v.space()
+        sheet(mut v, "which", 0, Sheet { w: 172.0, h: 54.0, g, seed: 33, bend: 0.0 }, .None) { mut v, p =>
+            p.press_mid(mut v, "inst-guitar", "Guitar", 46.0, 30.0, 17.0, .Marker, if a.instrument == .Guitar { c_ink() } else { c_ink_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
+            p.press_mid(mut v, "inst-uke", "Ukulele", 121.0, 30.0, 17.0, .Marker, if a.instrument == .HighG { c_ink() } else { c_ink_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
+        }
+    }
+}
+
+/// A note at the side with what this tab is about, and a pile beside it that scrolls under the tabs. `tall` is the note's
+/// height at 1. The note's words get their room, and the pile its width and scale.
+pub fn note_and_pile(a: App, mut v: ui.View<Msg>, name: str, tall: f32, words: |mut ui.View<Msg>, Page, f32| -> (), pile: |mut ui.View<Msg>, f32, f32| -> ()) {
     let (w, h) = (v.width(), v.height())
     let g = grown(w, h)
-    let edge = 26.0 * g
-    let note = 236.0 * g
-    v.stack("table", ui.Box { h: .Fill }) { mut v =>
+    let top = TABS_H * top_scale(w, h)
+    let (edge, note) = (26.0 * g, NOTE_W * g)
+    v.stack(name, ui.Box { h: .Fill }) { mut v =>
         v.row("papers", ui.Box { h: .Fill, pad: ui.Insets { left: edge + note + 30.0 * g, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.scroll("pile", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-                v.spacer("above", .Hug, .Fixed { pt: 40.0 * g })
-                song_sheets(a, mut v, w - edge * 2.0 - note - 30.0 * g, g)
+                v.spacer("above", .Hug, .Fixed { pt: top + 20.0 * g })
+                pile(mut v, w - edge * 2.0 - note - 30.0 * g, g)
                 v.spacer("below", .Hug, .Fixed { pt: 30.0 * g })
             }
         }
-        v.col("side", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: edge, top: 34.0 * g, right: 0.0, bottom: 0.0 } }) { mut v =>
-            let said = if a.note != "" { a.note.clone() } else { "You can also drop song files here, or a whole folder." }
-            let tall = written_height(mut v, said, note / g - 34.0, 16.0, .Pencil)
-            sheet(mut v, "note", 0, Sheet { w: note / g, h: 292.0 + tall, g, seed: 7, lean: -1.1, lands: a.lands(0) }, .None) { mut v, p =>
-                let (left, room) = (18.0f32, note / g - 34.0)
-                p.press(mut v, "back", "← blunder", left, 20.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
-                let _ = p.write(mut v, "title", "Songs", left, 48.0, room, 41.0, .Marker, c_ink())
-                p.press(mut v, "inst-guitar", "Guitar", left, 92.0, 16.5, .Marker, if a.instrument == .Guitar { c_ink() } else { c_ink_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
-                let _ = p.write(mut v, "inst-dot", "·", left + 56.0, 92.0, 14.0, 16.5, .Marker, c_ink_dim())
-                p.press(mut v, "inst-uke", "Ukulele", left + 70.0, 92.0, 16.5, .Marker, if a.instrument == .HighG { c_ink() } else { c_ink_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
-                let _ = p.write(mut v, "sub", "Pick one up and play it.", left, 120.0, room, 17.0, .Pencil, c_ink_dim())
-                p.press(mut v, "add", "Add a song", left, 155.0, 17.5, .Marker, c_ink(), false, .AddSongs)
-                p.press(mut v, "starters", "Restore starter songs", left, 183.0, 17.5, .Marker, c_ink(), false, .RestoreStarters)
-                p.press(mut v, "lyrics", if a.fetching_lyrics { "Getting lyrics…" } else { "Get missing lyrics" }, left, 211.0, 17.5, .Marker, c_ink(), false, .GetLyrics)
-                p.press(mut v, "folder", "Open the songs folder", left, 239.0, 17.5, .Marker, c_ink(), false, .ShowSongs)
-                let _ = p.write_all(mut v, "how", said, left, 273.0, room, 16.0, .Pencil, if a.note != "" { c_ink() } else { c_ink_dim() })
-            }
+        v.col("side", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: edge, top: top + 14.0 * g, right: 0.0, bottom: 0.0 } }) { mut v =>
+            sheet(mut v, "note", 0, Sheet { w: NOTE_W, h: tall, g, seed: 7, lean: -1.1, lands: a.lands(0) }, .None) { mut v, p => words(mut v, p, NOTE_W - 34.0) }
         }
     }
-    v.key(.Escape, ui.Mods {}, .Go(.Home))
+}
+
+const NOTE_W: f32 = 236.0
+
+priv fn draw_songs(a: App, mut v: ui.View<Msg>) {
+    let said = if a.note != "" { a.note.clone() } else { "You can also drop song files here, or a whole folder." }
+    let tall = written_height(mut v, said, NOTE_W - 34.0, 16.0, .Pencil)
+    note_and_pile(a, mut v, "songs", 238.0 + tall, { mut v, p, room =>
+        let left: f32 = 18.0
+        let _ = p.write(mut v, "title", "Songs", left, 26.0, room, 41.0, .Marker, c_ink())
+        let _ = p.write(mut v, "sub", "Pick one up and play it.", left, 72.0, room, 17.0, .Pencil, c_ink_dim())
+        p.press(mut v, "add", "Add a song", left, 106.0, 17.5, .Marker, c_ink(), false, .AddSongs)
+        p.press(mut v, "starters", "Restore starter songs", left, 133.0, 17.5, .Marker, c_ink(), false, .RestoreStarters)
+        p.press(mut v, "lyrics", if a.fetching_lyrics { "Getting lyrics…" } else { "Get missing lyrics" }, left, 160.0, 17.5, .Marker, c_ink(), false, .GetLyrics)
+        p.press(mut v, "folder", "Open the songs folder", left, 187.0, 17.5, .Marker, c_ink(), false, .ShowSongs)
+        let _ = p.write_all(mut v, "how", said, left, 219.0, room, 16.0, .Pencil, if a.note != "" { c_ink() } else { c_ink_dim() })
+    }, { mut v, room, g => song_sheets(a, mut v, room, g) })
 }

@@ -5,10 +5,10 @@ namespace blunder
 pub enum Screen { Home, Tuner, Learn, Change, Rhythm, Song, Reading, Scale, Jam, Review, Check }
 
 @derive(Copy, Eq)
-pub enum HomeTab { Studio, Songs, Chords, Takes, Diary, Path }
+pub enum HomeTab { Studio, Songs, Skills, Takes, Diary, Path }
 
 /// Where a lesson was picked, and so where the way back from it leads. A song is named by its file.
-pub enum Place { Studio, Chords, Song(str) }
+pub enum Place { Studio, Skills, Path, Song(str) }
 
 /// Accompaniment style in Keep Time, Listen, and Rhythm modes.
 @derive(Copy, Eq)
@@ -33,6 +33,7 @@ pub enum Msg {
     Go(Screen)
     SetTab(HomeTab)
     AllChords(bool)
+    PickDeck(Deck)
     /// Pick songs to add, or open the folder they are in.
     AddSongs
     RestoreStarters
@@ -160,6 +161,8 @@ pub struct App {
     home: str
     screen: Screen = .Home
     home_tab: HomeTab = .Studio
+    /// The skills that lie open on the table.
+    deck: Deck = .Chords
     place: Place = .Studio
     /// Show every chord, not only the ones the player's songs need.
     all_chords: bool = false
@@ -509,6 +512,7 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
             if t == .Takes { a.finish_recordings(); a.review.takes = load_takes(a.home) }
         }
         .AllChords(all) => { a.all_chords = all }
+        .PickDeck(d) => { a.deck = d }
         .AddSongs => { a.choosing = true }
         .RestoreStarters => {
             let added = restore_starter_songs(a.home) catch { _ => 0u64 }
@@ -524,7 +528,7 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
         }
         .Open(step) => {
             a.daily.active = false
-            if a.screen == .Home { a.place = if a.home_tab == .Chords { .Chords } else { .Studio } }
+            if a.screen == .Home { a.place = match a.home_tab { .Skills => .Skills, .Path => .Path, _ => .Studio } }
             else if a.screen == .Song && !(step is .Song(_, _)) { a.place = .Song(a.songs[a.play.song].slug.clone()) }
             a.open(step)
         }
@@ -543,6 +547,7 @@ pub fn App.update(mut a: App, move msg: Msg, dt: f32) needs { std.sys.Fs, std.sy
         }
         .StudyChange => {
             a.daily.active = false
+            a.place = if a.screen == .Home && a.home_tab == .Skills { .Skills } else { .Studio }
             let (x, y) = a.instrument.default_pair()
             a.open(.Change(x, y))
             a.neck.watching = true

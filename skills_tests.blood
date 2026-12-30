@@ -1,0 +1,73 @@
+/// The tabs of the club table, the decks of skills, and what can be pressed in the room.
+namespace blunder
+
+priv fn skills_app() -> App fails { BadSong } {
+    let tune = parse_song("title: Tune\n* C4 D4 E4 F4 | G4 F4 E4 D4")?
+    let one = parse_song("title: One\n[V]\nEm | D | Em | D")?
+    App.new("/nowhere", [Entry { slug: "one", path: "", song: move one, text: "" }, Entry { slug: "tune", path: "", song: move tune, text: "" }], Progress { done: ["learn:Em"], best: [], song: "one" }, .Pretend)
+}
+
+test "each tab of the table opens from every other one, and Home is one press away" {
+    let tabs: [HomeTab; 4] = [.Songs, .Skills, .Path, .Diary]
+    for from in tabs {
+        for to in tabs {
+            if from == to { continue }
+            let found = false
+            for i in 0..36u64 {
+                let a = skills_app()?
+                a.home_tab = from
+                if press(move a, 230.0 + 20.0 * i.to_f32(), 34.0) is .Some(.SetTab(t)) { if t == to { found = true } }
+            }
+            assert found
+        }
+        let a = skills_app()?
+        a.home_tab = from
+        assert press(move a, 140.0, 34.0) is .Some(.Go(s)) && s == .Home
+    }
+}
+
+test "a card of each deck opens its lesson, and the way back leads to the deck" {
+    provide { std.sys.Host, Sound, Network } {
+        for d in DECKS {
+            let a = skills_app()?
+            a.home_tab = .Skills
+            a.deck = d
+            let .Some(.Open(step)) = press(move a, 400.0, 180.0) else { assert false; return }
+            assert match d { .Chords => step is .Learn(_), .Changes => step is .Change(_, _), .Rhythm => step is .Rhythm(_), .Scales => step is .Scale(_), .Melodies => step is .Read(_, _) }
+            let b = skills_app()?
+            b.update(.SetTab(.Skills), 0.0)
+            b.update(.PickDeck(d), 0.0)
+            b.update(.Open(step.clone()), 0.0)
+            assert b.screen != .Home
+            let (words, back) = b.way_back()
+            assert words == "← Skills"
+            b.update(back, 0.0)
+            assert b.screen == .Home && b.home_tab == .Skills && b.deck == d && b.station() == .Table
+        }
+    }
+}
+
+test "only songs with a tune are melodies, and a change shows up once" {
+    let a = skills_app()?
+    let tunes = a.my_melodies()
+    assert tunes.len() == 1 && a.songs[tunes[0]].slug == "tune"
+    a.progress.done.push("change:Em-D")
+    a.progress.done.push("change:Em-D")
+    let seen: Vec<str> = []
+    for s in a.my_changes() { assert !seen.contains(s.skill()); seen.push(s.skill()) }
+    assert !seen.is_empty()
+}
+
+test "the things in the room can be pressed, and lead where the board does" {
+    let s = on_picture(1180.0, 780.0)
+    assert press(skills_app()?, 1152.0 * s, 150.0 * s) is .Some(.SetInstrument(k)) && k == .HighG
+    assert press(skills_app()?, 562.0 * s, 575.0 * s) is .Some(.SetTab(t)) && t == .Songs
+    assert press(skills_app()?, 848.0 * s, 852.0 * s) is .Some(.SetTab(t)) && t == .Takes
+    assert press(skills_app()?, 1312.0 * s, 615.0 * s) is .Some(.Go(g)) && g == .Jam
+    assert press(skills_app()?, 778.0 * s, 78.0 * s) is .Some(.Open(step)) && step is .Tune
+    // Nothing else in the room does anything.
+    assert press(skills_app()?, 700.0 * s, 330.0 * s) is .None
+    let uke = skills_app()?
+    uke.instrument = .HighG
+    assert press(move uke, 1152.0 * s, 150.0 * s) is .Some(.SetInstrument(k)) && k == .Guitar
+}

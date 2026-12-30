@@ -51,6 +51,8 @@ static NSURL *asset(NSString *name, NSString *kind) {
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _paint, _bright, _finish, _age, _dusting, _lighting;
+    NSData *_walls[2];         // the patch of the wall where an instrument hangs: the guitar, and the ukulele
+    int _hangs;
     id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _marks, _board, _there;
     MPSImageGaussianBlur *_gauss;
     float _focus;
@@ -74,6 +76,8 @@ static NSURL *asset(NSString *name, NSString *kind) {
 @property float wipe;
 // The corner of the room we go to or come from, how much of it shows, and how much of the step towards it is taken.
 @property (nonatomic) int corner;
+// The instrument on the wall is the one the player isn't holding.
+- (void)hangUkulele:(BOOL)ukulele;
 @property float lean, step, settle;
 // The tuning pegs show how their strings did.
 @property BOOL pegs;
@@ -189,8 +193,34 @@ static NSURL *asset(NSString *name, NSString *kind) {
     return [_dev newTextureWithDescriptor:d];
 }
 
+// Only a patch of the board's picture changes, in each of its four layers, so there is no second picture of 50 MB.
+- (void)hangUkulele:(BOOL)ukulele {
+    if (!_board || _hangs==ukulele) return;
+    const int *at=wallPatch;
+    size_t row=at[2]*4, layer=_board.height/4;
+    if (!_walls[1]) {
+        size_t w=0, h=0;
+        NSData *patch=[self pixels:"wall" w:&w h:&h];
+        if (!patch || w!=at[2] || h!=at[3]*4 || _board.width!=2160) return;
+        NSMutableData *was=[NSMutableData dataWithLength:row*at[3]*4];
+        for (int i=0;i<4;i++) [_board getBytes:(char *)was.mutableBytes+i*row*at[3] bytesPerRow:row fromRegion:MTLRegionMake2D(at[0],i*layer+at[1],at[2],at[3]) mipmapLevel:0];
+        _walls[0]=was; _walls[1]=patch;
+    }
+    _hangs=ukulele;
+    for (int i=0;i<4;i++) [_board replaceRegion:MTLRegionMake2D(at[0],i*layer+at[1],at[2],at[3]) mipmapLevel:0 withBytes:(const char *)_walls[_hangs].bytes+i*row*at[3] bytesPerRow:row];
+}
+
 // Four layers, one above the other. room/room.c says what is in them.
 - (id<MTLTexture>)picture:(const char *)name {
+    size_t w=0, h=0;
+    NSData *rgba=[self pixels:name w:&w h:&h];
+    if (!rgba) return nil;
+    id<MTLTexture> made=[_dev newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:NO]];
+    [made replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:rgba.bytes bytesPerRow:4*w];
+    return made;
+}
+
+- (NSData *)pixels:(const char *)name w:(size_t *)wide h:(size_t *)high {
     CGImageSourceRef file=CGImageSourceCreateWithURL((__bridge CFURLRef)asset(@(name),@"png"),NULL);
     CGImageRef im=file ? CGImageSourceCreateImageAtIndex(file,0,NULL) : NULL;
     if (file) CFRelease(file);
@@ -203,9 +233,8 @@ static NSURL *asset(NSString *name, NSString *kind) {
     CGContextDrawImage(ctx,CGRectMake(0,0,w,h),im);
     CGContextRelease(ctx);
     CGImageRelease(im);
-    id<MTLTexture> made=[_dev newTextureWithDescriptor:[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:w height:h mipmapped:NO]];
-    [made replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:rgba.bytes bytesPerRow:4*w];
-    return made;
+    *wide=w; *high=h;
+    return rgba;
 }
 
 // Finger numbers, string names, muted and open marks, thirteen cells in a row.

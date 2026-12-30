@@ -1,0 +1,182 @@
+/// The skills on the club table: five decks of cards, one for each thing the hands learn. A card opens its lesson, and
+/// the way back from there leads to its deck. The dots on a card are good days, as on the Path.
+namespace blunder
+
+@derive(Copy, Eq)
+pub enum Deck { Chords, Changes, Rhythm, Scales, Melodies }
+
+pub const DECKS: [Deck; 5] = [.Chords, .Changes, .Rhythm, .Melodies, .Scales]
+
+pub fn Deck.name(d: Deck) -> str { match d { .Chords => "Chords", .Changes => "Changes", .Rhythm => "Rhythm", .Scales => "Scales", .Melodies => "Melodies" } }
+
+/// What the deck is for, in a few words.
+priv fn Deck.about(d: Deck) -> str {
+    match d {
+        .Chords => "How to hold each one."
+        .Changes => "From one chord to the next, without a gap."
+        .Rhythm => "What the strumming hand does."
+        .Scales => "Up and down the strings. Then jam with it."
+        .Melodies => "Pick a tune, one note at a time."
+    }
+}
+
+/// The changes on the player's path, in its order, and any others they have practised.
+pub fn App.my_changes(a: App) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let seen: Vec<str> = []
+    for s in a.path() { if s is .Change(_, _) { if !seen.contains(s.skill()) { seen.push(s.skill()); out.push(s.clone()) } } }
+    for id in a.progress.done { if skill_of(id) is .Some(s) { if s is .Change(_, _) { if !seen.contains(s.skill()) { seen.push(s.skill()); out.push(s.clone()) } } } }
+    if out.is_empty() { let (x, y) = a.instrument.default_pair(); out.push(.Change(x, y)) }
+    out
+}
+
+/// The songs that have a tune to pick, the easiest to reach first: in the order they lie on the table.
+pub fn App.my_melodies(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in a.song_order() { if a.songs[i].error.is_empty() && !tune_lines(a.songs[i].song).is_empty() { out.push(i) } }
+    out
+}
+
+/// How many lines of a tune the player has learned, how many there are, and the one to go on with.
+pub fn App.lines_learned(a: App, i: u64) -> (u64, u64, u64) {
+    let all = tune_lines(a.songs[i].song).len()
+    let n: u64 = 0
+    let next: Option<u64> = .None
+    for line in 0..all { if a.did(.Read(a.songs[i].slug.clone(), line)) { n += 1 } else if next is .None { next = .Some(line) } }
+    (n, all, next ?? 0)
+}
+
+pub fn draw_skills(a: App, mut v: ui.View<Msg>) {
+    let tall: f32 = if a.deck != .Chords && a.deck != .Changes { 292.0 } else if a.deck == .Changes { 332.0 } else if a.instrument == .Guitar { 398.0 } else { 356.0 }
+    note_and_pile(a, mut v, "skills-${a.deck.name()}", tall, { mut v, p, room =>
+        let left: f32 = 18.0
+        let _ = p.write(mut v, "title", "Skills", left, 26.0, room, 41.0, .Marker, c_ink())
+        for i in 0..DECKS.len {
+            let d = DECKS[i]
+            p.press(mut v, "deck$i", d.name(), left + 6.0, 82.0 + 30.0 * i.to_f32(), 20.0, .Marker, if d == a.deck { c_ink() } else { c_ink_dim() }, d == a.deck, .PickDeck(d))
+        }
+        let _ = p.write_all(mut v, "about", a.deck.about(), left, 238.0, room, 16.0, .Pencil, c_ink_dim())
+        if a.deck == .Changes { p.press(mut v, "watch", "Watch any two →", left, 296.0, 17.5, .Marker, c_ink(), false, .StudyChange) }
+        if a.deck != .Chords { return }
+        p.draw(mut v, "rule") { mut m => m.pencil_line(left, 270.0, left + room, 270.0, 21, c_ink_dim().with_alpha(0.5)) }
+        p.press(mut v, "mine", if a.songs.is_empty() { "To start with" } else { "For my songs" }, left + 6.0, 286.0, 17.5, .Marker, c_ink(), !a.all_chords, .AllChords(false))
+        p.press(mut v, "all", "All ${a.chord_list().len()} of them", left + 6.0, 314.0, 17.5, .Marker, c_ink(), a.all_chords, .AllChords(true))
+        if a.instrument == .Guitar {
+            p.press(mut v, "easy", "Easy", left + 6.0, 352.0, 17.5, .Marker, c_ink(), a.easy, .SetEasy(true))
+            p.press(mut v, "full", "Full shapes", left + 76.0, 352.0, 17.5, .Marker, c_ink(), !a.easy, .SetEasy(false))
+        }
+    }, { mut v, room, g =>
+        match a.deck {
+            .Chords => chord_cards(a, mut v, if a.all_chords { a.chord_list() } else { a.my_chords() }, room, g)
+            .Changes => change_cards(a, mut v, room, g)
+            .Rhythm => rhythm_cards(a, mut v, room, g)
+            .Scales => scale_cards(a, mut v, room, g)
+            .Melodies => melody_cards(a, mut v, room, g)
+        }
+    })
+}
+
+/// Cards in rows, each at least `least` wide at scale 1. The body gets which one it is and how wide.
+pub fn card_rows(mut v: ui.View<Msg>, n: u64, least: f32, room: f32, g: f32, body: |mut ui.View<Msg>, u64, f32| -> ()) {
+    let gap = 18.0 * g
+    let columns = std.num.clamp(((room + gap) / (least * g + gap)).to_u64(), 1, 6)
+    let w = (room - gap * (columns - 1).to_f32()) / columns.to_f32()
+    for r in 0..(n + columns - 1) / columns {
+        v.row_ix(r, ui.Box { w: .Hug, gap }) { mut v =>
+            for c in 0..columns { if r * columns + c < n { body(mut v, r * columns + c, w) } }
+        }
+        v.spacer("s$r", .Hug, .Fixed { pt: gap })
+    }
+}
+
+/// The good days so far, and what they amount to.
+priv fn good_days_line(a: App, mut v: ui.View<Msg>, p: Page, s: Step, x: f32, y: f32) {
+    let good = std.num.min(a.progress.good_days(s.skill()), DAYS_TO_SOLID)
+    p.draw(mut v, "days") { mut m =>
+        for d in 0..DAYS_TO_SOLID {
+            let dx = x + 5.0 + d.to_f32() * 14.0
+            if d < good { m.dot(dx, y + 6.0, 4.6, if good >= DAYS_TO_SOLID { c_ink_green() } else { c_paper_gold() }) }
+            else { m.ring(dx, y + 6.0, 4.2, 1.3, c_ink_dim().with_alpha(0.65)) }
+        }
+    }
+    let _ = p.write(mut v, "how", if good >= DAYS_TO_SOLID { "solid" } else if good > 0 || a.did(s) { "coming along" } else { "new" }, x + 14.0 * DAYS_TO_SOLID.to_f32() + 8.0, y, 120.0, 15.5, .Pencil, c_ink_dim())
+}
+
+priv fn change_cards(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    let all = a.my_changes()
+    card_rows(mut v, all.len(), 212.0, room, g) { mut v, i, w =>
+        let s = all[i]
+        let .Change(x, y) = s else { return }
+        let k = Sheet { w: w / g, h: 180.0, g, seed: 201 + i, stock: .Card(.Cream), lean: askew(i), lands: a.lands(1 + i) }
+        sheet(mut v, "change", i, k, .Some(.Open(s.clone()))) { mut v, p =>
+            let _ = p.write(mut v, "n", "${chord_name(x)} → ${chord_name(y)}", 16.0, 18.0, k.w - 32.0, 28.0, .Marker, club_blue())
+            let wide = std.num.min(82.0, k.w * 0.36)
+            // Each in a box of its own, because a chord names its parts.
+            for (key, c, at) in [("from", x, 0.28f32), ("to", y, 0.72f32)] {
+                v.stack(key, ui.Box { w: .Fixed { pt: p.size.w }, h: .Fixed { pt: p.size.h } }) { mut v => p.chord(mut v, shape_for(a.instrument, c, a.easy), k.w * at, 54.0, wide) }
+            }
+            good_days_line(a, mut v, p, s, 16.0, 151.0)
+        }
+    }
+}
+
+priv fn rhythm_cards(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    card_rows(mut v, PATTERNS.len, 250.0, room, g) { mut v, i, w =>
+        let k = Sheet { w: w / g, h: 176.0, g, seed: 301 + i, stock: .Card(.Cream), lean: askew(i), lands: a.lands(1 + i) }
+        sheet(mut v, "rhythm", i, k, .Some(.Open(.Rhythm(i)))) { mut v, p =>
+            let pat = PATTERNS[i]
+            let _ = p.write(mut v, "n", pat.name, 16.0, 18.0, k.w - 32.0, 25.0, .Marker, club_blue())
+            let step = (k.w - 32.0) / 8.0
+            for s in 0..8u64 { p.write_mid(mut v, "c$s", if s % 2 == 0 { "${s / 2 + 1}" } else { "&" }, 16.0 + step * (s.to_f32() + 0.5), 58.0, step, if s % 2 == 0 { 15.0 } else { 12.5 }, .Marker, c_ink_dim()) }
+            p.draw(mut v, "strum") { mut m =>
+                for s in 0..8u64 {
+                    let (x, ch) = (16.0 + step * (s.to_f32() + 0.5), pat.strum.byte(s))
+                    if ch == 'D' || ch == 'U' { let d: f32 = if ch == 'D' { 15.0 } else { -15.0 }; m.arrow(x, 103.0 - d, x, 103.0 + d, 9.0, 3.0, c_ink()) }
+                    else { m.dot(x, 103.0, 1.8, c_ink_dim().with_alpha(0.5)) }
+                }
+            }
+            good_days_line(a, mut v, p, .Rhythm(i), 16.0, 146.0)
+        }
+    }
+}
+
+priv fn scale_cards(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    card_rows(mut v, SCALES.len, 250.0, room, g) { mut v, i, w =>
+        let k = Sheet { w: w / g, h: 176.0, g, seed: 401 + i, stock: .Card(.Cream), lean: askew(i), lands: a.lands(1 + i) }
+        sheet(mut v, "scale", i, k, .Some(.Open(.Scale(i)))) { mut v, p =>
+            let _ = p.write(mut v, "n", SCALES[i].name, 16.0, 18.0, k.w - 32.0, 25.0, .Marker, club_blue())
+            let up = scale_notes(a.instrument, i)
+            let step = (k.w - 32.0) / up.len().to_f32()
+            // As it climbs.
+            p.draw(mut v, "climb") { mut m =>
+                for n in 0..up.len() {
+                    let y = 100.0 - 3.4 * (up[n] - up[0]).to_f32()
+                    if n > 0 { m.line(16.0 + step * (n.to_f32() - 0.5), 100.0 - 3.4 * (up[n - 1] - up[0]).to_f32(), 16.0 + step * (n.to_f32() + 0.5), y, 1.4, c_ink_dim().with_alpha(0.55)) }
+                    m.dot(16.0 + step * (n.to_f32() + 0.5), y, 5.0, if n == 0 || n + 1 == up.len() { club_blue() } else { c_ink() })
+                }
+            }
+            for n in 0..up.len() { p.write_mid(mut v, "c$n", note_name(up[n]), 16.0 + step * (n.to_f32() + 0.5), 114.0, step, 14.5, .Marker, c_ink_dim()) }
+            good_days_line(a, mut v, p, .Scale(i), 16.0, 146.0)
+        }
+    }
+}
+
+priv fn melody_cards(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {
+    let all = a.my_melodies()
+    if all.is_empty() {
+        sheet(mut v, "none", 0, Sheet { w: 390.0, h: 74.0, g, seed: 7, lean: -0.8, lands: a.lands(1) }, .None) { mut v, p => let _ = p.write(mut v, "t", "None of your songs has a tune yet.", 22.0, 28.0, 350.0, 22.0, .Marker, c_ink()) }
+        return
+    }
+    card_rows(mut v, all.len(), 218.0, room, g) { mut v, i, w =>
+        let e = a.songs[all[i]]
+        let (n, lines, next) = a.lines_learned(all[i])
+        let k = Sheet { w: w / g, h: 176.0, g, seed: 501 + i, stock: .Card(.Cream), lean: askew(i), lands: a.lands(1 + i) }
+        sheet(mut v, "melody", all[i], k, .Some(.Open(.Read(e.slug.clone(), next)))) { mut v, p =>
+            let _ = p.write(mut v, "n", e.song.title, 16.0, 18.0, k.w - 32.0, 25.0, .Marker, club_blue())
+            opening(a, mut v, p, e.song, 16.0, 48.0, k.w - 32.0)
+            if n == lines { p.draw(mut v, "star") { mut m => m.star(k.w - 24.0, 151.0, 9.0) } }
+            let how = if n == lines { "you know all of it" } else if n == 0 { if lines == 1 { "one line" } else { "$lines lines" } } else { "$n of $lines lines" }
+            let _ = p.write(mut v, "how", how, 16.0, 146.0, k.w - 56.0, 16.0, .Marker, if n == lines { c_ink_green() } else { c_ink_dim() })
+        }
+    }
+}

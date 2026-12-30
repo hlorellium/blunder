@@ -93,21 +93,21 @@ test "the hand fills the window while the fingers are watched, and the board kee
     assert a.board_id() == id
 }
 
-test "a card can be picked up by its tape" {
+test "a card can be picked up right at its edge" {
     let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
-    a.home_tab = .Chords
-    // The first card's tape, in the middle of its top edge.
+    a.home_tab = .Skills
+    // Just inside the top of the first card.
     a.arrive()
     let app = Pressed { a: move a }
     let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
     for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
-    w.input(mut app, .Move { x: 514.0, y: 42.0 })
+    w.input(mut app, .Move { x: 370.0, y: 90.0 })
     let _ = w.step(app, mut sh, text)
-    w.input(mut app, .Down { x: 514.0, y: 42.0 })
+    w.input(mut app, .Down { x: 370.0, y: 90.0 })
     let _ = w.step(app, mut sh, text)
-    w.input(mut app, .Up { x: 514.0, y: 42.0 })
+    w.input(mut app, .Up { x: 370.0, y: 90.0 })
     let _ = w.step(app, mut sh, text)
     assert app.got is .Some(.Open(.Learn(_)))
 }
@@ -115,7 +115,7 @@ test "a card can be picked up by its tape" {
 test "every chord there is hangs from its tape without slowing the page" {
     provide { std.sys.Host, Sound, Network } {
         let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
-        a.home_tab = .Chords
+        a.home_tab = .Skills
         a.all_chords = true
         a.arrive()
         let app = Pressed { a: move a }

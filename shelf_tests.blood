@@ -10,11 +10,11 @@ priv fn shelf_app() -> App fails { BadSong } {
 test "a chord picked from the cards leads back to them, and from the start screen to that" {
     provide { std.sys.Host, Sound, Network } {
         let a = shelf_app()?
-        a.update(.SetTab(.Chords), 0.0)
+        a.update(.SetTab(.Skills), 0.0)
         a.update(.Open(.Learn(0)), 0.0)
         let (_, back) = a.way_back()
         a.update(back, 0.0)
-        assert a.screen == .Home && a.home_tab == .Chords
+        assert a.screen == .Home && a.home_tab == .Skills
         a.update(.Go(.Home), 0.0)
         a.update(.Open(.Rhythm(0)), 0.0)
         // Another strum picked there doesn't change where it came from.
@@ -103,6 +103,6 @@ test "the pile scrolls, and a press anywhere on a sheet or a card opens it" {
     // Two rows of sheets further down.
     assert press_at(.Songs, 500.0, 150.0, 432.0)? == "song:s16"
     assert press_at(.Songs, 500.0, 600.0, 5000.0)? == "song:s28"
-    assert press_at(.Chords, 500.0, 150.0, 0.0)? == "learn:Em"
-    assert press_at(.Chords, 500.0, 150.0, 464.0)? != "learn:Em"
+    assert press_at(.Skills, 370.0, 150.0, 0.0)? == "learn:Em"
+    assert press_at(.Skills, 370.0, 150.0, 464.0)? != "learn:Em"
 }

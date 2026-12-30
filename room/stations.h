@@ -13,6 +13,9 @@ typedef struct {
     float half[2];            // half the width and height of the flat thing it faces there, if that isn't the floor or a wall
 } Station;
 enum { AT_BOARD, AT_TABLE, AT_AMP, AT_TAPES, STATION_COUNT };
+// The patch of the board's picture where the other instrument hangs on the wall, on a picture 2160 wide: left, top, width
+// and height. native/wall.png is the same patch with the ukulele, for when the guitar is in the player's hands.
+static const int wallPatch[4]={1620,0,280,480};
 static const Station stations[STATION_COUNT]={
     // the chalkboard and the guitar. Every walk starts or ends here
     {"board",      0, 1.40f,      0,    0,       0, -.030f,  -.33f, 2.14f, {-1.1f, 1.40f, 2.54f}},

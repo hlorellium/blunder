@@ -39,7 +39,7 @@ pub fn App.chalk_marks(a: App) -> [f32; 4] {
     if a.neck.focus || !a.at_board() { return [0.0; 4] }
     if a.leaving() { return match a.written { .Nothing => [0.0; 4], .Studio => a.studio_marks(), .Song => a.song_marks() } }
     match a.screen {
-        .Home => if a.on_shelf() { [BOARD_H, 28.0, 106.0, BOARD_W] } else if a.home_tab != .Studio { [0.0; 4] } else { a.studio_marks() }
+        .Home => if a.home_tab != .Studio { [0.0; 4] } else { a.studio_marks() }
         .Tuner => [BOARD_H, 24.0, 326.0, 296.0]
         .Rhythm => if a.rhythm.running { [0.0; 4] } else { [BOARD_H, 28.0, 106.0, BOARD_W] }
         .Learn => name_marks(a.lesson.chord)
@@ -85,7 +85,7 @@ pub fn App.board_id(a: App) -> u64 {
     // Nobody wipes the board on the way out.
     if a.leaving() { return a.board_seen }
     let base = match a.screen {
-        .Home => if a.on_shelf() { 3u64 } else if a.daily.day_over { 2u64 } else { 1u64 }
+        .Home => if a.daily.day_over { 2u64 } else { 1u64 }
         .Tuner => 4u64
         .Rhythm => 5u64
         .Learn => 100 + a.lesson.chord

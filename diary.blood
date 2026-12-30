@@ -76,15 +76,14 @@ pub fn ChordDay.said(d: ChordDay) -> str {
 
 pub fn draw_diary(a: App, mut v: ui.View<Msg>) {
     let (w, h) = (v.width(), v.height())
-    let g = std.num.min(grown(w, h), std.num.min((w - 40.0) / 860.0, (h - 40.0) / 610.0))
+    let g = notebook_scale(w, h)
     let day = if a.diary.day == 0 { a.daily.today } else { a.diary.day }
-    v.col("diary", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+    v.col("diary", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: TABS_H * top_scale(w, h), right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
             sheet(mut v, "days", 0, Sheet { w: 420.0, h: 600.0, g, seed: 61, stock: .Leaf(.Left), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => days_page(a, mut v, p, day) }
             sheet(mut v, "day", 0, Sheet { w: 420.0, h: 600.0, g, seed: 62, stock: .Leaf(.Right), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => day_page(a, mut v, p, day) }
         }
     }
-    v.key(.Escape, ui.Mods {}, .Go(.Home))
     v.key(.Left, ui.Mods {}, .DiaryDay(day - 1))
     v.key(.Right, ui.Mods {}, .DiaryDay(std.num.min(day + 1, a.daily.today)))
 }
@@ -93,11 +92,7 @@ priv fn days_page(a: App, mut v: ui.View<Msg>, p: Page, open: i64) {
     let left: f32 = 34.0
     let room: f32 = 350.0
     let today = a.daily.today
-    p.press(mut v, "back", "← blunder", left, 20.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
-    p.press(mut v, "inst-guitar", "Guitar", left + 218.0, 20.0, 15.5, .Marker, if a.instrument == .Guitar { c_ink() } else { c_ink_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
-    let _ = p.write(mut v, "inst-dot", "·", left + 271.0, 20.0, 14.0, 15.5, .Marker, c_ink_dim())
-    p.press(mut v, "inst-uke", "Ukulele", left + 284.0, 20.0, 15.5, .Marker, if a.instrument == .HighG { c_ink() } else { c_ink_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
-    let _ = p.write(mut v, "t", "Diary", left, 48.0, 200.0, 40.0, .Marker, c_ink())
+    let _ = p.write(mut v, "t", "Diary", left, 34.0, 200.0, 40.0, .Marker, c_ink())
     // The last row is this week, or as many weeks ago as was turned.
     let first = today - weekday(today).to_i64() - 7 * (WEEKS.to_i64() - 1 + a.diary.back)
     let (days, secs) = (0u64, 0u64)
@@ -154,7 +149,7 @@ priv fn day_page(a: App, mut v: ui.View<Msg>, p: Page, day: i64) {
     let left: f32 = 38.0
     let room: f32 = 346.0
     let _ = p.write(mut v, "date", long_date(day), left, 46.0, room, 27.0, .Marker, c_ink())
-    if !a.progress.was_there(day) { let _ = p.write(mut v, "none", if day == a.daily.today { "Nothing played yet today." } else { "No guitar this day." }, left, 86.0, room, 17.0, .Pencil, c_ink_dim()); return }
+    if !a.progress.was_there(day) { let _ = p.write(mut v, "none", if day == a.daily.today { "Nothing played yet today." } else { "No ${a.instrument.name()} this day." }, left, 86.0, room, 17.0, .Pencil, c_ink_dim()); return }
     let time = time_words(a.progress.played(day))
     let _ = p.write(mut v, "time", if time == "" { "I wasn't counting minutes yet" } else { "$time of playing" }, left, 84.0, room, 17.0, .Pencil, c_ink_dim())
     let y: f32 = 122.0

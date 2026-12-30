@@ -4,14 +4,13 @@ namespace blunder
 
 pub fn draw_path(a: App, mut v: ui.View<Msg>) {
     let (w, h) = (v.width(), v.height())
-    let g = std.num.min(grown(w, h), std.num.min((w - 40.0) / 860.0, (h - 40.0) / 610.0))
-    v.col("path", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+    let g = notebook_scale(w, h)
+    v.col("path", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: TABS_H * top_scale(w, h), right: 0.0, bottom: 0.0 } }) { mut v =>
         v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { mut v =>
             sheet(mut v, "compass", 0, Sheet { w: 420.0, h: 600.0, g, seed: 71, stock: .Leaf(.Left), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => compass_page(a, mut v, p) }
             sheet(mut v, "roadmap", 0, Sheet { w: 420.0, h: 600.0, g, seed: 72, stock: .Leaf(.Right), bend: 0.3, lands: a.lands(0) }, .None) { mut v, p => roadmap_page(a, mut v, p) }
         }
     }
-    v.key(.Escape, ui.Mods {}, .Go(.Home))
 }
 
 priv fn radar_pt(cx: f32, cy: f32, r: f32, axis: u64, frac: f32) -> (f32, f32) {
@@ -22,12 +21,8 @@ priv fn radar_pt(cx: f32, cy: f32, r: f32, axis: u64, frac: f32) -> (f32, f32) {
 priv fn compass_page(a: App, mut v: ui.View<Msg>, p: Page) {
     let left: f32 = 34.0
     let room: f32 = 352.0
-    p.press(mut v, "back", "← blunder", left, 20.0, 16.0, .Marker, c_ink_dim(), false, .Go(.Home))
-    p.press(mut v, "inst-guitar", "Guitar", left + 218.0, 20.0, 15.5, .Marker, if a.instrument == .Guitar { c_ink() } else { c_ink_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
-    let _ = p.write(mut v, "inst-dot", "·", left + 271.0, 20.0, 14.0, 15.5, .Marker, c_ink_dim())
-    p.press(mut v, "inst-uke", "Ukulele", left + 284.0, 20.0, 15.5, .Marker, if a.instrument == .HighG { c_ink() } else { c_ink_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
-    let _ = p.write(mut v, "t", "Path", left, 46.0, 180.0, 40.0, .Marker, c_ink())
-    let _ = p.write(mut v, "sub", "Click an axis to shift what Today focuses on.", left, 90.0, room, 15.0, .Pencil, c_ink_dim())
+    let _ = p.write(mut v, "t", "Path", left, 32.0, 180.0, 40.0, .Marker, c_ink())
+    let _ = p.write(mut v, "sub", "Click an axis to shift what Today focuses on.", left, 80.0, room, 15.0, .Pencil, c_ink_dim())
 
     let cx: f32 = 210.0
     let cy: f32 = 228.0
@@ -121,13 +116,14 @@ priv fn compass_page(a: App, mut v: ui.View<Msg>, p: Page) {
         if a.daily_song() is .Some(i) {
             let e = a.songs[i]
             let mode = a.active_goal_mode(i)
-            p.press(mut v, "def-song", e.song.title, left, y, 17.0, .Marker, c_ink(), false, .PlaySong(e.slug.clone()))
+            let (name, size, _) = fitted(mut v, e.song.title, 196.0, 17.0, .Marker)
+            p.press(mut v, "def-song", name, left, y, size, .Marker, c_ink(), false, .PlaySong(e.slug.clone()))
             if !e.song.hits.is_empty() && !e.song.tones.is_empty() {
                 p.press(mut v, "def-mode", mode.label(), left + 216.0, y + 1.0, 14.5, .Marker, club_blue(), false, .CycleSongGoal(e.slug.clone()))
             } else {
                 let _ = p.write(mut v, "def-m", mode.label(), left + 216.0, y + 2.0, 120.0, 14.5, .Pencil, c_ink_dim())
             }
-            let _ = p.write(mut v, "def-note", "Picked as your starting song. Pin any song from the Songbook to build your own queue.", left, y + 30.0, room, 14.5, .Pencil, c_ink_dim())
+            let _ = p.write_all(mut v, "def-note", "Picked as your starting song. Pin any song from the Songbook to build your own queue.", left, y + 30.0, room, 14.5, .Pencil, c_ink_dim())
         } else {
             let _ = p.write(mut v, "no-song", "No songs in your library yet.", left, y, room, 15.5, .Pencil, c_ink_dim())
         }
@@ -142,7 +138,8 @@ priv fn compass_page(a: App, mut v: ui.View<Msg>, p: Page) {
                 has_both = !a.songs[i].song.hits.is_empty() && !a.songs[i].song.tones.is_empty()
             }
             let ry = y + k.to_f32() * 32.0
-            p.press(mut v, "pin$k", title, left, ry, 16.5, .Marker, if k == 0 { c_ink() } else { c_ink_dim() }, false, .PlaySong(t.slug.clone()))
+            let (name, size, _) = fitted(mut v, title, 192.0, 16.5, .Marker)
+            p.press(mut v, "pin$k", name, left, ry, size, .Marker, if k == 0 { c_ink() } else { c_ink_dim() }, false, .PlaySong(t.slug.clone()))
             if has_both {
                 p.press(mut v, "pm$k", t.mode.label(), left + 210.0, ry + 1.0, 14.0, .Marker, club_blue(), false, .CycleSongGoal(t.slug.clone()))
             } else {
@@ -204,7 +201,8 @@ priv fn roadmap_page(a: App, mut v: ui.View<Msg>, p: Page) {
         let is_next = next_ix == .Some(idx)
         let (title, _) = step_title(a, s)
         let col = if is_next { club_blue() } else if is_solid { c_ink_dim() } else { c_ink() }
-        p.press(mut v, "st$idx", title, left + 46.0, ry + 1.0, 16.5, .Marker, col, is_next, .Open(s.clone()))
+        let (words, size, _) = fitted(mut v, title, if !is_song && !is_solid { 236.0 } else { 300.0 }, 16.5, .Marker)
+        p.press(mut v, "st$idx", words, left + 46.0, ry + 1.0, size, .Marker, col, is_next, .Open(s.clone()))
         if !is_song && !is_solid {
             p.press(mut v, "mk$idx", "know it", left + 294.0, ry + 3.0, 13.5, .Pencil, c_ink_dim(), false, .MarkKnown(s.skill()))
         }
@@ -217,5 +215,5 @@ priv fn roadmap_page(a: App, mut v: ui.View<Msg>, p: Page) {
     p.draw(mut v, "foot-rule") { mut m => m.pencil_line(left, 526.0, left + room, 526.0, 83, c_ink_dim().with_alpha(0.45)) }
     let _ = p.write(mut v, "explain", "Dots = good days toward solid (moves on at 2, solid at 3).", left, 536.0, room, 13.5, .Pencil, c_ink_dim())
     p.press(mut v, "go-today", "Start today's practice →", left, 560.0, 17.5, .Marker, club_blue(), false, .StartDaily)
-    p.press(mut v, "go-scales", "Scales →", left + 266.0, 560.0, 17.0, .Marker, c_ink(), false, .Open(.Scale(0)))
+    p.press(mut v, "go-skills", "Skills →", left + 272.0, 560.0, 17.0, .Marker, c_ink(), false, .SetTab(.Skills))
 }

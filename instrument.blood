@@ -12,6 +12,9 @@ pub fn Strings.count(k: Strings) -> u64 { match k { .Guitar => 6, .HighG => 4 } 
 
 pub fn Strings.name(k: Strings) -> str { match k { .Guitar => "guitar", .HighG => "ukulele" } }
 
+/// The one that hangs on the wall meanwhile.
+pub fn Strings.other(k: Strings) -> Strings { match k { .Guitar => .HighG, .HighG => .Guitar } }
+
 pub fn Strings.title(k: Strings) -> str { match k { .Guitar => "Guitar", .HighG => "Ukulele" } }
 
 pub fn Strings.count_words(k: Strings) -> str { match k { .Guitar => "six", .HighG => "four" } }

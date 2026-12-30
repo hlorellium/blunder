@@ -308,7 +308,7 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
         g = Instrument { camera: AMP_VIEW, hand: a.neck.hand }
         g.hold(shape_for(kind, a.jam.chord, a.easy))
     } else if here != .Amp && (!has_surface || a.screen == .Home || a.screen == .Jam) {
-        g.camera = if a.on_shelf() && a.station() == .Board { AWAY_VIEW } else { STUDIO_VIEW }
+        g.camera = STUDIO_VIEW
         g.hand = g.hand && a.screen == .Home
     }
     if here.no_guitar() { g.camera = AWAY_VIEW; g.hand = false }

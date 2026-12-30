@@ -13,7 +13,7 @@ impl ui.App<Msg> for Pressed {
 }
 
 /// Presses at a point of a window of 1180 by 780, where the pictures are 1180 wide.
-priv fn press(move a: App, x: f32, y: f32) -> Option<Msg> {
+pub fn press(move a: App, x: f32, y: f32) -> Option<Msg> {
     a.arrive()
     let app = Pressed { a: move a }
     let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)

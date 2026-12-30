@@ -146,7 +146,7 @@ test "the club plays only where nothing listens for good or bad" {
     assert a.may_play()
     for s in [Screen.Tuner, .Learn, .Change, .Reading, .Check] { a.screen = s; assert !a.may_play() }
     a.screen = .Home
-    for t in [HomeTab.Songs, .Chords, .Takes, .Diary] { a.home_tab = t; assert a.may_play() }
+    for t in [HomeTab.Songs, .Skills, .Takes, .Diary] { a.home_tab = t; assert a.may_play() }
     a.band.strum(shape(AM, false), false)
     assert !a.may_play()
     a.band.silence()

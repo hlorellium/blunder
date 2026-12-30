@@ -126,7 +126,8 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if first == "diary" { app.update(.SetTab(.Diary), 0.0) }
         if first == "path" { app.update(.SetTab(.Path), 0.0) }
         if first.starts_with("diary:") { app.update(.SetTab(.Diary), 0.0); app.update(.DiaryDay(app.daily.today - (std.num.parse_u64(part(first, 6, first.len())) ?? 0).to_i64()), 0.0) }
-        if first == "chords" { app.update(.SetTab(.Chords), 0.0) }
+        if first == "chords" || first.starts_with("skills") { app.update(.SetTab(.Skills), 0.0) }
+        for d in DECKS { if first == "skills:${d.name().lower()}" { app.deck = d } }
         if first == "workshop" { app.workshop = true }
         if first == "jam" || first.starts_with("jam:") { app.update(.Go(.Jam), 0.0) }
         for i in 0..BASICS { if first == "jam:${chord_name(i)}" { app.jam.chord = i } }

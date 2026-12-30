@@ -88,128 +88,75 @@ priv fn draw_day_over(a: App, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Go(.Home))
 }
 
-/// The chords learned so far, each in its own ring.
-priv fn known_chords(a: App, mut v: ui.View<Msg>) {
-    let known: Vec<u64> = []
-    for id in a.progress.done {
-        if id.starts_with("learn:") && skill_of(id) is .Some(s) { if s is .Learn(c) { if !known.contains(c) { known.push(c) } } }
-    }
-    if known.is_empty() { return }
-    known.sort()
-    // The board has room for nine. The rest are counted.
-    let more = if known.len() > 9 { known.len() - 8 } else { 0u64 }
-    if more > 0 { known = known.slice(0, 8) }
-    let size = std.num.min(36.0, (BOARD_W - 66.0) / known.len().to_f32() - 5.0)
-    v.row("known", ui.Box { w: .Hug, h: .Fixed { pt: 40.0 }, align: .Center, gap: 5.0 }) { mut v =>
-        v.col("k", ui.Box { w: .Fixed { pt: 60.0 } }) { mut v => chalk(mut v, "t", "I know", 18.0, c_chalk()) }
-        for i in known {
-            let ring = v.style(ui.Style { border_w: 1.8, border: .Some(c_chalk()), radius: size * 0.5 })
-            v.col_ix(i, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: ring }) { mut v =>
-                let name = chord_name(i)
-                chalk(mut v, "c", name, size * 0.48 * std.num.min(1.0, 2.6 / name.len().to_f32()), c_chalk_yellow())
-            }
-        }
-        if more > 0 { chalk(mut v, "more", "+$more", 16.0, c_chalk_yellow()) }
-    }
-}
-
-/// The chords learned so far, each in its own chalk ring on the board `Page`.
-priv fn known_chords_page(a: App, p: Page, mut v: ui.View<Msg>, y: f32) {
-    let known: Vec<u64> = []
-    for id in a.progress.done {
-        if id.starts_with("learn:") && skill_of(id) is .Some(s) { if s is .Learn(c) { if !known.contains(c) { known.push(c) } } }
-    }
-    if known.is_empty() { return }
-    known.sort()
-    let more = if known.len() > 9 { known.len() - 8 } else { 0u64 }
-    if more > 0 { known = known.slice(0, 8) }
-    let size = std.num.min(34.0, (BOARD_W - 66.0) / known.len().to_f32() - 5.0)
-    let _ = p.write(mut v, "iknow", "I know", 0.0, y + 6.0, 62.0, 17.5, .Chalk, c_chalk())
-    let x = 66.0f32
-    let r = size * 0.48
-    let cy = y + 16.0
-    p.draw(mut v, "known-rings") { mut m =>
-        for idx in 0..known.len() {
-            m.ring(x + idx.to_f32() * (size + 5.0) + r, cy, r, 1.8, c_chalk())
-        }
-    }
-    for idx in 0..known.len() {
-        let name = chord_name(known[idx])
-        let ts = size * 0.48 * std.num.min(1.0, 2.6 / name.len().to_f32())
-        p.write_mid(mut v, "kc$idx", name, x + idx.to_f32() * (size + 5.0) + r, cy - ts * 0.34, size, ts, .Chalk, c_chalk_yellow())
-    }
-    if more > 0 {
-        let mx = x + known.len().to_f32() * (size + 5.0) + 4.0
-        let _ = p.write(mut v, "kmore", "+$more", mx, y + 8.0, 40.0, 15.5, .Chalk, c_chalk_yellow())
-    }
-}
-
-/// The start screen: the menu is chalked on the club's board, tilted at -1.72°
-/// with the wooden frame. The first sound the player makes gets an answer on the note below it.
+/// The start screen. The board says what today is about and has four ways on. Everything else is in the room beside it,
+/// and can be pressed there. The first sound the player makes gets an answer on the note below.
 pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
     if a.daily.day_over { draw_day_over(a, mut v); return }
     v.stack("studio", ui.Box { h: .Fill }) { mut v =>
+        room_things(a, mut v)
         // Under the board, because its padding would swallow the clicks.
         paper_foot(mut v, a.lands(0), .End) { mut v => listening_note(a, mut v) }
         board_page(mut v) { mut v, p =>
             let _ = p.write(mut v, "title", "Blunder", 2.0, 26.0, 286.0, 74.0, .Chalk, c_chalk())
             p.instrument_doodle(mut v, a.instrument, 294.0, 6.0)
-            // A day with a warm-up has a line more, and the motto makes room for it.
-            let full = a.progress.plan.parts.len() > 3
-            let up: f32 = if full { 26.0 } else { 0.0 }
-            if !full { let _ = p.write(mut v, "motto", "Play, get it wrong, play it again.", 2.0, 108.0, BOARD_W, 17.0, .Chalk, c_chalk_dim()) }
-            p.press(mut v, "inst-guitar", "Guitar", 2.0, 134.0 - up, 19.0, .Chalk, if a.instrument == .Guitar { c_chalk() } else { c_chalk_dim() }, a.instrument == .Guitar, .SetInstrument(.Guitar))
-            let _ = p.write(mut v, "inst-dot", "·", 78.0, 134.0 - up, 18.0, 19.0, .Chalk, c_chalk_dim())
-            p.press(mut v, "inst-uke", "Ukulele", 96.0, 134.0 - up, 19.0, .Chalk, if a.instrument == .HighG { c_chalk() } else { c_chalk_dim() }, a.instrument == .HighG, .SetInstrument(.HighG))
+            let _ = p.write(mut v, "motto", "Play, get it wrong, play it again.", 2.0, 108.0, BOARD_W, 17.0, .Chalk, c_chalk_dim())
             let over = !a.progress.plan.parts.is_empty() && a.part_left() is .None
             let begun = false
             for part in a.progress.plan.parts { if part.done { begun = true } }
-            let tw = p.write(mut v, "today", "Today", 2.0, 166.0 - up, 130.0, 27.0, .Chalk, c_chalk_yellow())
-            let _ = p.write(mut v, "day", "day ${a.progress.day_number(a.daily.today)}", tw + 12.0, 174.0 - up, 90.0, 16.0, .Marker, c_chalk_dim())
+            let tw = p.write(mut v, "today", "Today", 2.0, 152.0, 150.0, 34.0, .Chalk, c_chalk_yellow())
+            let _ = p.write(mut v, "day", "day ${a.progress.day_number(a.daily.today)}", tw + 13.0, 164.0, 80.0, 16.0, .Marker, c_chalk_dim())
             let daily_lbl = if over { "all done →" } else if begun { "carry on →" } else { "start →" }
-            let daily_w = line_width(mut v, daily_lbl, 24.5, .Chalk)
-            p.press(mut v, "daily", daily_lbl, BOARD_W - daily_w - 4.0, 167.0 - up, 24.5, .Chalk, c_chalk_yellow(), false, .StartDaily)
-            let y = 210.0f32 - up
+            let daily_w = line_width(mut v, daily_lbl, 29.0, .Chalk)
+            p.press(mut v, "daily", daily_lbl, BOARD_W - daily_w - 6.0, 155.0, 29.0, .Chalk, c_chalk_yellow(), false, .StartDaily)
             let parts = a.progress.plan.parts
+            let y: f32 = 206.0
             for i in 0..parts.len() {
                 let part = parts[i]
                 p.tick_box(mut v, "tick$i", 4.0, y + 1.0, part.well, part.done)
-                let label = part_words(a, part)
-                let col = if part.done { c_chalk_dim() } else { c_chalk() }
-                let lw = p.write(mut v, "part$i", label, 33.0, y + 3.0, BOARD_W - 36.0, 18.5, .Chalk, col)
+                let lw = p.write(mut v, "part$i", part_words(a, part), 34.0, y + 2.0, BOARD_W - 38.0, 20.0, .Chalk, if part.done { c_chalk_dim() } else { c_chalk() })
                 if part.done {
                     p.draw(mut v, "strike$i") { mut m =>
-                        m.bow(32.0, y + 10.5, 32.0 + lw * 0.5, y + 8.5, 34.0 + lw, y + 9.5, 1.7, c_chalk_dim().with_alpha(0.78))
+                        m.bow(33.0, y + 10.5, 33.0 + lw * 0.5, y + 8.5, 35.0 + lw, y + 9.5, 1.7, c_chalk_dim().with_alpha(0.78))
                     }
                 }
-                y += std.num.min(27.0, 108.0 / parts.len().to_f32())
+                y += std.num.min(32.0, 128.0 / parts.len().to_f32())
             }
-            y += 8.0
-            p.rule(mut v, "opening", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))
-            y += 16.0
-            p.press(mut v, "tune", "Tune up", 2.0, y, 25.5, .Chalk, c_chalk(), false, .Open(.Tune))
-            p.press(mut v, "rhythm", "Rhythm", 176.0, y, 25.5, .Chalk, c_chalk(), false, .Open(.Rhythm(a.next_rhythm())))
-            y += 38.0
-            p.press(mut v, "chords", "Chords", 2.0, y, 25.5, .Chalk, c_chalk(), false, .SetTab(.Chords))
-            p.press(mut v, "songs", "Songs", 176.0, y, 25.5, .Chalk, c_chalk(), false, .SetTab(.Songs))
-            y += 38.0
-            p.press(mut v, "study", "Changes", 2.0, y, 25.5, .Chalk, c_chalk(), false, .StudyChange)
-            p.press(mut v, "jam", "Jam", 176.0, y, 25.5, .Chalk, c_chalk(), false, .Go(.Jam))
-            y += 36.0
-            p.rule(mut v, "shelf", 0.0, y, BOARD_W, c_chalk().with_alpha(0.55))
-            y += 15.0
-            p.press(mut v, "takes", "recordings", 2.0, y, 19.0, .Chalk, c_chalk_blue(), false, .SetTab(.Takes))
-            p.press(mut v, "diary", "diary", 114.0, y, 19.0, .Chalk, c_chalk_blue(), false, .SetTab(.Diary))
-            p.press(mut v, "path", "path", 178.0, y, 19.0, .Chalk, c_chalk_blue(), false, .SetTab(.Path))
-            p.press(mut v, "club", if a.progress.club_off { "music off" } else { "music on" }, 236.0, y, 19.0, .Chalk, if a.progress.club_off { c_chalk_dim() } else { c_chalk_blue() }, false, .ToggleClub)
-            y += 34.0
-            known_chords_page(a, p, mut v, y)
+            p.rule(mut v, "opening", 0.0, 348.0, BOARD_W, c_chalk().with_alpha(0.55))
+            p.press(mut v, "tune", "Tune up", 2.0, 374.0, 29.0, .Chalk, c_chalk(), false, .Open(.Tune))
+            p.press(mut v, "songs", "Songs", 188.0, 374.0, 29.0, .Chalk, c_chalk(), false, .SetTab(.Songs))
+            p.press(mut v, "skills", "Skills", 2.0, 422.0, 29.0, .Chalk, c_chalk(), false, .SetTab(.Skills))
+            p.press(mut v, "jam", "Jam", 188.0, 422.0, 29.0, .Chalk, c_chalk(), false, .Go(.Jam))
+            p.press(mut v, "diary", "diary", 2.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .SetTab(.Diary))
+            p.press(mut v, "takes", "recordings", 74.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .SetTab(.Takes))
+            p.press(mut v, "other", a.instrument.other().name(), 188.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .SetInstrument(a.instrument.other()))
+            p.press(mut v, "club", if a.progress.club_off { "music off" } else { "music on" }, 274.0, 480.0, 18.0, .Chalk, if a.progress.club_off { c_chalk_dim() } else { c_chalk_blue() }, false, .ToggleClub)
         }
     }
 }
 
-priv fn menu_line(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
-    v.row("$key-line", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center }) { mut v => chalk_btn(mut v, key, label, 26.0, c_chalk(), move msg) }
+/// What can be pressed in the room itself. The places are measured on native/board.png, 1400 wide. Each of them is also
+/// written on the board, so nobody has to find them.
+priv fn room_things(a: App, mut v: ui.View<Msg>) {
+    room_thing(mut v, "wall", "Take the ${a.instrument.other().name()}", 1152.0, if a.instrument == .Guitar { 145.0 } else { 152.0 }, 116.0, if a.instrument == .Guitar { 200.0 } else { 270.0 }, .SetInstrument(a.instrument.other()))
+    room_thing(mut v, "table", "Songs", 562.0, 575.0, 150.0, 170.0, .SetTab(.Songs))
+    room_thing(mut v, "recorder", "Recordings", 848.0, 852.0, 96.0, 100.0, .SetTab(.Takes))
+    room_thing(mut v, "amp", "Jam", 1312.0, 615.0, 150.0, 130.0, .Go(.Jam))
+    room_thing(mut v, "headstock", "Tune up", 778.0, 78.0, 150.0, 150.0, .Open(.Tune))
+}
+
+/// A thing in the picture that takes the player somewhere. A paper tag says where, under the pointer.
+priv fn room_thing(mut v: ui.View<Msg>, key: str, words: str, x: f32, y: f32, w: f32, h: f32, move msg: Msg) {
+    on_spot(mut v, key, x, y, w, h) { mut v, s =>
+        v.stack("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(msg.clone())
+            // Out of sight, but it's what VoiceOver calls it.
+            say(mut v, "name", words, 1.0, ui.FACE_REGULAR, c_ink().with_alpha(0.0))
+            if v.hover_within(v.scope_id()) {
+                let wide = line_width(mut v, words, 20.0, .Marker) + 34.0
+                sheet(mut v, "tag", 0, Sheet { w: wide, h: 42.0, g: std.num.max(s, 0.8), seed: 91, lean: -2.0, bend: 0.4 }, .None) { mut v, p => p.write_mid(mut v, "t", words, wide * 0.5, 14.0, wide, 20.0, .Marker, c_ink()) }
+            }
+        }
+    }
 }
 
 /// What Blunder hears, or why it can't hear anything.

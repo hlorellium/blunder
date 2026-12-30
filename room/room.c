@@ -80,6 +80,8 @@ static int solid(const Prim*p,V o,V d,float far_,float*T,V*N);
 static float roundbox(V p,V h,float r){ float x=fabsf(p.x)-h.x+r,y=fabsf(p.y)-h.y+r,z=fabsf(p.z)-h.z+r; float X=fmaxf(x,0),Y=fmaxf(y,0),Z=fmaxf(z,0); return sqrtf(X*X+Y*Y+Z*Z)+fminf(fmaxf(x,fmaxf(y,z)),0)-r; }
 static float limb(V p,V a,V b,float r0,float r1){ V q=sub(p,a),e=sub(b,a); float t=clampf(dot(q,e)/dot(e,e),0,1); V k=sub(q,mul(e,t)); return sqrtf(dot(k,k))-mixf(r0,r1,t); }
 static float melt(float a,float b,float k){ float h=fmaxf(k-fabsf(a-b),0)/k; return fminf(a,b)-h*h*k*.25f; }
+#define UKE .62f
+static int UKULELE;                                    // whether that hangs on the wall instead of the guitar
 static float shape(int kind,V p,int*part){
     float d=1e9f,e; *part=0;
     #define PART(E,N) e=(E); if (e<d) { d=e; *part=N; }
@@ -199,6 +201,7 @@ static float shape(int kind,V p,int*part){
         PART(roundbox(sub(g,v(0,.80f,.032f)),v(.046f,.032f,.022f),.006f),1)                            // wooden wall mount
         return d*.75f;
     }
+    if (kind==15) return shape(12,mul(p,1/UKE),part)*UKE;    // a ukulele is a small one, with a tie of its own colours
     if (kind==13) {                                   // 3D round wooden wall clock (turned bezel, recessed cream dial, brass pin, hands)
         V q=v(p.x,p.y-.17f,p.z);
         float R=hypotf(q.x,q.y);
@@ -254,6 +257,9 @@ static V dyed(int kind,int part,V p){                  // their colours
     if (kind==11) { static const unsigned c[]={0xc96844,0xd67752,0x4a3126,0x5a944a,0x73ac59}; return hex(c[part]); }
     if (kind==12) { static const unsigned c[]={0xe69b48,0x7c3e26,0x2e1a18,0xf2dfba,0x4a261e}; V k=hex(c[part]);
         if (part==4 && p.y>.54f && p.y<1.10f) { float fr=fract((p.y-.54f)/.048f); if (fr<.09f) k=hex(0xd8c494); }
+        return k; }
+    if (kind==15) { static const unsigned c[]={0xb8623a,0x6e3422,0x2e1a18,0xf2dfba,0x4a261e}; V k=hex(c[part]);
+        if (part==4 && p.y>.54f*UKE && p.y<1.10f*UKE) { float fr=fract((p.y/UKE-.54f)/.066f); if (fr<.11f) k=hex(0xd8c494); }
         return k; }
     if (kind==13) {
         if (part==1) { float qy=p.y-.17f; float a=atan2f(p.x,qy), R=hypotf(p.x,qy)/.132f; if (fabsf(fract(a/6.2832f*12+.5f)-.5f)<.06f && R>.74f && R<.90f) return hex(0x4a3a36); return hex(0xf8f0dc); }
@@ -464,6 +470,7 @@ static void* work(void*arg){
 int main(int argc,char**argv){
     if (argc<2) { for (int i=0;i<STATION_COUNT;i++) puts(stations[i].name); return 0; }
     if (argc>2) AT=atoi(argv[2]);
+    UKULELE=argc>3;                                   // then only the patch of the wall is written
     // window frames, back wall
     for (int i=0;i<3;i++) box(20,v(.60f+i*.585f,.95f,4.93f),v(.655f+i*.585f,2.80f,5.02f),0,0xf3ead2,0);
     float hy[4]={.92f,1.62f,2.22f,2.76f}; for (int i=0;i<4;i++) box(20,v(.60f,hy[i],4.94f),v(1.82f,hy[i]+(i==0||i==3?.06f:.035f),5.01f),0,0xf3ead2,0);
@@ -538,7 +545,8 @@ int main(int argc,char**argv){
       for (int i=0;i<4;i++) { V l=turned(b,ba,(i&1)?.29f:-.29f,0,(i&2)?.12f:-.12f); bar(48,v(l.x,.01f,l.z),v(l.x,.46f,l.z),.017f,0x582c22); } }
 
     // Sunlit back-right corner: true 3D acoustic wall guitar + lush 3D potted ficus on a wooden plant stand
-    onTop(62,12,v(2.24f,1.48f,4.88f),v(.24f,.66f,.08f),0);                                            // 3D wall-mounted acoustic guitar
+    if (UKULELE) onTop(62,15,v(2.24f,1.74f,4.90f),v(.24f*UKE,.66f*UKE,.08f*UKE),0);
+    else onTop(62,12,v(2.24f,1.48f,4.88f),v(.24f,.66f,.08f),0);                                            // 3D wall-mounted acoustic guitar
     { V ps=v(2.22f,0,4.52f);
       bar(136,v(ps.x,0.22f,ps.z),v(ps.x,.25f,ps.z),.145f,0x9e5e38);                                   // round wooden plant stand top
       for (int i=0;i<3;i++) { float a=i*2.0944f+.4f; bar(136,v(ps.x+cosf(a)*.12f,.01f,ps.z+sinf(a)*.12f),v(ps.x+cosf(a)*.09f,.23f,ps.z+sinf(a)*.09f),.014f,0x824828); }
@@ -608,7 +616,7 @@ int main(int argc,char**argv){
         C[q*3]=e; }
     // smooth the contact shade inside each object
     float*T=malloc(n*4); int br=(int)(W/1080.f*9*SS); for (int pass=0;pass<4;pass++) { int st=pass%2?w:1; for (int j=0;j<hh;j++) for (int i=0;i<w;i++) { int q=j*w+i; float s=0,c=0; for (int a=-br;a<=br;a+=2) { int x=st==1?i+a:i,y=st==1?j:j+a; if (x<0||y<0||x>=w||y>=hh) continue; int m=y*w+x; if (ID[m]!=ID[q]||dot(N_[m],N_[q])<.8f) continue; s+=C[m*3+1]; c++; } T[q]=s/fmaxf(c,1); } for (size_t q=0;q<n;q++) C[q*3+1]=T[q]; }
-    FILE*f=fopen(argc>1?argv[1]:"room.bmp","wb"); int OH=H*4,row=(W*3+3)/4*4; unsigned sz=54+row*OH; unsigned char hd[54]={'B','M'}; *(unsigned*)(hd+2)=sz;*(unsigned*)(hd+10)=54;*(unsigned*)(hd+14)=40;*(int*)(hd+18)=W;*(int*)(hd+22)=OH;*(short*)(hd+26)=1;*(short*)(hd+28)=24; fwrite(hd,1,54,f);
-    unsigned char*ln=calloc(1,row); float*lay[4]={A,B,C,D}; for (int J=OH-1;J>=0;J--) { float*S=lay[J/H]; int j=J%H; for (int i=0;i<W;i++) for (int c=0;c<3;c++) { float s=0; for (int a=0;a<SS;a++) for (int b=0;b<SS;b++) s+=S[((j*SS+a)*(size_t)w+i*SS+b)*3+c]; ln[i*3+2-c]=(unsigned char)(clampf(s/(SS*SS),0,1)*255+.5f); } fwrite(ln,1,row,f); }
+    FILE*f=fopen(argc>1?argv[1]:"room.bmp","wb"); int px=UKULELE?wallPatch[0]*W/2160:0, py=UKULELE?wallPatch[1]*W/2160:0, PW=UKULELE?wallPatch[2]*W/2160:W, PH=UKULELE?wallPatch[3]*W/2160:H; int OH=PH*4,row=(PW*3+3)/4*4; unsigned sz=54+row*OH; unsigned char hd[54]={'B','M'}; *(unsigned*)(hd+2)=sz;*(unsigned*)(hd+10)=54;*(unsigned*)(hd+14)=40;*(int*)(hd+18)=PW;*(int*)(hd+22)=OH;*(short*)(hd+26)=1;*(short*)(hd+28)=24; fwrite(hd,1,54,f);
+    unsigned char*ln=calloc(1,row); float*lay[4]={A,B,C,D}; for (int J=OH-1;J>=0;J--) { float*S=lay[J/PH]; int j=J%PH+py; for (int i=0;i<PW;i++) for (int c=0;c<3;c++) { float s=0; for (int a=0;a<SS;a++) for (int b=0;b<SS;b++) s+=S[((j*SS+a)*(size_t)w+(i+px)*SS+b)*3+c]; ln[i*3+2-c]=(unsigned char)(clampf(s/(SS*SS),0,1)*255+.5f); } fwrite(ln,1,row,f); }
     fclose(f); return 0;
 }

@@ -226,6 +226,7 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
     _walking=near>0 && near<1;
 }
 
+- (void)hangUkulele:(BOOL)ukulele { [_scene hangUkulele:ukulele]; }
 - (BOOL)has:(int)corner { return [_scene has:corner]; }
 
 - (void)useLayout:(const BLLayout *)layout {
@@ -502,6 +503,7 @@ int32_t blunder_neck_show(uint64_t host, const float *frame, size_t n, const flo
         }
         [view walkTo:corner near:near];          // first: across a cut the guitar is just put there
         [view useLayout:strings==4 ? &concert : &guitar];
+        [view hangUkulele:strings==6];
         [view chooseCamera:mode full:full reset:reset];
         int picked=[view updatePose:pose pulse:pulse phase:phase stroke:stroke hand:hand frets:shapes
                             fingers:fingers tint:tint energy:energy];

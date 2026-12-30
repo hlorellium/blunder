@@ -88,12 +88,13 @@ pub fn paper_ways(a: App, mut v: ui.View<Msg>, well: bool) {
 /// One step back. From a song's pages that is its board, if it has one.
 pub fn App.way_back(a: App) -> (str, Msg) {
     if a.screen == .Check { return ("← Recordings", .ShowList) }
-    if a.screen == .Reading { return ("← Songs", .SetTab(.Songs)) }
+    if a.screen == .Reading && !(a.place is .Skills) && !(a.place is .Path) { return ("← Songs", .SetTab(.Songs)) }
     if a.daily.active { return ("← Studio", .Go(.Home)) }
     if a.screen != .Song {
         return match a.place {
             .Studio => ("← Studio", .Go(.Home))
-            .Chords => ("← Chords", .SetTab(.Chords))
+            .Skills => ("← Skills", .SetTab(.Skills))
+            .Path => ("← Path", .SetTab(.Path))
             .Song(slug) => ("← Song", .Open(.Song(slug.clone(), false)))
         }
     }
@@ -136,7 +137,6 @@ priv fn draw_screen(a: App, mut v: ui.View<Msg>) {
         .Board => {}
     }
     if a.screen == .Home && a.home_tab == .Studio { draw_studio(a, mut v); return }
-    if a.on_shelf() { draw_shelf(a, mut v); return }
     if a.paged() { draw_panels(a, mut v); return }
     if a.screen == .Learn { draw_learn(a, mut v); return }
     if a.screen == .Change { draw_watch(a, mut v); return }

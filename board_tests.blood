@@ -6,12 +6,15 @@ test "the chalk has grain where there is writing, and nowhere else" {
     provide { std.sys.Host, Sound, Network } {
         let a = quiet_app()
         assert a.chalk_marks()[0] == BOARD_H
-        a.update(.SetTab(.Chords), 0.0)
-        assert a.chalk_marks()[0] == BOARD_H
-        // Recordings have no board yet.
+        // Skills lie on the table, and recordings by the tape recorder.
+        a.update(.SetTab(.Skills), 0.0)
+        a.arrive()
+        assert a.chalk_marks()[0] == 0.0
         a.update(.SetTab(.Takes), 0.0)
+        a.arrive()
         assert a.chalk_marks()[0] == 0.0
         a.open(.Tune)
+        a.arrive()
         assert a.chalk_marks()[0] == BOARD_H
         // Only the name is on the board, and the note below it is paper.
         a.open(.Learn(0))

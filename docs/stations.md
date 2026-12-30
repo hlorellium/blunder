@@ -57,6 +57,16 @@ If one of these steps isn't enough, change how places work instead of adding an 
 - **No control without a job.** If it looks as if it can be pressed, it can.
 - **The way back is always written down**, and Esc does the same.
 
+## The table's tabs, and the room on Home
+
+- Everything to look through is on the club table, under one row of tabs: Songs, Skills, Path, Diary (`table_top` in
+  `table.blood`). The way back and Guitar · Ukulele are in that row and nowhere else. A tab is a `HomeTab`; Skills has five
+  decks (`Deck` in `skills_view.blood`).
+- On Home, things in the picture can be pressed (`room_things` in `home_view.blood`) and a paper tag says what they do.
+  Whatever they do is also written on the board, so nobody has to find them.
+- The instrument on the wall is the one the player isn't holding. Only that patch of the board's picture is swapped:
+  `wallPatch` in `room/stations.h`, `native/wall.png`, `sh room/build.sh wall`. Render it again when the wall or its light changes.
+
 ## Looking at one
 
     sh tools/look.sh build/look jam recordings

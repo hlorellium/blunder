@@ -1,8 +1,5 @@
-/// What there is to pick up: a song is a sheet of music, a chord is a card. The cards lie by the board, which says
-/// what is there. The sheets lie on the club table (table.blood).
+/// What there is to pick up from the club table (table.blood): a song is a sheet of music, a chord is a card.
 namespace blunder
-
-pub fn App.on_shelf(a: App) -> bool { a.screen == .Home && (a.home_tab == .Songs || a.home_tab == .Chords) }
 
 /// How many of a song's chords the player knows, and how many there are.
 pub fn App.ready(a: App, song: Song) -> (u64, u64) {
@@ -18,49 +15,6 @@ pub fn App.my_chords(a: App) -> Vec<u64> {
     for s in a.path() { if s is .Learn(c) { if !out.contains(c) { out.push(c) } } }
     for c in a.chord_list() { if a.did(.Learn(c)) && !out.contains(c) { out.push(c) } }
     out
-}
-
-pub fn draw_shelf(a: App, mut v: ui.View<Msg>) {
-    let (w, h) = (v.width(), v.height())
-    let (x, _, k) = board_place(w, h)
-    let g = grown(w, h)
-    let left = x + (BOARD_W + 42.0) * k
-    let room = w - left - 26.0 * g
-    // With many songs the path is long, so it's worked out once.
-    let mine = a.my_chords()
-    v.stack("shelf", ui.Box { h: .Fill }) { mut v =>
-        v.row("papers", ui.Box { h: .Fill, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.scroll("pile", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-                v.spacer("above", .Hug, .Fixed { pt: 40.0 * g })
-                chord_cards(a, mut v, if a.all_chords { a.chord_list() } else { mine.clone() }, room, g)
-                v.spacer("below", .Hug, .Fixed { pt: 30.0 * g })
-            }
-        }
-        on_board(mut v) { mut v =>
-            v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }) { mut v => chalk_btn(mut v, "back", "← blunder", 19.0, c_chalk(), .Go(.Home)) }
-            chords_board(a, mut v, mine.len())
-        }
-    }
-    v.key(.Escape, ui.Mods {}, .Go(.Home))
-}
-
-priv fn chords_board(a: App, mut v: ui.View<Msg>, mine: u64) {
-    let n: u64 = 0
-    for c in a.chord_list() { if a.did(.Learn(c)) { n += 1 } }
-    chalk(mut v, "title", "Chords", 66.0, c_chalk())
-    chalk(mut v, "sub", if n == 0 { "Start with the first card." } else if n == 1 { "You know one of them." } else { "You know $n of them." }, 18.0, c_chalk_dim())
-    v.spacer("air", .Hug, .Fixed { pt: 10.0 })
-    chalk_rule(mut v, "r1", 344.0, c_chalk().with_alpha(0.55))
-    song_line(mut v, "inst-guitar", "Guitar", "", a.instrument == .Guitar, .SetInstrument(.Guitar))
-    song_line(mut v, "inst-uke", "Ukulele", "", a.instrument == .HighG, .SetInstrument(.HighG))
-    chalk_rule(mut v, "r1b", 344.0, c_chalk().with_alpha(0.55))
-    song_line(mut v, "mine", if a.songs.is_empty() { "To start with" } else { "For my songs" }, "$mine", !a.all_chords, .AllChords(false))
-    song_line(mut v, "all", "All of them", "${a.chord_list().len()}", a.all_chords, .AllChords(true))
-    if a.instrument == .Guitar {
-        chalk_rule(mut v, "r2", 344.0, c_chalk().with_alpha(0.55))
-        song_line(mut v, "easy", "Easy shapes", "", a.easy, .SetEasy(true))
-        song_line(mut v, "full", "Full shapes", "", !a.easy, .SetEasy(false))
-    }
 }
 
 /// How a sheet lies: a little askew, each its own way.
@@ -176,23 +130,15 @@ priv fn opening(a: App, mut v: ui.View<Msg>, p: Page, song: Song, left: f32, y: 
 }
 
 priv fn chord_cards(a: App, mut v: ui.View<Msg>, all: Vec<u64>, room: f32, g: f32) {
-    let gap = 18.0 * g
-    let columns = std.num.clamp(((room + gap) / (150.0 * g + gap)).to_u64(), 1, 6)
-    let w = (room - gap * (columns - 1).to_f32()) / columns.to_f32()
     let next: Option<u64> = .None
     for c in all { if next is .None && !a.did(.Learn(c)) { next = .Some(c) } }
-    for r in 0..(all.len() + columns - 1) / columns {
-        v.row_ix(r, ui.Box { w: .Hug, gap }) { mut v =>
-            for c in 0..columns { if r * columns + c < all.len() { chord_card(a, mut v, all[r * columns + c], r * columns + c, w, g, next) } }
-        }
-        v.spacer("s$r", .Hug, .Fixed { pt: gap })
-    }
+    card_rows(mut v, all.len(), 150.0, room, g) { mut v, i, w => chord_card(a, mut v, all[i], i, w, g, next) }
 }
 
 priv fn chord_card(a: App, mut v: ui.View<Msg>, ix: u64, nth: u64, w: f32, g: f32, next: Option<u64>) {
     let c = shape_for(a.instrument, ix, a.easy)
     let n = c.fingers_used()
-    let k = Sheet { w: w / g, h: 214.0, g, seed: 101 + ix, stock: .Card(.Cream), lean: askew(nth) }
+    let k = Sheet { w: w / g, h: 214.0, g, seed: 101 + ix, stock: .Card(.Cream), lean: askew(nth), lands: a.lands(1 + nth) }
     sheet(mut v, "chord", ix, k, .Some(.Open(.Learn(ix)))) { mut v, p =>
         let end = k.w - 13.0
         if a.did(.Learn(ix)) { p.draw(mut v, "star") { mut m => m.star(k.w - 26.0, 28.0, 11.0) }; end -= 28.0 }
@@ -201,7 +147,6 @@ priv fn chord_card(a: App, mut v: ui.View<Msg>, ix: u64, nth: u64, w: f32, g: f3
         p.chord(mut v, c, k.w * 0.5, 56.0, std.num.min(118.0, k.w - 40.0))
         let how = if has_easy_for(a.instrument, ix) && a.easy { "easy, ${fingers_words(n)}" } else { fingers_words(n) }
         let _ = p.write(mut v, "f", how, 16.0, 188.0, k.w - 32.0, 15.5, .Pencil, c_ink_dim())
-        p.hang(mut v, k.seed)
     }
 }
 
