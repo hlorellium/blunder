@@ -750,18 +750,46 @@ fragment float4 haloDown(V v [[stage_in]], constant U &u [[buffer(0)]], texture2
     return float4(s*.25,1);
 }
 
-float3 tidy(texture2d<float> t, float2 uv, float2 px) {      // FXAA, the short version
+float3 tidy(texture2d<float> t, float2 uv, float2 px) {      // FXAA 3.11 quality (long-edge span search for strings & ink)
     float3 L(.3,.59,.11), m=t.sample(smooth,uv).rgb;
-    float a=dot(t.sample(smooth,uv+px*float2(-1,-1)).rgb,L), b=dot(t.sample(smooth,uv+px*float2(1,-1)).rgb,L);
-    float c=dot(t.sample(smooth,uv+px*float2(-1,1)).rgb,L), d=dot(t.sample(smooth,uv+px).rgb,L), l=dot(m,L);
-    float lo=min(l,min(min(a,b),min(c,d))), hi=max(l,max(max(a,b),max(c,d)));
-    if (hi-lo<.06) return m;
-    float2 dir=float2(-((a+b)-(c+d)),(a+c)-(b+d));
-    dir=clamp(dir/(min(abs(dir.x),abs(dir.y))+max((a+b+c+d)*.03,.008)),-6.,6.)*px;
-    float3 A=.5*(t.sample(smooth,uv-dir/6).rgb+t.sample(smooth,uv+dir/6).rgb);
-    float3 B=A*.5+.25*(t.sample(smooth,uv-dir*.5).rgb+t.sample(smooth,uv+dir*.5).rgb);
-    float lb=dot(B,L);
-    return lb<lo || lb>hi ? A : B;
+    float lM=dot(m,L);
+    float lN=dot(t.sample(smooth,uv+float2(0,-px.y)).rgb,L), lS=dot(t.sample(smooth,uv+float2(0,px.y)).rgb,L);
+    float lW=dot(t.sample(smooth,uv+float2(-px.x,0)).rgb,L), lE=dot(t.sample(smooth,uv+float2(px.x,0)).rgb,L);
+    float lo=min(lM,min(min(lN,lS),min(lW,lE))), hi=max(lM,max(max(lN,lS),max(lW,lE))), range=hi-lo;
+    if (range<max(.0312,.125*hi)) return m;
+    float lNW=dot(t.sample(smooth,uv+float2(-px.x,-px.y)).rgb,L), lNE=dot(t.sample(smooth,uv+float2(px.x,-px.y)).rgb,L);
+    float lSW=dot(t.sample(smooth,uv+float2(-px.x,px.y)).rgb,L), lSE=dot(t.sample(smooth,uv+float2(px.x,px.y)).rgb,L);
+    float lNS=lN+lS, lWE=lW+lE;
+    float edgeH=abs(-2*lW+lNW+lSW)+abs(-2*lM+lNS)*2+abs(-2*lE+lNE+lSE);
+    float edgeV=abs(-2*lN+lNW+lNE)+abs(-2*lM+lWE)*2+abs(-2*lS+lSW+lSE);
+    bool horiz=edgeH>=edgeV;
+    float l1=horiz ? lN : lW, l2=horiz ? lS : lE;
+    float g1=abs(l1-lM), g2=abs(l2-lM);
+    float stepLen=horiz ? px.y : px.x;
+    float lLocal=g1>=g2 ? .5*(l1+lM) : .5*(l2+lM), gScaled=.25*max(g1,g2);
+    if (g1>=g2) stepLen=-stepLen;
+    float2 cur=uv;
+    if (horiz) cur.y+=stepLen*.5; else cur.x+=stepLen*.5;
+    float2 off=horiz ? float2(px.x,0) : float2(0,px.y);
+    float2 uv1=cur-off, uv2=cur+off;
+    float e1=dot(t.sample(smooth,uv1).rgb,L)-lLocal, e2=dot(t.sample(smooth,uv2).rgb,L)-lLocal;
+    bool d1=abs(e1)>=gScaled, d2=abs(e2)>=gScaled;
+    const float qStep[]={1.,1.5,2.,2.,2.,4.,8.};
+    for (int i=0;i<7 && (!d1 || !d2);i++) {
+        if (!d1) { uv1-=off*qStep[i]; e1=dot(t.sample(smooth,uv1).rgb,L)-lLocal; d1=abs(e1)>=gScaled; }
+        if (!d2) { uv2+=off*qStep[i]; e2=dot(t.sample(smooth,uv2).rgb,L)-lLocal; d2=abs(e2)>=gScaled; }
+    }
+    float dist1=horiz ? uv.x-uv1.x : uv.y-uv1.y, dist2=horiz ? uv2.x-uv.x : uv2.y-uv.y;
+    bool near1=dist1<dist2;
+    float distMin=min(dist1,dist2), span=max(dist1+dist2,1e-5);
+    float edgeOff=.5-distMin/span;
+    bool goodSpan=((near1 ? e1 : e2)<0.)!=(lM<lLocal);
+    float sub=saturate(abs((2*(lNS+lWE)+lNW+lNE+lSW+lSE)/12.-lM)/range);
+    sub=sub*sub*(3-2*sub); sub=sub*sub*.75;
+    float finalOff=max(goodSpan ? edgeOff : 0.,sub);
+    float2 finalUv=uv;
+    if (horiz) finalUv.y+=finalOff*stepLen; else finalUv.x+=finalOff*stepLen;
+    return t.sample(smooth,finalUv).rgb;
 }
 
 // Like a frame of film: light spreads a little, darks go a touch cool, brights warm, corners fall off.
