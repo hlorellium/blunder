@@ -16,7 +16,7 @@ rsync -a --delete --include='*.blood' --exclude='*' web/ "$stage/web/"
 printf 'Workspace { members: ["app", "web"] }\n' > "$stage/workspace.blood"
 [ ! -f web/package.lock ] || cp web/package.lock "$stage/package.lock"
 if [ "${1:-}" = check ]; then cd "$stage" && exec "$blood" check web; fi
-(cd "$stage" && "$blood" build web --release --opt z --lto full --emit cdylib --target wasm32-unknown-unknown -o surface.wasm)
+(cd "$stage" && "$blood" build web --release --opt 3 --lto full --emit cdylib --target wasm32-unknown-unknown -o surface.wasm)
 [ -f web/package.lock ] || [ ! -f "$stage/package.lock" ] || cp "$stage/package.lock" web/package.lock
 # The guitar, the hand and the look, from the Mac's own (needs `brew install glslang spirv-cross webp` too).
 models=build/models/web

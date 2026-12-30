@@ -41,6 +41,14 @@ const COPY = `#version 300 es
 precision highp float;
 uniform sampler2D from_; in vec2 uv_; out vec4 ink_;
 void main() { ink_ = textureLod(from_, uv_, 0.); }`
+// 1-tap UV-folded corner settle zoom (matches settled() in scene.metal without rerunning 48-tap blur + halo + finish).
+const SETTLE_COPY = `#version 300 es
+precision highp float;
+uniform sampler2D from_; uniform vec2 step_; in vec2 uv_; out vec4 ink_;
+void main() {
+  vec2 p = abs(vec2(.5) + (uv_ - .5) / max(.5, 1. - step_.x));
+  ink_ = textureLod(from_, 1. - abs(1. - p), 0.);
+}`
 
 // To neck_view.h, 0 is long ago, as on a Mac that has been on for a while. A page's own clock starts at 0.
 const seconds = () => 1000 + performance.now() / 1000
@@ -237,7 +245,7 @@ export async function openRoom(canvas, over) {
     if (v?.w === w && v.h === h) return v
     if (v) {
       for (const t of v.surface) { t.depthTexture.dispose(); t.dispose() }
-      for (const t of [...v.trail, v.picture, v.small, v.across, v.blur, v.halo, v.out]) if (t) gl.deleteTexture(t.texture)
+      for (const t of [...v.trail, v.picture, v.small, v.across, v.blur, v.halo, v.corner, v.out]) if (t) gl.deleteTexture(t.texture)
     }
     const surface = [0, 1].map(() => new WebGLRenderTarget(w, h, { type: HalfFloatType, minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false, depthTexture: new DepthTexture(w, h, FloatType) }))
     v = views[i] = { w, h, surface, flip: 0 }
@@ -247,6 +255,7 @@ export async function openRoom(canvas, over) {
     v.trail = [0, 1].map(() => blank(w >> 1, h >> 1, gl.R16F, gl.NEAREST))
     v.picture = blank(w, h, gl.RGBA16F, gl.LINEAR)
     ;[v.small, v.across, v.blur, v.halo] = [0, 0, 0, 0].map(() => blank(w >> 2, h >> 2, gl.RGBA16F, gl.LINEAR))
+    v.corner = i ? null : blank(w, h, gl.RGBA8, gl.LINEAR)
     v.out = i ? blank(w, h, gl.RGBA8, gl.LINEAR) : null
     x.neck_stale()
     return v
@@ -274,17 +283,18 @@ export async function openRoom(canvas, over) {
   const bytes = x.neck_sizes(1), F = size / 4
   const read = i => {
     const p = shown + i * bytes, f = floats(p, bytes / 4), n = new Int32Array(x.memory.buffer, p, bytes / 4), k = F + 8 + 264 + 14
-    return { frame: new Uint8Array(x.memory.buffer, p, size), res: [f[0], f[1]], pt: [f[2], f[3]], fresh: f[12], elapsed: f[13], from: f[FROM], chalk: f[CHALK], lean: f[LEAN], wipe: f[WIPE], eye: f.subarray(F, F + 8), wire: f.subarray(F + 8, F + 272), pick: f.subarray(F + 272, F + 279),
+    return { frame: new Uint8Array(x.memory.buffer, p, size), res: [f[0], f[1]], pt: [f[2], f[3]], fresh: f[12], elapsed: f[13], from: f[FROM], chalk: f[CHALK], lean: f[LEAN], wipe: f[WIPE], settle: f[SETTLE], eye: f.subarray(F, F + 8), wire: f.subarray(F + 8, F + 272), pick: f.subarray(F + 272, F + 279),
       sleeve: f.subarray(F + 279, F + 286), pickRests: n[k], pickHidden: n[k + 1], hand: n[k + 2], handMoved: n[k + 3], alone: n[k + 4], rests: n[k + 5], shown: n[k + 6], drawn: n[k + 7], left: f[k + 8], width: f[k + 9], seen: f[k + 10] }
   }
   // Places in BLFrame, counted in numbers.
-  const FROM = 90, CHALK = 96, LEAN = 140, WIPE = 142
+  const FROM = 90, CHALK = 96, LEAN = 140, WIPE = 142, SETTLE = 144
+  const ZERO_F32 = new Float32Array([0])
   let shown = 0
   const sceneCur = new Float32Array(286), armCur = new Float32Array(22)
   const sameFloats = (a, b) => { for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false; return true }
 
   // The guitar and the hand, written down as surfaces, then everything up to the glow.
-  function draw(i, p, strings, scale) {
+  function draw(i, p, strings, scale, zeroSettle = false) {
     // The hand first: making room for it can move the memory, and what was read before is gone then.
     if (skins) {
       const skin = skins[i]
@@ -343,6 +353,7 @@ export async function openRoom(canvas, over) {
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(false)
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frame)
     gl.bufferSubData(gl.UNIFORM_BUFFER, 0, p.frame)
+    if (zeroSettle) gl.bufferSubData(gl.UNIFORM_BUFFER, SETTLE * 4, ZERO_F32)
     const share = p.seen > 0 ? Math.min(1, p.seen / p.pt[0]) : 1, at = there ?? room, some = { share }
     if (p.fresh > .5) v.trailClear = 0
     if (p.hand || !v.trailClear || v.trailClear < .25) {
@@ -366,7 +377,7 @@ export async function openRoom(canvas, over) {
 
   const words = over.getContext('2d')
   const desk = x.room(1024)
-  let last = '', emptied = true, resting = null, kept = null, overBox = [0, 0], chalkAt = 0, chalkKey = ''
+  let last = '', emptied = true, resting = null, kept = null, overBox = [0, 0], chalkAt = 0, chalkKey = '', cornerKey = ''
   x.neck_start(seconds())
   // Shaders are only made ready when something is drawn with them, so that happens before the page shows.
   return {
@@ -376,7 +387,7 @@ export async function openRoom(canvas, over) {
       const wide = canvas.clientWidth, high = canvas.clientHeight, scale = Math.min(Math.min(3, devicePixelRatio || 1), Math.sqrt(8.3e6 / Math.max(1, wide * high)))
       const w = Math.round(wide * scale), h = Math.round(high * scale)
       if (w < 8 || h < 8) return -1
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = over.width = w; canvas.height = over.height = h; x.neck_stale(); kept = null; chalkKey = '' }
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = over.width = w; canvas.height = over.height = h; x.neck_stale(); kept = null; chalkKey = ''; cornerKey = '' }
       go(Math.max(0, Math.min(PLACES.length - 1, a.corner)))
       hang(a.strings === 6 ? 1 : 0)
       let to = desk
@@ -397,6 +408,30 @@ export async function openRoom(canvas, over) {
       const same = main.rests && resting && kept && Math.abs(hour - resting[0]) < 1e-3 && Math.abs(paper - resting[1]) < 4e-3
       resting = main.rests ? [hour, paper] : null
       if (same) return picked
+      // Static corners (Table, Tapes): render the 1:1 settled room + paper light ONCE and zoom via a 1-tap shader during
+      // the 0.24s settle animation instead of rerunning 48-tap blur + halo + 4K WebGL->2D drawImage every frame.
+      if (there && main.alone && main.lean >= 1 && !main.hand && main.chalk <= 0 && hit > 1 && muddy > 1) {
+        const ck = `${here}|${w}|${h}|${Math.round(hour * 500)}|${Math.round(paper * 250)}`
+        const v0 = sized(0, main.res[0], main.res[1])
+        if (ck !== cornerKey) {
+          const d = kept = draw(0, main, a.strings, scale, true)
+          pass('finish', v0.corner, [d.v.picture, d.blur, d.at, d.v.halo], d.some)
+          const none = paper <= .01
+          if (!none) {
+            pass('light', null, [d.at], { clear: true, box: [0, 0, w, h] })
+            words.clearRect(0, 0, w, h)
+            words.drawImage(canvas, 0, 0, w, h, 0, 0, w, h)
+            overBox = [w, h]
+          } else if (!emptied) { words.clearRect(0, 0, overBox[0] || w, overBox[1] || h); overBox = [0, 0] }
+          emptied = none
+          cornerKey = ck; chalkKey = ''
+        }
+        gl.bindVertexArray(cover)
+        gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(false)
+        pass('settleCopy', null, [v0.corner], { set: [main.settle, 0] })
+        return picked
+      }
+      cornerKey = ''
       const d = kept = draw(0, main, a.strings, scale)
       // The light that lies over the words is drawn first and lifted onto its own canvas, as a page can't show two pictures from one place.
       const none = main.chalk <= 0 && (paper <= .01 || !main.lean)
@@ -434,7 +469,7 @@ export async function openRoom(canvas, over) {
 function compile(gl) {
   const make = (kind, code) => { const s = gl.createShader(kind); gl.shaderSource(s, code); gl.compileShader(s); return s }
   const vertex = make(gl.VERTEX_SHADER, COVER), all = {}
-  const codes = { ...shaders, blur: { code: BLUR, textures: ['from_'] }, haloBlur: { code: HALO_BLUR, textures: ['from_'] }, copy: { code: COPY, textures: ['from_'] } }
+  const codes = { ...shaders, blur: { code: BLUR, textures: ['from_'] }, haloBlur: { code: HALO_BLUR, textures: ['from_'] }, copy: { code: COPY, textures: ['from_'] }, settleCopy: { code: SETTLE_COPY, textures: ['from_'] } }
   for (const [name, { code }] of Object.entries(codes)) if (name !== 'surface') {
     const program = gl.createProgram(), s = make(gl.FRAGMENT_SHADER, code)
     gl.attachShader(program, vertex); gl.attachShader(program, s); gl.linkProgram(program)
