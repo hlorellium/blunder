@@ -25,8 +25,8 @@ It is one rehearsal for the whole room. Going to another place never starts it a
 
 - **The player comes first.** The club plays only while a page is at rest (`App.at_rest`), and never where Blunder listens
   for good or bad: tuner, chord lessons, changes, reading, the guitar test, and anything that is running. When the player
-  strums it stops in 0.3 seconds, and the strum that stopped it is judged like any other. It comes back after 12 seconds
-  at the board, and on a song's page only when the player is done.
+  strums it stops in 0.3 seconds, and the strum that stopped it is judged like any other. It comes back only when the
+  player is done there. In the menus Blunder doesn't listen, so playing doesn't stop it.
 - **Answer at once.** Nobody waits for the next bar to turn a page. The touch is heard immediately, and the music moves
   within about a second.
 - **A sound comes from the thing, not from the button.** Chalk on the board, paper on the table, metal on the amp.
@@ -71,8 +71,8 @@ without the app.
 
 ## The club and the microphone
 
-The microphone hears the club too. Blunder knows what it sent to the speaker, learns how much of that comes back
-(`Club.outplayed`), and takes only what is clearly louder for the player. With the music about as loud as the guitar, a
+The microphone is open only where something is played (`App.listens`). It hears the club too. Blunder knows what it sent to the speaker, learns how much of that comes back
+(`Club.outplayed`), again each time the microphone is opened, and takes only what is clearly louder for the player. With the music about as loud as the guitar, a
 soft strum can't be told from it.
 
 ## Where this comes from

@@ -126,7 +126,7 @@ pub fn Drill.next(d: Drill) -> u64 { if d.now() == d.a { d.b } else { d.a } }
 /// During chord work the hand shows the prompt, unless the player turns on "Follow me".
 pub fn App.live_hand(a: App) -> Option<u64> {
     if a.band.busy > 0 || a.neck.watching { return .None }
-    if a.screen == .Home || a.screen == .Jam { return a.ear.live.current }
+    if a.screen == .Jam { return a.ear.live.current }
     if !a.neck.follow || !a.neck.hand { return .None }
     if a.screen == .Learn && a.lesson.checking_strings() { return .None }
     // The hand says what to hold, also when that is wrong on purpose.
@@ -146,17 +146,7 @@ pub fn instrument(a: App) -> Instrument {
     match a.screen {
         .Home => {
             g.camera = STUDIO_VIEW
-            g.pulse = volume
-            if a.live_hand() is .Some(ix) {
-                g.hand = a.home_tab == .Studio
-                g.hold(shape_for(kind, ix, a.easy))
-            } else {
-                if a.ear.pitch is .Some(p) {
-                    let (s, cents) = kind.nearest(p)
-                    if cents.abs() <= 50.0 { g.energy[s] = volume }
-                }
-                return g
-            }
+            return g
         }
         .Tuner => {
             g.camera = PEG_VIEW
@@ -309,7 +299,7 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
         g.hold(shape_for(kind, a.jam.chord, a.easy))
     } else if here != .Amp && (!has_surface || a.screen == .Home || a.screen == .Jam) {
         g.camera = STUDIO_VIEW
-        g.hand = g.hand && a.screen == .Home
+        g.hand = false
     }
     if here.no_guitar() { g.camera = AWAY_VIEW; g.hand = false }
     // A preview supplies both endpoints and an exact, pausable clock.

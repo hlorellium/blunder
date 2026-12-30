@@ -172,6 +172,8 @@ pub struct App {
     band: Band
     mic: Mic = .Asking
     mic_check: f32 = 1.0
+    /// Whether the player is being listened to (see `App.listens`).
+    open_ear: bool = false
     /// Reusable microphone read buffer (avoids a 38 KB allocation every 16 ms tick).
     heard_buf: Vec<f32>
     engine: EngineState = EngineState {}
@@ -352,11 +354,6 @@ pub fn App.open(mut a: App, step: Step) {
             a.tuner.reset()
             a.ear.tuning = true
             a.ear.tuner = Tuner {}
-            // Carry an already ringing open string across from the studio.
-            if a.ear.pitch is .Some(p) && a.ear.clarity >= 0.8 {
-                let (_, cents) = a.instrument.nearest(p)
-                if cents.abs() <= 100.0 { a.ear.tuner.pitch = .Some(p) }
-            }
             a.screen = .Tuner
         }
         .Learn(c) => { a.lesson = Lesson.new(c, a.easy, a.ear); a.screen = .Learn }
@@ -1155,10 +1152,35 @@ pub fn App.reset_input(mut a: App) needs { std.sys.Fs, std.sys.Clock } {
     a.mic_check = 1.0
 }
 
+/// Blunder listens only where something is played: tuning, practice, songs, the amp and the guitar test. In the menus the
+/// microphone is closed.
+pub fn App.listens(a: App) -> bool {
+    match a.screen { .Home => false, .Review => false, .Check => !a.check.done(), _ => true }
+}
+
+/// Opens or closes the ear when the player gets to a place that listens, or leaves it.
+priv fn App.mind_ear(mut a: App) -> bool needs { Sound } {
+    let on = a.listens()
+    if on == a.open_ear { return on }
+    a.open_ear = on
+    a.ear.forget()
+    a.judge.skip(a.ear)
+    a.club.listen_anew()
+    if a.mic == .Pretend { return on }
+    if on { a.mic_check = 0.0 }
+    else {
+        Sound.stop_listening()
+        // It may have been allowed or plugged in by the next time.
+        if a.mic != .Listening && a.mic != .Muted { a.mic = .Asking }
+    }
+    on
+}
+
 /// Feeds the ear from the microphone, or from the pretend player.
 priv fn App.listen(mut a: App, dt: f32) -> u64 needs { std.sys.Fs, std.sys.Clock, Sound, Network } {
     a.ear.keep_clip = a.screen == .Learn && !a.lesson.checking_strings() && !a.lesson.done
     a.ear.tuning = a.screen == .Tuner
+    if !a.mind_ear() { return 0 }
     if a.mic == .Pretend {
         a.ghost.wait -= dt
         if a.ghost.wait <= 0.0 { a.ghost.wait = 0.75; a.ghost_play() }

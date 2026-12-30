@@ -95,7 +95,7 @@ pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
     v.stack("studio", ui.Box { h: .Fill }) { mut v =>
         room_things(a, mut v)
         // Under the board, because its padding would swallow the clicks.
-        paper_foot(mut v, a.lands(0), .End) { mut v => listening_note(a, mut v) }
+        if !a.note.is_empty() { paper_foot(mut v, a.lands(0), .End) { mut v => home_note(a, mut v) } }
         board_page(mut v) { mut v, p =>
             let _ = p.write(mut v, "title", "Blunder", 2.0, 26.0, 286.0, 74.0, .Chalk, c_chalk())
             p.instrument_doodle(mut v, a.instrument, 294.0, 6.0)
@@ -191,29 +191,7 @@ priv fn room_thing(mut v: ui.View<Msg>, thing: Thing, words: str, x: f32, y: f32
     }
 }
 
-/// What Blunder hears, or why it can't hear anything.
-priv fn listening_note(a: App, mut v: ui.View<Msg>) {
-    let detected = if a.live_hand() is .Some(ix) { chord_name(ix) }
-        else if a.ear.pitch is .Some(p) { note_with_octave(std.f32.floor(p + 0.5).to_i64()) }
-        else { "" }
-    let (line, ink) = match a.mic {
-        .Muted => ("Muted, so I can't hear you", c_ink_dim())
-        .Denied => ("I can't hear you. Allow Blunder in System Settings", c_ink_red())
-        .Missing => ("I can't find a microphone", c_ink_red())
-        .Asking => ("Waiting for the microphone", c_ink_dim())
-        _ => if detected != "" { ("That's $detected", c_ink_green()) } else { ("Listening. Strum a chord", c_ink()) }
-    }
-    note(mut v, "live", 0.0, -0.7) { mut n =>
-        n.draw(60.0, 30.0) { mut m =>
-            for j in 0..12u64 {
-                let h = 2.0 + a.ear.chroma[j] * std.num.min(13.0, a.ear.level * 150.0)
-                let x = 2.5 + j.to_f32() * 5.0
-                m.line(x, 15.0 - h, x, 15.0 + h, 2.8, ui.Color.from_rgb(0xb8503au32, 1.0))
-            }
-        }
-        n.beside()
-        n.line(line, 20.0, .Marker, ink)
-        mic_ways(a, mut n, true)
-        if !a.note.is_empty() { n.line(a.note, 16.0, .Pencil, c_ink_dim()) }
-    }
+/// What there is to say at the board, which is nothing most of the time.
+priv fn home_note(a: App, mut v: ui.View<Msg>) {
+    note(mut v, "live", 0.0, -0.7) { mut n => n.line(a.note, 18.0, .Marker, c_ink()) }
 }

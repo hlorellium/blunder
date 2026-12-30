@@ -116,7 +116,7 @@ priv fn draw_options(a: App, mut v: ui.View<Msg>) {
         let (mic, color) = mic_line(a.mic)
         n.line(mic, 16.0, .Pencil, on_paper(color))
         if a.simpler_ear() { n.line("Using a simpler kind of listening", 16.0, .Pencil, c_ink_dim()) }
-        mic_ways(a, mut n, false)
+        mic_ways(a, mut n)
         // Nothing else can be set while a string is tuned or Blunder is tested.
         if a.screen == .Tuner || a.screen == .Check { return }
         if a.screen == .Song && !a.daily.active { n.press("Whole sheet ↗", 16.0, .ToggleSongSheet) }
@@ -137,10 +137,9 @@ priv fn draw_options(a: App, mut v: ui.View<Msg>) {
     }
 }
 
-/// Which microphone, and whether it is on. `beside` is for the row that is already there.
-priv fn mic_ways(a: App, mut n: Note, beside: bool) {
+/// Which microphone, and whether it is on.
+priv fn mic_ways(a: App, mut n: Note) {
     if a.mic == .Pretend { return }
-    n.beside_if(beside)
     n.press("mic ▾", 16.0, .PickMic)
     n.beside()
     if a.mic == .Denied || a.mic == .Missing { n.press("try again", 16.0, .RetryMic) } else { n.press(if a.mic == .Muted { "unmute" } else { "mute" }, 16.0, .ToggleMute) }

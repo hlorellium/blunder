@@ -62,6 +62,8 @@ If one of these steps isn't enough, change how places work instead of adding an 
 - Everything to look through is on the club table, under one row of tabs: Songs, Skills, Path, Diary (`table_top` in
   `table.blood`). The way back and Guitar · Ukulele are in that row and nowhere else. A tab is a `HomeTab`; Skills has five
   decks (`Deck` in `skills_view.blood`).
+- Blunder listens only where something is played (`App.listens`). On Home and at the table the microphone is closed, so
+  they say nothing about it.
 - On Home, things in the picture can be pressed (`room_things` in `home_view.blood`). They show it without being looked for:
   they are sharp in a soft room, have a pale line round them and a paper label. What is pointed at turns gold and lights up.
   All of it is also written on the board, and pointing at a word there lights the thing up (`Page.press_for`).

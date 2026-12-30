@@ -60,9 +60,9 @@ test "everything on the small notes can be pressed" {
     lesson.neck.options = true
     let got = answers(move lesson, 860.0, 0.0, 1180.0, 330.0)
     for m in ["options", "mic", "mute", "again", "hand", "reset", "focus"] { assert got.contains(m) }
-    let home = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Denied)
-    let got = answers(move home, 0.0, 690.0, 760.0, 780.0)
-    assert got.contains("mic") && got.contains("retry")
+    let deaf = App.new("/nowhere", [Entry { slug: "one", path: "", song: parse_song("title: One\n[V]\nEm | D")?, text: "" }], Progress { done: [], best: [], song: "one" }, .Denied)
+    deaf.open(.Learn(0))
+    assert answers(move deaf, 860.0, 0.0, 1180.0, 330.0).contains("retry")
     let rhythm = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
     rhythm.open(.Rhythm(0))
     assert answers(move rhythm, 880.0, 690.0, 1180.0, 780.0).contains("play")

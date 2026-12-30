@@ -218,6 +218,9 @@ fail:
     return 0;
 }
 
+// Nobody is playing. The microphone is closed, so the Mac's orange light goes out as well.
+void blunder_stop_listening(void) { if (g_inq) stop_input(); }
+
 static int start_output(void) {
     if (g_outq) return 1;
     AudioStreamBasicDescription f = mono_float();

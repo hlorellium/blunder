@@ -3,6 +3,7 @@ namespace blunder
 
 pub extern service Sound {
     fn listen() -> i32 = "blunder_listen"
+    fn stop_listening() = "blunder_stop_listening"
     fn pick_input() -> i32 = "blunder_pick_input"
     fn set_muted(muted: i32) = "blunder_set_muted"
     fn heard(mut out: [f32]) -> u64 = "blunder_heard"

@@ -1,0 +1,41 @@
+/// Blunder listens only where something is played.
+namespace blunder
+
+test "the menus don't listen, and every place where something is played does" {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Listening)
+    for t in [HomeTab.Studio, .Songs, .Skills, .Takes, .Diary, .Path] { a.home_tab = t; assert !a.listens() }
+    a.screen = .Review
+    assert !a.listens()
+    for s in [Screen.Tuner, .Learn, .Change, .Rhythm, .Song, .Reading, .Scale, .Jam] { a.screen = s; assert a.listens() }
+}
+
+test "going back to the menu closes the ear, and nothing is left in it" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
+        a.update(.Tick, 0.016)
+        assert !a.open_ear
+        a.update(.Open(.Learn(0)), 0.016)
+        for _ in 0..120u64 { a.update(.Tick, 0.016) }
+        assert a.open_ear && a.ear.strums > 0
+        a.update(.Go(.Home), 0.016)
+        a.update(.Tick, 0.016)
+        let strums = a.ear.strums
+        assert !a.open_ear && a.ear.level == 0.0
+        for _ in 0..120u64 { a.update(.Tick, 0.016) }
+        assert a.ear.strums == strums && a.live_hand() is .None
+    }
+}
+
+test "the club is not taken for the player right after the microphone opens" {
+    let c = Club.new(3)
+    c.playing = true
+    c.leak = 0.02
+    c.risen = 30.0
+    c.sent = 0.05
+    c.listen_anew()
+    // Much more of it comes back than was known.
+    for _ in 0..200u64 { assert !c.outplayed(0.05, 0.016) }
+    let heard = false
+    for _ in 0..12u64 { if c.outplayed(0.3, 0.016) { heard = true } }
+    assert heard
+}

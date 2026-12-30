@@ -53,6 +53,8 @@ pub struct Club {
     leak: f32 = 0.5
     /// Seconds since it began to play, and for how long something was louder than the club can be.
     risen: f32 = 0.0
+    /// How long the microphone has been open.
+    heard_for: f32 = 0.0
     over: f32 = 0.0
 }
 
@@ -198,19 +200,24 @@ pub fn Club.audible(c: Club) -> bool { c.playing || c.clearing > 0.0 }
 /// comes back has to be learned: quickly while the club comes in, and slowly after that, so a strum isn't taken for it.
 pub fn Club.outplayed(mut c: Club, level: f32, dt: f32) -> bool {
     c.risen += dt
+    c.heard_for += dt
+    let fresh = c.heard_for < 0.6
     let fade = std.num.min(1.0, c.risen / COMES)
     let here = c.sent * fade * fade
-    if level > std.num.max(0.012, here * c.leak * 1.8) && c.risen > COMES { c.over += dt }
+    if level > std.num.max(0.012, here * c.leak * 1.8) && c.risen > COMES && !fresh { c.over += dt }
     else {
         c.over = std.num.max(0.0, c.over - dt * 2.0)
         c.back = std.num.max(level, c.back * (1.0 - dt))
         if here > 0.002 {
             let part = c.back / here
-            c.leak += (part - c.leak) * std.num.min(1.0, dt * (if part < c.leak { 1.5 } else if c.risen < COMES * 1.5 { 8.0 } else { 0.8 }))
+            c.leak += (part - c.leak) * std.num.min(1.0, dt * (if part < c.leak { 1.5 } else if fresh || c.risen < COMES * 1.5 { 8.0 } else { 0.8 }))
         }
     }
     c.over > 0.10
 }
+
+/// The microphone was just opened, so what comes back of the club has to be learned before anything is louder than it.
+pub fn Club.listen_anew(mut c: Club) { c.heard_for = 0.0; c.over = 0.0; c.back = 0.0; c.held = [] }
 
 /// Keeps the last moment of the microphone while the club plays.
 pub fn Club.hold(mut c: Club, samples: [f32]) {

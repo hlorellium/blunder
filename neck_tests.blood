@@ -50,27 +50,20 @@ priv fn practice_app() -> App {
     App.new("", [], Progress { done: [], best: [] }, .Listening)
 }
 
-test "an open string excites just that string in the studio and its peg in the tuner" {
+test "an open string lights its peg in the tuner, and nothing at the board" {
     for s in 0..6u64 {
         let a = practice_app()
         let _ = a.ear.feed(render([(TUNING[s].to_f32(), 0.0)], 0.6, 3))
         let home = instrument(a)
-        assert home.camera == STUDIO_VIEW && home.pulse > 0.0
-        for i in 0..6u64 { assert (home.energy[i] > 0.0) == (s == i) }
+        assert home.camera == STUDIO_VIEW && home.pulse == 0.0 && !home.hand
+        for i in 0..6u64 { assert home.energy[i] == 0.0 }
         a.open(.Tune)
+        let _ = a.ear.feed(render([(TUNING[s].to_f32(), 0.0)], 0.6, 3))
         let tuner = instrument(a)
         assert tuner.camera == PEG_VIEW && tuner.tint[s] == 2 && tuner.energy[s] > 0.0
         a.ear.forget()
         assert instrument(a).energy[s] == 0.0
     }
-}
-
-test "a fretted note between open pitches pulses the body without guessing the string" {
-    let a = practice_app()
-    let _ = a.ear.feed(render([(43.0, 0.0)], 0.5, 3))
-    let g = instrument(a)
-    assert g.pulse > 0.0
-    for s in 0..6u64 { assert g.energy[s] == 0.0 }
 }
 
 test "the jam shows the selected shape and only lights ringing strings" {
@@ -235,23 +228,23 @@ test "the hand shows the target chord by default even when another chord is hear
     }
 }
 
-test "single string attacks never summon a chord hand in the studio" {
+test "single string attacks are never taken for a chord" {
     for seed in 0..6u64 {
         for s in 0..6u64 {
             let a = practice_app()
             let audio_data = render([(TUNING[s].to_f32(), 0.0)], 0.6, seed)
             for i in 0..audio_data.len() / 1024 {
                 let _ = a.ear.feed(audio_data.view_of()[i * 1024..i * 1024 + 1024])
-                assert !instrument(a).hand
+                assert a.ear.live.current is .None
             }
         }
     }
 }
 
-test "studio releases the hand in silence and lesson string checks stay on target" {
+test "the board has no hand, and lesson string checks stay on target" {
     let a = practice_app()
     let _ = a.ear.feed(strum(shape(2, false), 0.5, 13))
-    assert a.live_hand() == .Some(2) && instrument(a).hand
+    assert a.live_hand() is .None && !instrument(a).hand
     a.open(.Learn(AM))
     assert a.live_hand() is .None && instrument(a).frets[4] == 1
     a.lesson.string = 6
