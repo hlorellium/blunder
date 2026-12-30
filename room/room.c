@@ -452,6 +452,22 @@ static float acrossAmp(V p,int hour){
 static float *A,*B,*C,*D; static int *ID; static float *Z; static V *N_;
 static const V LAMP={1.50f,1.66f,4.30f};
 static V sunDir[3];
+// The things on Home that can be pressed (native/things.png): the table with what is on it, the recorder, the amp, and the
+// instrument on the wall. The app keeps these sharp, draws a line round them and lights them up.
+static int thing(int id){
+    static const int from[6]={96,180,160,50,150,62}, to[6]={98,203,168,58,158,66};
+    for (int i=0;i<6;i++) if (id>=from[i]&&id<=to[i]) return 1;
+    return 0;
+}
+static void* find(void*arg){
+    int k=(int)(long)arg, w=W*SS, hh=H*SS;
+    for (int j=k%8;j<hh;j+=8) for (int i=0;i<w;i++) {
+        float ray[3]; look_through(&stations[AT],(i+.5f)/w,(j+.5f)/hh,ray);
+        int id=trace(v(stations[AT].x,stations[AT].y,stations[AT].z),norm(v(ray[0],ray[1],ray[2]))).id;
+        A[(j*(size_t)w+i)*3+k/8]=(thing(id)&&!(i<w*.345f)&&!(i<w*.5f&&j<hh*.5f)&&!(i>w*.4475f&&i<w*.5f&&j>hh*.65f))||(id==159&&i>w*.815f&&j>hh*.6f&&j<hh*.8f);      // the lead hangs in front of the amp
+    }
+    return 0;
+}
 static void* work(void*arg){
     int k=(int)(long)arg, w=W*SS, hh=H*SS;
     for (int j=k;j<hh;j+=8) for (int i=0;i<w;i++) {
@@ -470,7 +486,7 @@ static void* work(void*arg){
 int main(int argc,char**argv){
     if (argc<2) { for (int i=0;i<STATION_COUNT;i++) puts(stations[i].name); return 0; }
     if (argc>2) AT=atoi(argv[2]);
-    UKULELE=argc>3;                                   // then only the patch of the wall is written
+    int THINGS=argc>3&&!strcmp(argv[3],"things"), hangs=0; UKULELE=argc>3&&!THINGS;                                   // then only the patch of the wall is written
     // window frames, back wall
     for (int i=0;i<3;i++) box(20,v(.60f+i*.585f,.95f,4.93f),v(.655f+i*.585f,2.80f,5.02f),0,0xf3ead2,0);
     float hy[4]={.92f,1.62f,2.22f,2.76f}; for (int i=0;i<4;i++) box(20,v(.60f,hy[i],4.94f),v(1.82f,hy[i]+(i==0||i==3?.06f:.035f),5.01f),0,0xf3ead2,0);
@@ -545,6 +561,7 @@ int main(int argc,char**argv){
       for (int i=0;i<4;i++) { V l=turned(b,ba,(i&1)?.29f:-.29f,0,(i&2)?.12f:-.12f); bar(48,v(l.x,.01f,l.z),v(l.x,.46f,l.z),.017f,0x582c22); } }
 
     // Sunlit back-right corner: true 3D acoustic wall guitar + lush 3D potted ficus on a wooden plant stand
+    hangs=NP;
     if (UKULELE) onTop(62,15,v(2.24f,1.74f,4.90f),v(.24f*UKE,.66f*UKE,.08f*UKE),0);
     else onTop(62,12,v(2.24f,1.48f,4.88f),v(.24f,.66f,.08f),0);                                            // 3D wall-mounted acoustic guitar
     { V ps=v(2.22f,0,4.52f);
@@ -609,14 +626,19 @@ int main(int argc,char**argv){
     if (NP>1024) return 1;
     sunDir[0]=norm(v(.34f,1.f,.92f)); sunDir[1]=norm(v(1.f,.66f,.36f)); sunDir[2]=norm(v(1.f,.34f,.14f));
     size_t n=(size_t)W*H*SS*SS; A=malloc(n*12);B=malloc(n*12);C=malloc(n*12);D=malloc(n*12);ID=malloc(n*4);Z=malloc(n*4);N_=malloc(n*sizeof(V));
-    pthread_t th[8]; for (long i=0;i<8;i++) pthread_create(&th[i],0,work,(void*)i); for (int i=0;i<8;i++) pthread_join(th[i],0);
+    pthread_t th[8]; memset(A,0,n*12);
+    if (THINGS) for (int uke=0;uke<2;uke++) {              // red with the guitar on the wall, green with the ukulele
+        if (uke) { int all=NP; NP=hangs; onTop(62,15,v(2.24f,1.74f,4.90f),v(.24f*UKE,.66f*UKE,.08f*UKE),0); NP=all; }
+        for (long i=0;i<8;i++) pthread_create(&th[i],0,find,(void*)(i+8*uke)); for (int i=0;i<8;i++) pthread_join(th[i],0);
+    }
+    else { for (long i=0;i<8;i++) pthread_create(&th[i],0,work,(void*)i); for (int i=0;i<8;i++) pthread_join(th[i],0); }
     int w=W*SS,hh=H*SS; float R=W/1080.f*1.0f*SS*.62f; int r=(int)ceilf(R);
-    for (int j=0;j<hh;j++) for (int i=0;i<w;i++) { int q=j*w+i; float e=0; for (int a=-1;a<=1;a++) for (int b=-1;b<=1;b++) { if (!a&&!b) continue; int x=i+a*r,y=j+b*r; if (x<0||y<0||x>=w||y>=hh) continue; int m=y*w+x;
+    if (!THINGS) for (int j=0;j<hh;j++) for (int i=0;i<w;i++) { int q=j*w+i; float e=0; for (int a=-1;a<=1;a++) for (int b=-1;b<=1;b++) { if (!a&&!b) continue; int x=i+a*r,y=j+b*r; if (x<0||y<0||x>=w||y>=hh) continue; int m=y*w+x;
             if (ID[m]!=ID[q]) { float s=(ID[m]==9&&ID[q]>=20&&ID[q]<22)||(ID[q]==9&&ID[m]>=20&&ID[m]<22)?.35f:1; if (s>e) e=s; } else if (dot(N_[m],N_[q])<.6f||fabsf(Z[m]-Z[q])>.10f*fmaxf(1,Z[q]*.3f)*(ID[q]==1?9:1)) e=fmaxf(e,.8f); }
         C[q*3]=e; }
     // smooth the contact shade inside each object
-    float*T=malloc(n*4); int br=(int)(W/1080.f*9*SS); for (int pass=0;pass<4;pass++) { int st=pass%2?w:1; for (int j=0;j<hh;j++) for (int i=0;i<w;i++) { int q=j*w+i; float s=0,c=0; for (int a=-br;a<=br;a+=2) { int x=st==1?i+a:i,y=st==1?j:j+a; if (x<0||y<0||x>=w||y>=hh) continue; int m=y*w+x; if (ID[m]!=ID[q]||dot(N_[m],N_[q])<.8f) continue; s+=C[m*3+1]; c++; } T[q]=s/fmaxf(c,1); } for (size_t q=0;q<n;q++) C[q*3+1]=T[q]; }
-    FILE*f=fopen(argc>1?argv[1]:"room.bmp","wb"); int px=UKULELE?wallPatch[0]*W/2160:0, py=UKULELE?wallPatch[1]*W/2160:0, PW=UKULELE?wallPatch[2]*W/2160:W, PH=UKULELE?wallPatch[3]*W/2160:H; int OH=PH*4,row=(PW*3+3)/4*4; unsigned sz=54+row*OH; unsigned char hd[54]={'B','M'}; *(unsigned*)(hd+2)=sz;*(unsigned*)(hd+10)=54;*(unsigned*)(hd+14)=40;*(int*)(hd+18)=PW;*(int*)(hd+22)=OH;*(short*)(hd+26)=1;*(short*)(hd+28)=24; fwrite(hd,1,54,f);
+    float*T=malloc(n*4); int br=(int)(W/1080.f*9*SS); for (int pass=0;pass<4&&!THINGS;pass++) { int st=pass%2?w:1; for (int j=0;j<hh;j++) for (int i=0;i<w;i++) { int q=j*w+i; float s=0,c=0; for (int a=-br;a<=br;a+=2) { int x=st==1?i+a:i,y=st==1?j:j+a; if (x<0||y<0||x>=w||y>=hh) continue; int m=y*w+x; if (ID[m]!=ID[q]||dot(N_[m],N_[q])<.8f) continue; s+=C[m*3+1]; c++; } T[q]=s/fmaxf(c,1); } for (size_t q=0;q<n;q++) C[q*3+1]=T[q]; }
+    FILE*f=fopen(argc>1?argv[1]:"room.bmp","wb"); int px=UKULELE?wallPatch[0]*W/2160:0, py=UKULELE?wallPatch[1]*W/2160:0, PW=UKULELE?wallPatch[2]*W/2160:W, PH=UKULELE?wallPatch[3]*W/2160:H; int OH=PH*(THINGS?1:4),row=(PW*3+3)/4*4; unsigned sz=54+row*OH; unsigned char hd[54]={'B','M'}; *(unsigned*)(hd+2)=sz;*(unsigned*)(hd+10)=54;*(unsigned*)(hd+14)=40;*(int*)(hd+18)=PW;*(int*)(hd+22)=OH;*(short*)(hd+26)=1;*(short*)(hd+28)=24; fwrite(hd,1,54,f);
     unsigned char*ln=calloc(1,row); float*lay[4]={A,B,C,D}; for (int J=OH-1;J>=0;J--) { float*S=lay[J/PH]; int j=J%PH+py; for (int i=0;i<PW;i++) for (int c=0;c<3;c++) { float s=0; for (int a=0;a<SS;a++) for (int b=0;b<SS;b++) s+=S[((j*SS+a)*(size_t)w+(i+px)*SS+b)*3+c]; ln[i*3+2-c]=(unsigned char)(clampf(s/(SS*SS),0,1)*255+.5f); } fwrite(ln,1,row,f); }
     fclose(f); return 0;
 }

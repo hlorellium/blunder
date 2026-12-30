@@ -31,6 +31,8 @@ typedef struct {
     float focus;                    // how far the eye has settled on the chalkboard, to read it
     float settle;                   // how much smaller the corner still is than at rest
     int strings, inspection;
+    simd_float4 lit;
+    simd_float2 press;
     simd_float4 palette[32];
 } BLFrame;
 
@@ -53,9 +55,10 @@ static NSURL *asset(NSString *name, NSString *kind) {
     id<MTLRenderPipelineState> _paint, _bright, _finish, _age, _dusting, _lighting;
     NSData *_walls[2];         // the patch of the wall where an instrument hangs: the guitar, and the ukulele
     int _hangs;
-    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _marks, _board, _there;
+    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _marks, _board, _there, _things;
     MPSImageGaussianBlur *_gauss;
     float _focus;
+    BOOL _open; int _pointed; float _shown, _lit[5];
     BOOL _came;      // loading the corner's picture is over
     SCNRenderer *_scn[2];      // guitar, hand
     SCNNode *_cams[2];
@@ -74,6 +77,8 @@ static NSURL *asset(NSString *name, NSString *kind) {
 @property simd_float4 panel;
 @property simd_float4 chalk;
 @property float wipe;
+// What can be pressed in the room: whether it shows, then what is pointed at, in the order of `Thing` in home_view.blood.
+- (void)showThings:(BOOL)shown at:(int)pointed;
 // The corner of the room we go to or come from, how much of it shows, and how much of the step towards it is taken.
 @property (nonatomic) int corner;
 // The instrument on the wall is the one the player isn't holding.
@@ -135,11 +140,12 @@ static NSURL *asset(NSString *name, NSString *kind) {
     if (first) {
         layer.opaque=NO;
         layer.backgroundColor=nil;
-        _board=first->_board; _marks=first->_marks;
+        _board=first->_board; _things=first->_things; _marks=first->_marks;
         _paint=first->_paint; _age=first->_age; _bright=first->_bright; _finish=first->_finish;
         return self;
     }
     _board=[self picture:stations[AT_BOARD].name];
+    _things=[self picture:"things"];
     [self loadMarks];
     NSError *e=nil;
     NSString *src=[NSString stringWithContentsOfURL:asset(@"scene",@"metal") encoding:NSUTF8StringEncoding error:&e];
@@ -192,6 +198,8 @@ static NSURL *asset(NSString *name, NSString *kind) {
     d.storageMode=MTLStorageModePrivate;
     return [_dev newTextureWithDescriptor:d];
 }
+
+- (void)showThings:(BOOL)shown at:(int)pointed { _open=shown; _pointed=pointed; }
 
 // Only a patch of the board's picture changes, in each of its four layers, so there is no second picture of 50 MB.
 - (void)hangUkulele:(BOOL)ukulele {
@@ -325,6 +333,10 @@ static NSURL *asset(NSString *name, NSString *kind) {
                .settle=_there ? _settle : 0,
                .wipe=_still ? 1 : _wipe,.focus=_focus*_focus*(3-2*_focus)};
     u.inspection=_inspection;
+    float quick=_still || _drawn<=0 || calm() ? 1 : MIN(.1,now-_drawn)/.13f;
+    _shown=_open ? fminf(1,_shown+quick*.5f) : fmaxf(0,_shown-quick);
+    for (int i=0;i<5;i++) _lit[i]=_open && _pointed==i+1 ? fminf(1,_lit[i]+quick) : fmaxf(0,_lit[i]-quick);
+    u.lit=(simd_float4){_lit[0],_lit[1],_lit[2],_lit[3]}; u.press=(simd_float2){_things ? _shown : 0,_lit[4]};
     memcpy(u.palette,surfacePalette[_strings==4],sizeof u.palette);
     Station from_=stations[AT_BOARD], to_=stations[_corner], all[3]={step_towards(&from_,&to_,_there ? _step : 0),from_,to_};
     float right[3], up[3], away[3]; axes(&to_,right,up,away);
@@ -372,7 +384,7 @@ static NSURL *asset(NSString *name, NSString *kind) {
     // How long ago the hand last covered each pixel, for the shapes it leaves behind.
     [self pass:_age to:_trail[!_flip] in:cmd with:&u textures:@[_surface[1],_trail[_flip],_surface[0],_depth[0],_depth[1]]];
     _flip=!_flip;
-    [self pass:_paint to:_picture in:cmd with:&u textures:@[_surface[0],_surface[1],_depth[0],_depth[1],_marks,_board,_trail[_flip],corner]];
+    [self pass:_paint to:_picture in:cmd with:&u textures:@[_surface[0],_surface[1],_depth[0],_depth[1],_marks,_board,_trail[_flip],corner,_things ?: _board]];
     [self pass:_bright to:_small in:cmd with:&u textures:@[_picture]];
     [_gauss encodeToCommandBuffer:cmd sourceTexture:_small destinationTexture:_blur];
     [self pass:_finish to:to.texture in:cmd with:&u textures:@[_picture,_blur,corner]];

@@ -158,6 +158,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         if args.contains("--play") { app.update(.Restart, 0.0) }
         if args.contains("--book") { app.play.sheet = true; app.arrive() }
         if args.contains("--aids") { app.play.aids.open = true }
+        for t in THINGS { if flag(args, "--point") == "${t.number()}" { app.pointed = t } }
         if args.contains("--options") { app.neck.options = true }
         if flag(args, "--mic") == "muted" { app.mic = .Muted }
         if flag(args, "--mic") == "denied" { app.mic = .Denied }

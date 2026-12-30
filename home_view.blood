@@ -122,38 +122,70 @@ pub fn draw_studio(a: App, mut v: ui.View<Msg>) {
                 y += std.num.min(32.0, 128.0 / parts.len().to_f32())
             }
             p.rule(mut v, "opening", 0.0, 348.0, BOARD_W, c_chalk().with_alpha(0.55))
-            p.press(mut v, "tune", "Tune up", 2.0, 374.0, 29.0, .Chalk, c_chalk(), false, .Open(.Tune))
-            p.press(mut v, "songs", "Songs", 188.0, 374.0, 29.0, .Chalk, c_chalk(), false, .SetTab(.Songs))
+            p.press_for(mut v, "tune", "Tune up", 2.0, 374.0, 29.0, .Chalk, c_chalk(), false, .Headstock, .Open(.Tune))
+            p.press_for(mut v, "songs", "Songs", 188.0, 374.0, 29.0, .Chalk, c_chalk(), false, .Table, .SetTab(.Songs))
             p.press(mut v, "skills", "Skills", 2.0, 422.0, 29.0, .Chalk, c_chalk(), false, .SetTab(.Skills))
-            p.press(mut v, "jam", "Jam", 188.0, 422.0, 29.0, .Chalk, c_chalk(), false, .Go(.Jam))
+            p.press_for(mut v, "jam", "Jam", 188.0, 422.0, 29.0, .Chalk, c_chalk(), false, .Amp, .Go(.Jam))
             p.press(mut v, "diary", "diary", 2.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .SetTab(.Diary))
-            p.press(mut v, "takes", "recordings", 74.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .SetTab(.Takes))
-            p.press(mut v, "other", a.instrument.other().name(), 188.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .SetInstrument(a.instrument.other()))
+            p.press_for(mut v, "takes", "recordings", 74.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .Recorder, .SetTab(.Takes))
+            p.press_for(mut v, "other", a.instrument.other().name(), 188.0, 480.0, 18.0, .Chalk, c_chalk_blue(), false, .Wall, .SetInstrument(a.instrument.other()))
             p.press(mut v, "club", if a.progress.club_off { "music off" } else { "music on" }, 274.0, 480.0, 18.0, .Chalk, if a.progress.club_off { c_chalk_dim() } else { c_chalk_blue() }, false, .ToggleClub)
         }
     }
 }
 
-/// What can be pressed in the room itself. The places are measured on native/board.png, 1400 wide. Each of them is also
-/// written on the board, so nobody has to find them.
-priv fn room_things(a: App, mut v: ui.View<Msg>) {
-    room_thing(mut v, "wall", "Take the ${a.instrument.other().name()}", 1152.0, if a.instrument == .Guitar { 145.0 } else { 152.0 }, 116.0, if a.instrument == .Guitar { 200.0 } else { 270.0 }, .SetInstrument(a.instrument.other()))
-    room_thing(mut v, "table", "Songs", 562.0, 575.0, 150.0, 170.0, .SetTab(.Songs))
-    room_thing(mut v, "recorder", "Recordings", 848.0, 852.0, 96.0, 100.0, .SetTab(.Takes))
-    room_thing(mut v, "amp", "Jam", 1312.0, 615.0, 150.0, 130.0, .Go(.Jam))
-    room_thing(mut v, "headstock", "Tune up", 778.0, 78.0, 150.0, 150.0, .Open(.Tune))
+/// The things in the room that can be pressed, numbered as in scene.h.
+@derive(Copy, Eq)
+pub enum Thing { Nothing, Table, Recorder, Amp, Wall, Headstock }
+
+pub const THINGS: [Thing; 5] = [.Table, .Recorder, .Amp, .Wall, .Headstock]
+
+pub fn Thing.number(t: Thing) -> u32 { match t { .Nothing => 0u32, .Table => 1u32, .Recorder => 2u32, .Amp => 3u32, .Wall => 4u32, .Headstock => 5u32 } }
+
+/// Where the picture looks to see whether it is pointed at.
+pub fn Thing.slot(t: Thing) -> u32 { 100u32 + t.number() }
+
+/// Whether they stand out: only on the start screen, while there is something to choose.
+pub fn App.things_shown(a: App) -> bool { a.screen == .Home && a.home_tab == .Studio && !a.daily.day_over }
+
+/// Lights the thing up in the picture while the pointer is over what this is called in.
+pub fn light_up(mut v: ui.View<Msg>, thing: Thing) {
+    if thing == .Nothing || !v.hover_within(v.scope_id()) { return }
+    v.surface("lit", thing.slot(), .Fixed { pt: 2.0 }, .Fixed { pt: 2.0 })
 }
 
-/// A thing in the picture that takes the player somewhere. A paper tag says where, under the pointer.
-priv fn room_thing(mut v: ui.View<Msg>, key: str, words: str, x: f32, y: f32, w: f32, h: f32, move msg: Msg) {
-    on_spot(mut v, key, x, y, w, h) { mut v, s =>
-        v.stack("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+/// What can be pressed in the room itself. The picture draws a line round each (native/things.png) and it has a paper label,
+/// so it shows without looking for it. The places are measured on native/board.png, 1400 wide. All of it is written on the
+/// board too, and pointing at the words there lights the thing up.
+priv fn room_things(a: App, mut v: ui.View<Msg>) {
+    let other = a.instrument.other()
+    let uke = other == .HighG
+    room_thing(mut v, .Wall, if uke { "Ukulele" } else { "Guitar" }, 1087.0, if uke { 60.0 } else { 16.0 }, 130.0, if uke { 216.0 } else { 312.0 }, 1150.0, if uke { 252.0 } else { 304.0 }, .SetInstrument(other))
+    room_thing(mut v, .Table, "Songs", 488.0, 478.0, 158.0, 162.0, 552.0, 612.0, .SetTab(.Songs))
+    room_thing(mut v, .Recorder, "Recordings", 782.0, 772.0, 132.0, 124.0, 848.0, 792.0, .SetTab(.Takes))
+    room_thing(mut v, .Amp, "Jam", 1212.0, 506.0, 188.0, 140.0, 1290.0, 526.0, .Go(.Jam))
+    room_thing(mut v, .Headstock, "Tune up", 700.0, 4.0, 262.0, 150.0, 908.0, 62.0, .Open(.Tune))
+}
+
+/// A thing in the picture that takes the player somewhere, from `x`, `y`, with the middle of its label at `lx`, `ly`.
+priv fn room_thing(mut v: ui.View<Msg>, thing: Thing, words: str, x: f32, y: f32, w: f32, h: f32, lx: f32, ly: f32, move msg: Msg) {
+    on_spot(mut v, "thing${thing.number()}", x + w * 0.5, y + h * 0.5, w, h) { mut v, s =>
+        v.stack("face", ui.Box { w: .Fixed { pt: w * s }, h: .Fixed { pt: h * s } }) { mut v =>
+            let me = v.scope_id()
             v.on_click(msg.clone())
-            // Out of sight, but it's what VoiceOver calls it.
-            say(mut v, "name", words, 1.0, ui.FACE_REGULAR, c_ink().with_alpha(0.0))
-            if v.hover_within(v.scope_id()) {
-                let wide = line_width(mut v, words, 20.0, .Marker) + 34.0
-                sheet(mut v, "tag", 0, Sheet { w: wide, h: 42.0, g: std.num.max(s, 0.8), seed: 91, lean: -2.0, bend: 0.4 }, .None) { mut v, p => p.write_mid(mut v, "t", words, wide * 0.5, 14.0, wide, 20.0, .Marker, c_ink()) }
+            light_up(mut v, thing)
+            let on = v.hover_within(me)
+            let lift = std.f32.round(v.spring("lift", if on { PICKED } else { 0.0 }, motion.SETTLE) * 24.0) / 24.0
+            let g = std.num.max(s, 0.8)
+            let wide = line_width(mut v, words, 18.0, .Marker) + 26.0
+            let size = ui.Size { w: wide * g, h: 34.0 * g }
+            v.col("label", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: (lx - x) * s - size.w * 0.5, top: (ly - y) * s - size.h * 0.5, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.stack("paper", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+                    lay_sheet(mut v, Sheet { w: wide, h: 34.0, g, seed: 91 + thing.number().to_u64(), lean: if thing.number() % 2 == 0 { 2.0 } else { -2.0 }, bend: 0.4 }, size, lift) { mut v, p =>
+                        if on { v.canvas_static("on", p.size) { mut c => ink_swipe(p.surface, mut c, 8.0, 7.0, wide - 16.0, 20.0, c_paper_gold().with_alpha(0.9)) } }
+                        p.write_mid(mut v, "t", words, wide * 0.5, 11.0, wide, 18.0, .Marker, c_ink())
+                    }
+                }
             }
         }
     }

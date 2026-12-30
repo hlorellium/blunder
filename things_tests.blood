@@ -1,0 +1,50 @@
+/// What can be pressed in the room says so.
+namespace blunder
+
+/// What lights up, and what a press sends, with the pointer at a place in a window of 1180 by 780.
+priv fn pointed_at(x: f32, y: f32) -> (Thing, str) {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
+    a.arrive()
+    let app = Pressed { a: move a }
+    let w = ui.Scene.open<Msg>(8192, 1180.0, 780.0)
+    let sh = ui.FakeShell {}
+    let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    w.input(mut app, .Move { x, y })
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    let lit = Thing.Nothing
+    for t in THINGS { if w.surface(t.slot()) is .Some(p) && p.visible { assert lit == .Nothing; lit = t } }
+    w.input(mut app, .Down { x, y })
+    let _ = w.step(app, mut sh, text)
+    w.input(mut app, .Up { x, y })
+    let _ = w.step(app, mut sh, text)
+    let sent = match app.got {
+        .Some(.SetTab(.Songs)) => "songs", .Some(.SetTab(.Takes)) => "takes", .Some(.Go(.Jam)) => "jam"
+        .Some(.SetInstrument(_)) => "swap", .Some(.Open(.Tune)) => "tune", .None => "", _ => "other"
+    }
+    (lit, sent)
+}
+
+test "a thing in the room and its label light up and lead the same way as its word on the board" {
+    let all: [(Thing, str, f32, f32, f32, f32, f32, f32); 5] = [
+        (.Table, "songs", 480.0, 440.0, 465.0, 516.0, 270.0, 452.0)
+        (.Recorder, "takes", 715.0, 720.0, 714.0, 667.0, 165.0, 555.0)
+        (.Amp, "jam", 1120.0, 500.0, 1086.0, 443.0, 262.0, 500.0)
+        (.Wall, "swap", 968.0, 160.0, 968.0, 212.0, 267.0, 553.0)
+        (.Headstock, "tune", 655.0, 60.0, 765.0, 52.0, 98.0, 457.0)
+    ]
+    for t in all {
+        for at in [(t.2, t.3), (t.4, t.5), (t.6, t.7)] {
+            let (lit, sent) = pointed_at(at.0, at.1)
+            assert lit == t.0 && sent == t.1
+        }
+    }
+}
+
+test "nothing lights up in between, and only the start screen has such things" {
+    assert pointed_at(620.0, 300.0) == (Thing.Nothing, "")
+    let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
+    assert a.things_shown()
+    a.open(.Learn(0))
+    assert !a.things_shown()
+}

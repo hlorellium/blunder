@@ -134,6 +134,11 @@ pub fn Page.write_all(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32,
 /// A word that can be pressed. On paper, `on` and hover use a highlighter swipe;
 /// on the greenboard, `on` circles the word in chalk and hover underlines it in yellow chalk.
 pub fn Page.press(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, hand: Hand, ink: ui.Color, on: bool, move msg: Msg) {
+    p.press_for(mut v, key, text, x, y, size, hand, ink, on, .Nothing, move msg)
+}
+
+/// The same, for a word that means a thing in the room: that lights up while the word is pointed at.
+pub fn Page.press_for(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: f32, size: f32, hand: Hand, ink: ui.Color, on: bool, thing: Thing, move msg: Msg) {
     let g = p.surface.scale
     let (_, _, w) = fitted(mut v, text, p.size.w / g, size, hand)
     let (wide, tall) = (w + size * 0.8, size * 1.5)
@@ -154,6 +159,7 @@ pub fn Page.press(p: Page, mut v: ui.View<Msg>, key: str, text: str, x: f32, y: 
     v.col("$key-at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.num.max(mid.x - wide * g * 0.5, 0.0), top: std.num.max(mid.y - tall * g * 0.5, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
         v.stack("b", ui.Box { w: .Fixed { pt: wide * g }, h: .Fixed { pt: tall * g } }) { mut v =>
             v.on_click(msg)
+            light_up(mut v, thing)
             if p.stock == .Board { hover_chalk_underline(mut v, w * g, wide * g, tall * g, p.lean) }
             else { hover_swipe(mut v, wide * g, tall * g, p.lean) }
             if can_write(text) { told(mut v, text, size * 0.4 * g, size * 0.2 * g, w * g, size * g) }

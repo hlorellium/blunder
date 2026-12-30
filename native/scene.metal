@@ -22,6 +22,8 @@ struct U {
     float focus;                // how far the eye has settled on the chalkboard, to read it
     float settle;               // how much smaller the corner still is than at rest
     int strings, inspection;
+    float4 lit;                 // how much the table, the recorder, the amp and the instrument on the wall are pointed at
+    float2 press;               // how much the things that can be pressed show, and how much the headstock is pointed at
     float4 palette[32];
 };
 struct V { float4 pos [[position]]; float2 uv; };
@@ -311,12 +313,19 @@ float onBoard(float2 at) {
     float leg=1-smoothstep(.028,.040,min(abs(p.x+1.67),abs(p.x+.60)));
     return max(a.x*a.y*b.x*b.y,leg*step(.0,p.y)*step(p.y,.42));
 }
+// What can be pressed in the room (native/things.png) stands out from the rest: it is sharp, with a pale line round it. What
+// is pointed at gets a thicker one and some light. How much of a point is such a thing, and how much it is pointed at.
+float thingAt(texture2d<float> things, float2 at, int strings) { float2 t=things.sample(smooth,at).rg; return strings==6 ? t.g : t.r; }
+float litAt(float2 at, constant U &u) { return at.x<.55 ? u.lit.x : at.x<.70 ? u.lit.y : at.y>.45 ? u.lit.z : u.lit.w; }
+float3 outlined(float3 c, float ring, float lit, float night) {
+    return mix(c,mix(float3(1.,.965,.87),float3(1.,.86,.47),lit)*mix(1.,.78,night),ring*mix(.90,1.,lit));
+}
 // The music room (room/room.c): local colour, where the sun lands at each hour, line and contact shade, lamp.
-float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float time, float playing, bool close, int taps, float focus, thread float &open) {
+float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float time, float playing, bool close, int taps, float focus, float thing, thread float &open) {
     float y=clamp(at.y,.002,.998); float3 L[4];
     float low=close ? 0. : smoothstep(110.,190.,q.y);                                          // the floor, under the neck
     // To read the board the eye settles on it: the board is sharp, and the room behind goes a little softer.
-    float board=focus>0 ? onBoard(at)*focus : 0., wide=mix(1+.45*focus,.12,board);
+    float board=focus>0 ? onBoard(at)*focus : 0., wide=mix(1+.45*focus,.12,max(board,thing));
     float3 here=lookInto(at); here=here*2.54/here.z+float3(0,1.40,0);
     bool rim=focus>0 && board<.99 && here.x>-1.79 && here.x<-.48 && here.y>-.04 && here.y<2.12;
     for (int i=0;i<4;i++) {
@@ -383,7 +392,8 @@ float2 settled(float2 at, constant U &u) {
 }
 fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> g [[texture(0)]], texture2d<float> gh [[texture(1)]],
                       texture2d<float> z [[texture(2)]], texture2d<float> zh [[texture(3)]], texture2d<float> marks [[texture(4)]],
-                      texture2d<float> room [[texture(5)]], texture2d<float> trail [[texture(6)]], texture2d<float> next [[texture(7)]]) {
+                      texture2d<float> room [[texture(5)]], texture2d<float> trail [[texture(6)]], texture2d<float> next [[texture(7)]],
+                      texture2d<float> things [[texture(8)]]) {
     float2 uv=v.uv, P=uv*u.view+u.from;
     float k=min(u.pt.x/1180,u.pt.y/780), cm=u.cm;
     float2 q=(P-u.pt*.5)/k, px=1/u.view;
@@ -416,19 +426,33 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float3 c=0; sky_=0;
     if (p.id<1 && m.id<1) {
         float playing=step(.01,u.size);
-        if (u.lean<=0 && all(u.eye[0]==u.eye[2])) c=music(room,crop,inRoom,h,w,time,playing,false,12,u.focus,sky_);
+        float shown=u.lean<=0 && all(u.eye[0]==u.eye[2]) ? u.press.x : 0., thing=shown>0 ? thingAt(things,crop,u.strings)*shown : 0.;
+        if (u.lean<=0 && all(u.eye[0]==u.eye[2])) c=music(room,crop,inRoom,h,w,time,playing,false,12,u.focus,thing,sky_);
         else {
             // The board's picture from a step nearer, until the cut to the corner's.
             if (u.lean<1) {
                 float3 place=land(u.eye[0].xyz,lookFrom(u.eye[0],u.eye[1],crop),u.face);
-                c=music(room,saturate(seenFrom(u.eye[2],u.eye[3],behindBoard(u.eye[2].xyz,place)).xy),(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,time,0,false,8,u.focus,sky_);
+                c=music(room,saturate(seenFrom(u.eye[2],u.eye[3],behindBoard(u.eye[2].xyz,place)).xy),(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,time,0,false,8,u.focus,0,sky_);
             }
             if (u.lean>0) {
                 crop=settled(crop,u);
                 float3 place=land(u.eye[4].xyz,lookFrom(u.eye[4],u.eye[5],crop),u.face);
-                float shut; c=mix(c,music(next,crop,(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,time,0,true,u.lean<1 ? 8 : 12,0,shut),u.lean);
+                float shut; c=mix(c,music(next,crop,(seenFrom(u.eye[2],u.eye[3],place).xy-.5)*float2(1180,786.7),h,w,time,0,true,u.lean<1 ? 8 : 12,0,0,shut),u.lean);
             }
             sky_*=1-u.lean;
+        }
+        if (shown>0) {
+            float lit=litAt(crop,u), near_=0, head=0;
+            c=mix(c,min(c*float3(1.34,1.24,1.08)+float3(.05,.030,.010),1.),thing*lit);
+            // The headstock is a part of the guitar, so its line is found where the guitar and its ink end. It fades along the neck.
+            float part=shown*(1-smoothstep(.095,.125,length((crop-float2(.5557,.0800))*float2(1.5,1))));
+            for (int i=0;i<24;i++) {
+                float a=i*.785398, far_=i<8 ? 1. : i<16 ? .66 : .33; float2 to=float2(cos(a+far_),sin(a+far_))*far_;
+                near_=max(near_,thingAt(things,crop+to*mix(2.3,4.4,lit)/float2(1180,786.7),u.strings));
+                if (part>0) head=max(head,step(1.,partAt(g,z,uv+to*mix(3.6,5.6,u.press.y)*k*px).id));
+            }
+            c=outlined(c,saturate(near_*shown-thing),lit,night);
+            c=outlined(c,head*part,u.press.y,night);
         }
         float3 quiet=mix(float3(dot(c,float3(.3,.55,.15))),c,1.06)*mix(float3(.90,.84,.80),float3(.86,.86,.9),night)+float3(.015,.01,.012);
         c=mix(c,quiet,playing*(1-sky_*.88));                                      // the room steps back behind the hand

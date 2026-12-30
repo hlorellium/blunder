@@ -227,6 +227,7 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
 }
 
 - (void)hangUkulele:(BOOL)ukulele { [_scene hangUkulele:ukulele]; }
+- (void)showThings:(BOOL)shown at:(int)pointed { [_scene showThings:shown at:pointed]; }
 - (BOOL)has:(int)corner { return [_scene has:corner]; }
 
 - (void)useLayout:(const BLLayout *)layout {
@@ -496,7 +497,7 @@ int32_t blunder_neck_show(uint64_t host, const float *frame, size_t n, const flo
     @autoreleasepool {
         NSWindow *window=(__bridge NSWindow *)blood_mac_nswindow(host);
         NSView *root=window.contentView;
-        if (!root || (strings!=4 && strings!=6) || nh!=6 || n!=4 || nl!=sizeof(BLLight)/sizeof(float) || (nc!=4 && nc!=5) || count!=12 || nf!=12 || nt!=12 || ne!=6) return -1;
+        if (!root || (strings!=4 && strings!=6) || nh!=6 || n!=4 || nl!=sizeof(BLLight)/sizeof(float) || nc!=7 || count!=12 || nf!=12 || nt!=12 || ne!=6) return -1;
         if (view.superview!=root) {
             blunder_neck_close();
             view=[[BLNeckView alloc] initIn:root ahead:nil];
@@ -511,7 +512,8 @@ int32_t blunder_neck_show(uint64_t host, const float *frame, size_t n, const flo
         const BLLight *now=(const BLLight *)light;
         [view turnTo:split];
         [view fit:shapes fingers:fingers count:split>0 ? 12 : 6];
-        float wipe=nc>=5 ? chalk[4] : 1.0f;
+        float wipe=chalk[4];
+        [view showThings:chalk[5]>0 at:(int)chalk[6]];
         [view showIn:NSMakeRect(frame[0],frame[1],frame[2],frame[3]) light:*now chalk:(simd_float4){chalk[0],chalk[1],chalk[2],chalk[3]} wipe:wipe focus:focus covered:covered];
         [view showNext:shapes+6 fingers:fingers+6 after:shapes held:fingers tint:tint+6 hand:hand hour:now->hour];
         return picked;

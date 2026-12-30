@@ -198,6 +198,8 @@ pub struct App {
     hands: Hands = Hands {}
     club: Club
     neck: NeckLesson = NeckLesson {}
+    /// A thing in the room that is lit as if it were pointed at, for pictures of the app.
+    pointed: Thing = .Nothing
     rhythm: RhythmDrill
     rhythm_slot: i64 = -100
     play: SongPlay = SongPlay {}

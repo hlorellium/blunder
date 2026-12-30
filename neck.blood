@@ -91,7 +91,7 @@ pub struct NeckFrame {
     rect: [f32; 4]
     heard: [i64; 6]
     light: [f32; 4]
-    chalk: [f32; 5]
+    chalk: [f32; 7]
     frets: [i64; 12]
     fingers: [u8; 12]
     tint: [u8; 12]
@@ -377,7 +377,7 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
         rect: frame
         heard
         light: a.light_now()
-        chalk: [marks[0], marks[1], marks[2], marks[3], a.board_wipe]
+        chalk: [marks[0], marks[1], marks[2], marks[3], a.board_wipe, if a.things_shown() { 1.0 } else { 0.0 }, 0.0]
         frets, fingers, tint
         energy: g.energy
         camera: g.camera
@@ -415,6 +415,8 @@ pub fn sync_neck(mut r: ui.app.Runner<u64, Msg>, mut a: App, mut next: Option<Ne
         let coming = neck_frame(a, rect, has_surface)
         let f = next ?? coming
         next = .Some(coming)
+        f.chalk[6] = a.pointed.number().to_f32()
+        for t in THINGS { if win.session.scene.surface(t.slot()) is .Some(p) && p.visible { f.chalk[6] = t.number().to_f32() } }
         let picked = NeckView.show(
             win.sh.host_handle(), f.rect, f.light, f.chalk, f.frets, f.camera, f.kind.count().to_i32(), f.corner, f.near, f.fingers, f.tint, f.energy,
             f.pose, f.pulse, f.phase, f.stroke,
