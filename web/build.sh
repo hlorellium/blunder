@@ -18,7 +18,8 @@ printf 'Workspace { members: ["app", "web"] }\n' > "$stage/workspace.blood"
 if [ "${1:-}" = check ]; then cd "$stage" && exec "$blood" check web; fi
 (cd "$stage" && "$blood" build web --emit cdylib --target wasm32-unknown-unknown -o surface.wasm)
 [ -f web/package.lock ] || [ ! -f "$stage/package.lock" ] || cp "$stage/package.lock" web/package.lock
-rsync -a --delete --exclude='*.png' --exclude=surface.wasm web/js/ "$out/"
+rsync -a --delete --exclude='*.png' --exclude=surface.wasm --exclude=vendor web/js/ "$out/"
+rsync -a --delete web/vendor/ "$out/vendor/"
 cp "$stage/surface.wasm" "$out/"
 cp native/board.png native/table.png native/amp.png native/tapes.png native/things.png "$out/"
 ls -l "$out/surface.wasm" | awk '{print "surface.wasm", $5, "bytes"}'

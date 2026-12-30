@@ -10,9 +10,14 @@
   #light { pointer-events: none; }
   #wait, #sorry { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #42242a; max-width: 32em; text-align: center; }
   #sorry { background: #fffaf0; padding: 1em 1.4em; }
+  #mics { background: #fffaf0; color: #42242a; border: 0; padding: .6em; box-shadow: 0 6px 20px #0006; }
+  #mics button { display: block; width: 100%; font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: .5em .8em; cursor: pointer; }
+  #mics button:hover, #mics button:focus-visible { background: #f3d489; outline: 0; }
+  #mics button[aria-pressed=true] { font-weight: 700; }
   [hidden] { display: none; }
 </style>
 <div id="stage"><canvas id="room"></canvas><canvas id="back"></canvas><canvas id="ink"></canvas><canvas id="light"></canvas></div>
+<dialog id="mics" aria-label="Microphone"></dialog>
 <p id="wait">Opening the club room…</p>
 <p id="sorry" role="alert" hidden></p>
 <script type="module" src="host.js"></script>

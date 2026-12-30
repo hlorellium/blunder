@@ -115,7 +115,7 @@ export async function start() {
   const named = f => { const b = encoder.encode(f), p = app.blood_alloc(b.length || 1, 16); mem.bytes(p, b.length).set(b); const r = app.page_open(handle, p, b.length); app.blood_free(p, b.length || 1); return r }
 
   const module = await WebAssembly.compileStreaming(fetch('surface.wasm'))
-  const env = { ...windowCalls, ...fileCalls(mem), ...macCalls(mem, room) }
+  const env = { ...windowCalls, ...fileCalls(mem), ...macCalls(mem, room, stats) }
   app = (await WebAssembly.instantiate(module, { env })).exports
   app.__wasm_call_ctors?.()
   size()

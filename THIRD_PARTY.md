@@ -12,7 +12,18 @@ is included unchanged.
 - Paper: Bittner et al., "A Lightweight Instrument-Agnostic Model for Polyphonic Note Transcription and Multipitch
   Estimation", ICASSP 2022
 
+In the browser, `web/vendor/basic-pitch.json` and `basic-pitch.bin` are the same network from Spotify's npm package
+`@spotify/basic-pitch` 1.0.1, unchanged.
+
 Blunder is not affiliated with or endorsed by Spotify.
+
+## TensorFlow.js, by Google
+
+`web/vendor/tf.js` runs that network in the browser. It is `dist/tf.fesm.min.js` from the npm package `@tensorflow/tfjs`
+3.21.0, unchanged.
+
+- Copyright 2022 Google LLC, [Apache License 2.0](web/vendor/LICENSE.txt)
+- Source: <https://github.com/tensorflow/tfjs>
 
 ## WebXR generic hand, by Amazon
 

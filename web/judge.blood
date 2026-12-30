@@ -1,0 +1,26 @@
+/// Judges recorded strums with the code that judges them on the Mac, for web/compare.
+namespace blunder_web
+
+/// What would be printed goes to a file that the page can read.
+layer Printed: std.sys.Stdio needs { PageFiles } {
+    fn read_in(mut _into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { put(PRINTED, std.num.max(size_of(PRINTED), 0).to_u64(), bytes, false) }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } { () }
+    fn eprintln(_s: str) { () }
+    fn is_tty(_fd: i32) -> bool { false }
+}
+
+const PRINTED: str = "/judged.txt"
+
+/// Judges the strums named in /strums.txt, one a line, into /judged.txt. Returns 0 when it could.
+@export("page_judge")
+pub fn page_judge(neural: bool) -> u32 {
+    provide { PageFiles, PageClock } { provide { Files, Printed, blunder.Network } {
+        let list = std.sys.Fs.read_text("/strums.txt") catch { _ => return 2u32 }
+        let paths: Vec<str> = []
+        for p in list.split("\n") { if !p.is_empty() { paths.push(p.clone()) } }
+        let done = blunder.list_judgements(paths, if neural { .Neural } else { .Strings }) catch { _ => return 3u32 }
+        done.to_u32()
+    } }
+}

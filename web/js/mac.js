@@ -1,8 +1,9 @@
-// Stands in for native/: what Blunder asks of the Mac besides a window. The microphone, the speaker, the note network and
-// the 3D guitar and hand are not in the browser yet, so these say so in the words Blunder already knows.
+// Stands in for native/: what Blunder asks of the Mac besides a window. The 3D guitar and hand are not in the browser yet.
+// sound.js is the microphone and the speaker, and listen.js the note network.
 import { put } from './files.js'
+import { soundCalls } from './sound.js'
+import { networkCalls } from './listen.js'
 
-const MIC_MISSING = 3, NETWORK_MISSING = -1
 const incoming = []
 let held = false
 
@@ -28,15 +29,11 @@ function choose() {
   input.click()
 }
 
-export function macCalls(mem, room) {
-  const none = () => 0, no = () => 0n, nothing = () => {}
+export function macCalls(mem, room, stats) {
+  const no = () => 0n, nothing = () => {}
   return {
-    blunder_listen: () => MIC_MISSING, blunder_stop_listening: nothing, blunder_pick_input: none, blunder_set_muted: nothing,
-    blunder_heard: no, blunder_say: no, blunder_timing_delay: none, blunder_unsaid: no, blunder_hush: nothing,
-    blunder_touch: nothing, blunder_wants_touch: none, blunder_club_say: no, blunder_club_unsaid: no, blunder_club_level: nothing,
+    ...soundCalls(mem, stats), ...networkCalls(mem, stats),
     blunder_in_front: () => document.hasFocus() ? 1 : 0,
-    blunder_network_warm: nothing, blunder_network_status: () => NETWORK_MISSING, blunder_network_ready: none,
-    blunder_network_notes: () => -1, blunder_network_submit: none, blunder_network_poll: () => -1,
     blunder_lyrics_start: nothing, blunder_lyrics_poll: no,
     blunder_bring_watch: () => held ? 1 : 0, blunder_bring_choose: choose, blunder_bring_pending: () => incoming.length ? 1 : 0,
     blunder_bring_take: (out, cap) => {

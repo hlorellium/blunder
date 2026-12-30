@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Blunder: strums judged in this browser</title>
+<h1>Strums judged in this browser</h1>
+<p id="how" role="status">Starting…</p>
+<script type="module">
+// Judges the saved strums in this browser, with the app's own surface.wasm. See web/compare.sh.
+const how = document.getElementById('how'), from = performance.now()
+const all = await (await fetch('/strums/')).json()
+const WORKERS = 4, jobs = ['neural', 'strings'].flatMap(engine => all.map((group, i) => ({ engine, i, group }))), out = {}
+jobs.sort((a, b) => b.group.size - a.group.size)
+let left = jobs.length, on = ''
+const say = () => { how.textContent = `${jobs.length - left} of ${jobs.length} done` }
+say()
+try {
+  await Promise.all(Array.from({ length: WORKERS }, () => new Promise((ok, no) => {
+    const w = new Worker('worker.js', { type: 'module' })
+    const next = () => { const j = jobs.shift(); if (!j) { w.terminate(); return ok() } w.postMessage(j) }
+    const count = jobs.length
+    w.onerror = e => no(new Error(e.message))
+    w.onmessage = ({ data }) => { if (data.error) return no(new Error(data.error)); if (data.ready) on = data.ready; else { out[data.engine + data.i] = data.text; left--; how.textContent = `${left} left` } next() }
+  })))
+  const text = ['neural', 'strings'].flatMap(e => all.map((_, i) => out[e + i])).join('')
+  await fetch('/judged', { method: 'POST', body: text })
+  how.textContent = `Done: ${text.trim().split('\n').length} judgements in ${Math.round((performance.now() - from) / 1000)} s, network on ${on}`
+} catch (e) { how.textContent = `Failed: ${e.message}` }
+</script>
+</html>
