@@ -12,6 +12,13 @@ songs and recordings.
 `http://localhost:8123/#learn:Em` opens a place by the name `--open` takes. In the console, `await blunder.run(3000)` turns
 the loop for three seconds and says how many milliseconds a turn takes, and `blunder.hour = 1` holds the light at night.
 
+## Online
+
+`sh web/deploy.sh` builds it here and puts it on Railway, in the service `web` of the project whose id is in `web/host/project` (that file is
+not in Git; needs the `railway` command, signed in). It is a static site: Railway hands out the files from its edge, without
+a server, and [doesn't charge for that](https://docs.railway.com/websites). Anyone with the address can open it, and search engines are
+asked not to list it. Progress stays in each visitor's browser.
+
 ## How it works
 
 Nothing in the app knows about the browser. On the Mac, Blunder asks a window (Blood's `ui.WindowHost`) and `native/` for what
@@ -20,6 +27,7 @@ it needs. Here the page answers the same questions.
 - `web.blood`: opens the app and turns its loop, as `main.blood` does.
 - `files.blood`: files, the clock and other programs, asked of the page.
 - `js/host.js`: the window: events, fonts, frames.
+- `fonts/`: two free handwriting fonts for computers without Apple's. `index.html` makes them as wide and as high.
 - `js/render.js`: draws the frames with WebGPU, or Canvas 2D where there is none. From Blood, with changes listed at its top.
 - `js/neck.js`: the room, the guitar and the hand. Nothing about them is written twice:
   - `hand/hand.c` compiles the Mac's own code to `hand.wasm`: the camera, the strings, the finger marks and the hand
@@ -46,6 +54,4 @@ it needs. Here the page answers the same questions.
 - **The Mac's files.** The browser has its own progress, and each browser and address has its own too. Clearing the site's
   data removes it, and a browser that is short of room may do so by itself. Safari does after a week without a visit.
 - **Screen readers.** The Mac's window tells them what is on the screen; the page doesn't yet.
-- Some words still speak of "this Mac", or of System Settings when the microphone is blocked: in a browser, that is allowed
-  beside the address.
 - **Firefox** may refuse a microphone that doesn't run at 48 kHz.

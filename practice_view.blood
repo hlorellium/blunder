@@ -80,7 +80,7 @@ priv fn string_steps(l: Lesson, c: Chord, mut n: Note) {
 priv fn change_line(a: App) -> (str, ui.Color) {
     let d = a.drill
     let now = shape_for(a.instrument, d.now(), a.easy)
-    if !a.mic.active() { return mic_line(a.mic) }
+    if !a.mic.active() { return mic_line(a) }
     if a.band.busy > 0 && a.mic == .Listening { return ("Playing it for you", c_amber()) }
     if a.flow.fix != "" { return (a.flow.fix.clone(), if a.flow.verdict == .Wrong { c_bad() } else { c_amber() }) }
     if d.changes == 0 { return ("Strum ${now.name} to start", c_text()) }

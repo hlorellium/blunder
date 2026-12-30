@@ -24,10 +24,10 @@ pub fn step_title(a: App, s: Step) -> (str, str) {
     }
 }
 
-pub fn mic_line(mic: Mic) -> (str, ui.Color) {
-    match mic {
+pub fn mic_line(a: App) -> (str, ui.Color) {
+    match a.mic {
         .Asking => ("Waiting for mic access", c_amber())
-        .Denied => ("Mic blocked — allow Blunder in System Settings", c_bad())
+        .Denied => (if a.browser { "Mic blocked — allow it beside the address" } else { "Mic blocked — allow Blunder in System Settings" }, c_bad())
         .Listening => ("Mic listening", c_good())
         .Missing => ("Mic unavailable", c_bad())
         .Muted => ("Mic muted", c_amber())

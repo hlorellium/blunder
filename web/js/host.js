@@ -7,11 +7,21 @@ import { openRoom } from './neck.js'
 const EV = { resize: 2, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, blur: 12, focus: 13, keyUp: 18 }
 const CAP_TRIS = 1n, CAP_REDUCE_MOTION = 65536n, WHEEL_PRECISE = 0x00400000
 const KEYS = { Tab: 9, Enter: 13, Escape: 27, ' ': 32, Backspace: 127, ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Delete: 63272, Home: 63273, End: 63275 }
-// What stands in for the Mac's fonts where they are missing.
+// The app's fonts by the names the Mac has for them.
 const FONTS = {
-  'Noteworthy-Bold': "700 {s}px Noteworthy,'Noteworthy-Bold','Chalkboard SE','Comic Sans MS',cursive",
-  'MarkerFelt-Wide': "400 {s}px 'MarkerFelt-Wide','Marker Felt','Chalkboard SE','Comic Sans MS',cursive",
+  'Noteworthy-Bold': "700 {s}px Noteworthy,'Noteworthy-Bold'",
+  'MarkerFelt-Wide': "400 {s}px 'MarkerFelt-Wide','Marker Felt'",
   Georgia: '400 {s}px Georgia,serif',
+}
+// Where Apple's are missing, two free ones stand in (index.html). Words are measured once, so they have to be there before the first.
+async function openFonts() {
+  const pen = document.createElement('canvas').getContext('2d')
+  const wide = css => { pen.font = css.replace('{s}', '80'); return pen.measureText('Blunder, Drunken Sailor').width }
+  await Promise.all([['Noteworthy-Bold', 'Free Chalk'], ['MarkerFelt-Wide', 'Free Marker']].map(async ([apple, free]) => {
+    if (['monospace', 'serif'].some(other => wide(`${FONTS[apple]},${other}`) !== wide(`${FONTS[apple].split(' ', 2).join(' ')} ${other}`))) return
+    FONTS[apple] = `400 {s}px '${free}',cursive`
+    await document.fonts.load(`20px '${free}'`).catch(e => console.error('Font', free, e))
+  }))
 }
 const $ = id => document.getElementById(id)
 const decoder = new TextDecoder(), encoder = new TextEncoder()
@@ -27,6 +37,7 @@ async function onlyHere() {
 
 export async function start() {
   await onlyHere()
+  const fonts = openFonts()
   await openFiles(text => { $('trouble').textContent = text; $('trouble').hidden = !text })
   const back = $('back'), ink = $('ink'), stage = $('stage')
   const room = await openRoom($('room'), $('light'))
@@ -126,6 +137,7 @@ export async function start() {
   }
   const named = f => { const b = encoder.encode(f), p = app.blood_alloc(b.length || 1, 16); mem.bytes(p, b.length).set(b); const r = app.page_open(handle, p, b.length); app.blood_free(p, b.length || 1); return r }
 
+  await fonts
   const module = await WebAssembly.compileStreaming(fetch('surface.wasm'))
   const env = { ...windowCalls, ...fileCalls(mem), ...macCalls(mem, room, stats) }
   app = (await WebAssembly.instantiate(module, { env })).exports

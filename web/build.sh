@@ -26,12 +26,13 @@ if [ ! -f "$models/catalog.json" ] || [ -n "$(find native room/stations.h assets
     clang -O2 -fobjc-arc -framework AppKit -framework SceneKit -framework Metal -framework QuartzCore -framework MetalPerformanceShaders tools/export-models.m -o build/models/export
     build/models/export build/models/models.plist "$models"
 fi
-rsync -a --delete --exclude='*.png' --exclude='*.wasm' --exclude=scene.js --exclude=hand.bin --exclude=models --exclude=vendor web/js/ "$out/"
+rsync -a --delete --exclude='*.png' --exclude='*.wasm' --exclude=scene.js --exclude=hand.bin --exclude=models --exclude=vendor --exclude=fonts web/js/ "$out/"
 rsync -a --delete "$models/" "$out/models/"
 sh web/hand/build.sh "$out/hand.wasm"
 python3 web/shader.py native/scene.metal "$out/scene.js"
 cp native/hand.bin "$out/"
 rsync -a --delete web/vendor/ "$out/vendor/"
+rsync -a --delete web/fonts/ "$out/fonts/"
 cp "$stage/surface.wasm" "$out/"
 cp native/board.png native/table.png native/amp.png native/tapes.png native/things.png native/wall.png "$out/"
 ls -l "$out/surface.wasm" | awk '{print "surface.wasm", $5, "bytes"}'

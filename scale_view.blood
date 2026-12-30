@@ -17,7 +17,7 @@ pub fn draw_scale(a: App, mut v: ui.View<Msg>) {
             "Play ${note_name(n)}  —  $where"
         } else { spec.name.clone() }
     let (hint, color) = if sc.done { (spec.tip.clone(), c_good()) }
-        else if !a.mic.active() { mic_line(a.mic) }
+        else if !a.mic.active() { mic_line(a) }
         else if sc.wrong is .Some(w) { ("Heard ${note_with_octave(w)}. Find the highlighted fret.", c_amber()) }
         else { (spec.tip.clone(), c_muted()) }
     at_the_neck(a, mut v, { mut v =>

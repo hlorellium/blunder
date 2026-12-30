@@ -84,7 +84,7 @@ pub fn at_the_neck(a: App, mut v: ui.View<Msg>, foot: |mut ui.View<Msg>| -> (), 
 priv fn listening_slip(a: App, mut v: ui.View<Msg>, want: u64) {
     let busy = a.band.busy > 0 && a.mic == .Listening
     let lit = if a.mic.active() { std.num.min(1.0, a.ear.level * 14.0) } else { 0.0 }
-    let (status, _) = mic_line(a.mic)
+    let (status, _) = mic_line(a)
     let correcting = (a.screen == .Learn && (a.lesson.checking_strings() || a.lesson.teaching.last().focus is .Some(_) || !a.lesson.heard.earns_credit())) ||
         (a.screen == .Change && a.flow.fix != "") || a.screen == .Reading || a.screen == .Scale || a.screen == .Tuner || a.screen == .Rhythm || a.screen == .Check
     note(mut v, "slip", 0.0, 0.5) { mut n =>
@@ -113,7 +113,7 @@ priv fn listening_slip(a: App, mut v: ui.View<Msg>, want: u64) {
 /// Everything that isn't needed while playing.
 priv fn draw_options(a: App, mut v: ui.View<Msg>) {
     note(mut v, "options", 262.0, 0.0) { mut n =>
-        let (mic, color) = mic_line(a.mic)
+        let (mic, color) = mic_line(a)
         n.line(mic, 16.0, .Pencil, on_paper(color))
         if a.simpler_ear() { n.line("Using a simpler kind of listening", 16.0, .Pencil, c_ink_dim()) }
         mic_ways(a, mut n)

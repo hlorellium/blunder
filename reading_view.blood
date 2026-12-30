@@ -179,7 +179,7 @@ priv fn music_strip(a: App, mut v: ui.View<Msg>, song: Song, w: f32, g: f32) {
     sheet(mut v, "music", 0, Sheet { w, h: MUSIC_H, g, seed: 7, stock: .Torn, lean: -0.35, bend: 0.2 }, .None) { mut v, p =>
         let (head, more) = r.words(song, a.instrument)
         let (head_ink, more_ink) = if !a.mic.active() { (c_ink_red(), c_ink_dim()) } else if r.wrong is .Some(_) { (c_ink_red(), c_ink()) } else { (c_ink(), c_ink_dim()) }
-        if !a.mic.active() { let (line, _) = mic_line(a.mic); head = line; more = "You can still hear the notes and look at them." }
+        if !a.mic.active() { let (line, _) = mic_line(a); head = line; more = "You can still hear the notes and look at them." }
         let hw = p.write(mut v, "head", head, MUSIC_LEFT, 19.0, w - 60.0, 26.0, .Marker, head_ink)
         // Beside it when there is room, and below it when there isn't.
         let mw = line_width(mut v, more, 17.5, .Marker)

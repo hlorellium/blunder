@@ -264,3 +264,12 @@ test "a note keeps up while the sound on it moves" {
         std.sys.Stdio.eprintln("a lesson with its options open, median ${times[60] / 1000} us, p95 ${times[113] / 1000} us")
     }
 }
+
+test "a blocked microphone is allowed in System Settings on a Mac, and beside the address in a browser" {
+    let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Denied)
+    let (mac, _) = mic_line(a)
+    assert(mac.contains("System Settings"))
+    a.browser = true
+    let (web, _) = mic_line(a)
+    assert(web.contains("address") && !web.contains("System Settings"))
+}

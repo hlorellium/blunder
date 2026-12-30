@@ -22,7 +22,7 @@ pub fn draw_strokes(a: App, mut v: ui.View<Msg>) {
             n.line(if c.said != "" { c.said.clone() } else { cue }, 18.0, .Marker, c_ink())
             if a.note != "" { n.line(a.note, 15.0, .Pencil, c_ink_red()) }
             else if !r.rows.is_empty() { n.press("${r.rows.len()} saved here · Review now →", 16.0, .FinishStrokes) }
-            else { n.line("Short clips stay on this Mac. Follow the prompts at your own pace.", 15.0, .Pencil, c_ink_dim()) }
+            else { n.line("Short clips stay on this computer. Follow the prompts at your own pace.", 15.0, .Pencil, c_ink_dim()) }
         }
         v.space()
         if c.taking || !r.rows.is_empty() { paper_btn(mut v, "redo", if c.taking { "Cancel stroke" } else { "Redo last" }, false, -0.6, .RedoPrompt) }

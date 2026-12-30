@@ -76,7 +76,7 @@ priv fn cassettes(a: App, mut v: ui.View<Msg>, g: f32) {
 priv fn tapes_note(a: App, mut v: ui.View<Msg>, none: bool, g: f32) {
     let w: f32 = if none { 350.0 } else { 306.0 }
     let room = w - 38.0
-    let said = if a.note != "" { a.note.clone() } else if none { "Nothing here yet. Songs record themselves while you play. In a lesson or a drill, open the options and choose Record. Recordings stay on this Mac." } else { "" }
+    let said = if a.note != "" { a.note.clone() } else if none { "Nothing here yet. Songs record themselves while you play. In a lesson or a drill, open the options and choose Record. Recordings stay on this computer." } else { "" }
     let tall = if said.is_empty() { 0.0f32 } else { written_height(mut v, said, room, 16.0, .Pencil) + 6.0 }
     sheet(mut v, "title", 0, Sheet { w, h: 172.0 + tall, g, seed: 19, lean: -0.7, lands: a.lands(0) }, .None) { mut v, p =>
         let left: f32 = 19.0

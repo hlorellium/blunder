@@ -22,3 +22,10 @@ __pycache__/
 *.mp4
 *.song
 *.lrc
+
+# Where web/deploy.sh puts the web version
+web/host/project
+
+# A player's progress, when Blunder is run from here
+/progress.json
+/ukulele-progress.json

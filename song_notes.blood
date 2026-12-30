@@ -191,7 +191,7 @@ priv fn tune_now(a: App, mut v: ui.View<Msg>, p: Page, x: f32, end: f32) {
     let next = x + w + 14.0
     next += p.write(mut v, "where", where, next, 21.0, end - next, 28.0, .Marker, c_ink()) + 16.0
     let (word, color) = cue_look(s.cue)
-    let (said, ink) = if !a.mic.active() { let (line, _) = mic_line(a.mic); (line, c_ink_red()) }
+    let (said, ink) = if !a.mic.active() { let (line, _) = mic_line(a); (line, c_ink_red()) }
         else if s.mode == .Listen { ("", c_ink_dim()) }
         else if s.mode == .Play && word != "" && s.cue_age < 1.2 { (word, on_paper(color)) }
         else if s.streak >= 3 { ("${s.streak} in a row", c_ink_dim()) }

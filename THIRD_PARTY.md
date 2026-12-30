@@ -33,6 +33,15 @@ Blunder is not affiliated with or endorsed by Spotify.
 - Copyright 2010-2026 Three.js authors, [MIT License](web/vendor/three-LICENSE.txt)
 - Source: <https://github.com/mrdoob/three.js>
 
+## Patrick Hand and Caveat Brush
+
+`web/fonts/PatrickHand.woff2` and `web/fonts/CaveatBrush.woff2` stand in for Apple's Noteworthy and Marker Felt in a browser on
+a computer that doesn't have those. They come from Google Fonts, packed as WOFF2 and otherwise unchanged.
+
+- Patrick Hand: Copyright 2010-2012 Patrick Wagesreiter, [SIL Open Font License 1.1](web/fonts/PatrickHand-OFL.txt)
+- Caveat Brush: Copyright 2015 Google Inc., [SIL Open Font License 1.1](web/fonts/CaveatBrush-OFL.txt)
+- Source: <https://github.com/google/fonts>
+
 ## WebXR generic hand, by Amazon
 
 `hand/left.glb` is the starting point for the fretting hand. `hand/bake.py` changes it (smoother, with knuckles, tendons,

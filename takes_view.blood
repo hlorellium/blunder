@@ -92,7 +92,7 @@ priv fn draw_plucks(a: App, mut v: ui.View<Msg>) {
                     let task = intent_at(r.at)
                     n.line(if task == .Natural { "Play ${c.name}" } else { task.label() }, 28.0, .Marker, c_ink())
                     n.line(if k.said != "" { k.said.clone() } else { task.cue() }, 19.0, .Marker, c_ink_dim())
-                    n.line(if r.verify() { "Keep your grip for a single pluck next. Saved on this Mac." } else { "One strum. Saved on this Mac." }, 15.0, .Pencil, c_ink_dim())
+                    n.line(if r.verify() { "Keep your grip for a single pluck next. Saved on this computer." } else { "One strum. Saved on this computer." }, 15.0, .Pencil, c_ink_dim())
                 } else {
                     n.line("Strum ${c.name} slowly, from the ${STRING_NAMES[start]}", 28.0, .Marker, c_ink())
                     n.line(if k.said != "" { k.said.clone() } else { "Play it as you usually do. Then keep your fingers there." }, 19.0, .Marker, c_ink_dim())

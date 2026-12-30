@@ -161,6 +161,8 @@ pub struct App {
     instrument: Strings = .Guitar
     other_progress: Progress = Progress {}
     home: str
+    /// Blunder runs in a browser, where some things are called something else.
+    browser: bool = false
     screen: Screen = .Home
     home_tab: HomeTab = .Studio
     /// The skills that lie open on the table.

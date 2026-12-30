@@ -43,7 +43,7 @@ pub fn draw_tuner(a: App, mut v: ui.View<Msg>) {
 priv fn tuner_words(a: App, now: Option<(u64, f32)>, all: bool) -> (str, ui.Color, str) {
     let t = a.ear.tuner
     if a.mic == .Muted { return ("The microphone is muted", c_ink_red(), "Unmute it to tune. You can still hear each string.") }
-    if a.mic == .Denied || a.mic == .Missing { return ("Blunder can't hear the ${a.instrument.name()}", c_ink_red(), if a.mic == .Denied { "Allow the microphone in System Settings, then try again." } else { "Connect a microphone, then try again." }) }
+    if a.mic == .Denied || a.mic == .Missing { return ("Blunder can't hear the ${a.instrument.name()}", c_ink_red(), if a.mic == .Denied && a.browser { "Allow the microphone beside the address, then try again." } else if a.mic == .Denied { "Allow the microphone in System Settings, then try again." } else { "Connect a microphone, then try again." }) }
     if t.poly() { return ("${if a.instrument == .HighG { "Four" } else { "Six" }} strings at once", c_ink(), "On the line is in tune. Pluck the others one by one.") }
     if now is .Some((s, cents)) {
         if t.missed >= 4 { return ("Pluck it again", c_ink(), "Let it ring while you turn the peg.") }
