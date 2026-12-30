@@ -65,7 +65,8 @@ If one of these steps isn't enough, change how places work instead of adding an 
 - Blunder listens only where something is played (`App.listens`). On Home and at the table the microphone is closed, so
   they say nothing about it.
 - On Home, things in the picture can be pressed (`room_things` in `home_view.blood`). They show it without being looked for:
-  they are sharp in a soft room, have a pale line round them and a paper label. What is pointed at turns gold and lights up.
+  they are sharp in a soft room, have a pale line round them. What is pointed at turns gold, lights up and gets a paper label with its name. Only that one
+  does: a label on everything was clutter, and the things and the board already say it.
   All of it is also written on the board, and pointing at a word there lights the thing up (`Page.press_for`).
 - Each thing says by itself what it is for, and no two say the same:
 

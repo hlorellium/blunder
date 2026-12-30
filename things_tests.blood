@@ -2,15 +2,18 @@
 namespace blunder
 
 /// What lights up, and what a press sends, with the pointer at a place in a window of 1180 by 780.
-priv fn pointed_at(x: f32, y: f32) -> (Thing, str) { pointed_in(1180.0, x, y) }
+priv fn pointed_at(x: f32, y: f32) -> (Thing, str) { pointed_in(1180.0, x, y, x, y) }
 
-priv fn pointed_in(wide: f32, x: f32, y: f32) -> (Thing, str) {
+/// The pointer comes from `fx`, `fy`.
+priv fn pointed_in(wide: f32, x: f32, y: f32, fx: f32, fy: f32) -> (Thing, str) {
     let a = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
     a.arrive()
     let app = Pressed { a: move a }
     let w = ui.Scene.open<Msg>(8192, wide, 780.0)
     let sh = ui.FakeShell {}
     let text = ui.OutlineText {}
+    for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
+    w.input(mut app, .Move { x: fx, y: fy })
     for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
     w.input(mut app, .Move { x, y })
     for _ in 0..3u64 { let _ = w.step(app, mut sh, text) }
@@ -40,8 +43,9 @@ test "a thing in the room and its label light up and lead the same way as its wo
         (.Headstock, "tune", 655.0, 60.0, 765.0, 52.0, 98.0, 457.0)
     ]
     for t in all {
+        // The label is there once the thing is pointed at, and stays while the pointer goes to it.
         for at in [(t.2, t.3), (t.4, t.5), (t.6, t.7)] {
-            let (lit, sent) = pointed_at(at.0, at.1)
+            let (lit, sent) = pointed_in(1180.0, at.0, at.1, if at.0 == t.4 { t.2 } else { at.0 }, if at.0 == t.4 { t.3 } else { at.1 })
             assert lit == t.0 && sent == t.1
         }
     }
@@ -52,10 +56,10 @@ test "in a narrow window the guitar and what is pressed on it move aside togethe
     assert guitar_aside(1180.0, 780.0) == 0.0 && guitar_aside(860.0, 600.0) == 0.0 && aside > 200.0
     // The picture is a little smaller here than at 1180 wide.
     let k = 780.0 / 786.7
-    assert pointed_in(800.0, 940.0 * k - aside, 560.0 * k) == (Thing.Body, "rhythm")
-    assert pointed_in(800.0, 655.0 * k - aside, 60.0 * k) == (Thing.Headstock, "tune")
+    assert pointed_in(800.0, 940.0 * k - aside, 560.0 * k, 0.0, 0.0) == (Thing.Body, "rhythm")
+    assert pointed_in(800.0, 655.0 * k - aside, 60.0 * k, 0.0, 0.0) == (Thing.Headstock, "tune")
     // The recorder is behind the guitar now.
-    assert pointed_in(800.0, 715.0 * k, 720.0 * k) == (Thing.Body, "rhythm")
+    assert pointed_in(800.0, 715.0 * k, 720.0 * k, 0.0, 0.0) == (Thing.Body, "rhythm")
 }
 
 test "nothing lights up in between, and only the start screen has such things" {
