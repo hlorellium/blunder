@@ -1,6 +1,6 @@
 // The page is Blunder's window: it answers what ui.WindowHost asks (Blood's pkg/ui/host/abi.blood) and turns the loop.
 import { renderer, readRuns, setFace, fontOf } from './render.js'
-import { fileCalls } from './files.js'
+import { fileCalls, openFiles, flush, listFiles } from './files.js'
 import { macCalls, watchDrops } from './mac.js'
 import { openRoom } from './room.js'
 
@@ -16,7 +16,18 @@ const FONTS = {
 const $ = id => document.getElementById(id)
 const decoder = new TextDecoder(), encoder = new TextEncoder()
 
+// Two pages would write over each other's progress, so the second waits until the first is closed.
+async function onlyHere() {
+  if (!navigator.locks) return
+  const wait = setTimeout(() => { $('wait').textContent = 'Blunder is open in another tab. Close it there to go on here.' }, 700)
+  await new Promise(ok => { navigator.locks.request('blunder', () => { ok(); return new Promise(() => {}) }) })
+  clearTimeout(wait)
+  $('wait').textContent = 'Opening the club room…'
+}
+
 export async function start() {
+  await onlyHere()
+  await openFiles(text => { $('trouble').textContent = text; $('trouble').hidden = !text })
   const back = $('back'), ink = $('ink'), stage = $('stage')
   const room = await openRoom($('room'), $('light'))
   const [how, draw] = await renderer(back, e => fail(e))
@@ -148,7 +159,13 @@ export async function start() {
   addEventListener('focus', () => push(EV.focus))
   addEventListener('resize', size)
   addEventListener('hashchange', () => named(decodeURIComponent(location.hash.slice(1))))
-  addEventListener('pagehide', () => { if (!stopped) app.page_leave(handle) })
+  // `flush` last: it is the browser's from then on, even when the page is gone.
+  const leave = how => { if (!stopped) try { how(handle) } catch (e) { fail(e) } flush() }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) leave(app.page_save) })
+  addEventListener('pagehide', () => leave(app.page_leave))
+  // Asks the browser not to clear the player's files when it needs room.
+  navigator.storage?.persist?.().then(yes => { stats.persists = yes }, () => {})
+  stats.files = listFiles
   watchDrops(stage)
 
   const turn = () => {

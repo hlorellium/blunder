@@ -8,6 +8,8 @@ struct State {
     drawn: Option<blunder.NeckFrame>
     clock: std.time.Timer
     last: u64
+    /// Waits until the recordings it plays are here.
+    held: Option<blunder.Msg>
 }
 
 const HOME: str = "/blunder"
@@ -23,6 +25,8 @@ pub fn page_start(width: f32, height: f32) -> u64 {
         app.other_progress = move uke
         if plays == .HighG { app.set_instrument(.HighG) }
         app.note = said
+        app.finish_recordings()
+        app.start_relisten()
         app.club = blunder.Club.new(blunder.seed_of(blunder.stamp_now()))
         app.see_day(blunder.day_now())
         blunder.Network.warm()
@@ -32,7 +36,7 @@ pub fn page_start(width: f32, height: f32) -> u64 {
         run.font(blunder.CHALK_FACE, "Noteworthy-Bold")
         run.font(blunder.MARKER_FACE, "MarkerFelt-Wide")
         run.font(blunder.LYRIC_FACE, "Georgia")
-        std.hot.box_new<State>(State { app: move app, run: move run, drawn: .None, clock: std.time.Timer.start(), last: 0 })
+        std.hot.box_new<State>(State { app: move app, run: move run, drawn: .None, clock: std.time.Timer.start(), last: 0, held: .None })
     } }
 }
 
@@ -44,6 +48,8 @@ pub fn page_turn(handle: u64, width: f32, height: f32) -> bool {
     provide { PageFiles, PageClock } { provide { Files, Hours, NoPrograms, ui.WindowHost, blunder.Sound, blunder.Network, blunder.NeckView, blunder.Bring } {
         let clock = s.clock
         let last = s.last
+        let held: Option<blunder.Msg> = .None
+        std.mem.swap(mut held, mut s.held)
         let goes = s.run.next(
             mut s.app,
             { _, mut sh =>
@@ -58,15 +64,49 @@ pub fn page_turn(handle: u64, width: f32, height: f32) -> bool {
                     // A long stall (a page in the background) must not skip half the song.
                     dt = std.num.min((now - last).to_f32() / 1.0e9, 0.1)
                     last = now
+                    let next: Option<blunder.Msg> = .None
+                    std.mem.swap(mut next, mut held)
+                    if move next is .Some(m) { if here(a, m) { a.update(move m, 0.0) } else { held = .Some(move m) } }
                 }
-                a.update(move msg, dt)
+                if here(a, msg) { a.update(move msg, dt) } else { held = .Some(move msg) }
             },
         )
         s.last = last
+        s.held = move held
         blunder.sync_neck(mut s.run, mut s.app, mut s.drawn)
         blunder.sync_songs(mut s.run, mut s.app)
         goes
     } }
+}
+
+/// Whether the sound that a message is going to play can be read. A page can only get it from its storage in a while.
+priv fn here(a: blunder.App, msg: blunder.Msg) -> bool needs { PageFiles, std.sys.Fs } {
+    let files: Vec<str> = []
+    match msg {
+        .OpenTake(i) => if i < a.review.takes.len() { files.push(a.review.takes[i].file.clone()) }
+        .OpenTape(file) => files.push(file.clone())
+        .PlayDifference => {
+            let (_, about) = a.better_in(a.songs[a.play.song].song)
+            if about is .Some((chord, slip)) { if a.then_and_now(chord, slip) is .Some((then, now)) { files.push(then.0.clone()); files.push(now.0.clone()) } }
+        }
+        // With no recording open, Play takes the newest.
+        .TapeKey(.Play) => if a.screen != .Check && a.screen != .Review && !a.review.takes.is_empty() { files.push(a.review.takes[0].file.clone()) }
+        _ => {}
+    }
+    let all = true
+    for file in files {
+        let path = std.path.join(blunder.takes_dir(HOME), "$file.wav")
+        if PageFiles.fetch(std.bytes.of_str(path).view_of()) == 0i32 { all = false }
+    }
+    all
+}
+
+/// Saves the progress: the page goes out of sight, and may never come back.
+@export("page_save")
+pub fn page_save(handle: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    provide { PageFiles, PageClock } { provide { Files, Hours } { if s.app.unsaved { s.app.save() } } }
 }
 
 /// Saves what is not saved yet: the page is being left.
@@ -74,7 +114,10 @@ pub fn page_turn(handle: u64, width: f32, height: f32) -> bool {
 pub fn page_leave(handle: u64) {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
     defer { std.hot.box_put<State>(handle, move s) }
-    provide { PageFiles, PageClock } { provide { Files, Hours } { if s.app.unsaved { s.app.save() } } }
+    provide { PageFiles, PageClock } { provide { Files, Hours } { 
+        if s.app.recorder.title != "" { s.app.keep_take() }
+        if s.app.unsaved { s.app.save() }
+    } }
 }
 
 /// Opens a place by the name that `--open` takes, for the page's address: #learn:Em. See main.blood.

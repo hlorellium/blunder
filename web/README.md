@@ -1,6 +1,7 @@
 # Blunder in a browser
 
-The whole app, compiled to WebAssembly. Every screen opens and can be pressed. It hears the guitar and plays.
+The whole app, compiled to WebAssembly. Every screen opens and can be pressed. It hears the guitar, plays, and keeps your progress,
+songs and recordings.
 
     brew install llvm lld
     sh web/build.sh              # builds build/web
@@ -21,7 +22,9 @@ it needs. Here the page answers the same questions.
 - `js/host.js`: the window: events, fonts, frames.
 - `js/render.js`: draws the frames with WebGPU, or Canvas 2D where there is none. From Blood, with changes listed at its top.
 - `js/room.js`: the painted room and its light, a plain copy of `native/scene.metal`.
-- `js/files.js`: the player's files.
+- `js/files.js`: the player's files. The app has them in memory, and what changes is written to the browser's storage
+  (IndexedDB) right after, all of it or nothing. The sound of a recording is only in memory while it is needed: `here` in
+  `web.blood` holds back a message that plays one until its sound has arrived.
 - `js/sound.js` and `js/sound-worklet.js`: the microphone and the speaker, for `native/audio_mac.m`. The browser is told not
   to clean up what it hears. The microphone is closed in the menus and while the page is out of sight.
 - `js/listen.js`, `js/network.js` and `js/network-worker.js`: the note network, for `native/listen_mac.m`. It runs beside the
@@ -34,7 +37,8 @@ it needs. Here the page answers the same questions.
 
 - **The guitar and the hand**, the chalk's grain, the curtains, the leaves, the outlines round what can be pressed, and the
   camera's way between places (they fade).
-- **Saving.** Files last until the page is reloaded.
+- **The Mac's files.** The browser has its own progress, and each browser and address has its own too. Clearing the site's
+  data removes it, and a browser that is short of room may do so by itself. Safari does after a week without a visit.
 - **Screen readers.** The Mac's window tells them what is on the screen; the page doesn't yet.
 - Some words still speak of "this Mac", or of System Settings when the microphone is blocked: in a browser, that is allowed
   beside the address.

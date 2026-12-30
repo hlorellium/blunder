@@ -10,6 +10,7 @@
   #light { pointer-events: none; }
   #wait, #sorry { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #42242a; max-width: 32em; text-align: center; }
   #sorry { background: #fffaf0; padding: 1em 1.4em; }
+  #trouble { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); margin: 0 0 1em; background: #fffaf0; color: #8c2020; padding: .6em 1em; max-width: 34em; box-shadow: 0 3px 10px #0005; }
   #mics { background: #fffaf0; color: #42242a; border: 0; padding: .6em; box-shadow: 0 6px 20px #0006; }
   #mics button { display: block; width: 100%; font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: .5em .8em; cursor: pointer; }
   #mics button:hover, #mics button:focus-visible { background: #f3d489; outline: 0; }
@@ -20,5 +21,6 @@
 <dialog id="mics" aria-label="Microphone"></dialog>
 <p id="wait">Opening the club room…</p>
 <p id="sorry" role="alert" hidden></p>
+<p id="trouble" role="status" hidden></p>
 <script type="module" src="host.js"></script>
 </html>

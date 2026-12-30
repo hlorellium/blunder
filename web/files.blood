@@ -18,6 +18,8 @@ shareable extern service PageFiles {
     fn open(path: [u8]) -> i32 = "page_file_open"
     fn path_of(fd: i32, mut out: [u8]) -> u64 = "page_file_path"
     fn close(fd: i32) = "page_file_close"
+    /// Asks for the sound of a recording: 0 while it is on its way, and 1 when it can be read, or never will be.
+    fn fetch(path: [u8]) -> i32 = "page_file_fetch"
 }
 
 shareable extern service PageClock {
@@ -35,7 +37,7 @@ priv fn whole(path: str) -> Vec<u8> needs { PageFiles } fails { std.sys.IoError 
     if size == -1 { fail std.sys.io(.IsDir, path) }
     if size < 0 { fail missing(path) }
     let out: Vec<u8> = Vec.filled(size.to_u64(), 0u8)
-    if size > 0 { let _ = PageFiles.read(std.bytes.of_str(path).view_of(), 0, mut out.slice_mut(0, size.to_u64())) }
+    if size > 0 && PageFiles.read(std.bytes.of_str(path).view_of(), 0, mut out.slice_mut(0, size.to_u64())) != size.to_u64() { fail std.sys.io(.Invalid, path) }
     out
 }
 
