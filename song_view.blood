@@ -29,7 +29,7 @@ pub fn App.song_shown(a: App) -> u64 {
 pub fn draw_song_page(a: App, mut v: ui.View<Msg>) {
     song_keys(mut v)
     if a.song_on() { draw_song_playing(a, mut v) } else if a.play.session.done { draw_song_over(a, mut v) } else { draw_song_plan(a, mut v) }
-    v.key(.Escape, ui.Mods {}, if a.neck.options { Msg.ToggleOptions } else if a.song_on() { Msg.PlayPause } else if a.daily.active { Msg.Go(.Home) } else { Msg.SetTab(.Songs) })
+    v.key(.Escape, ui.Mods {}, if a.song_on() { a.or_close(.PlayPause) } else if a.daily.active { Msg.Go(.Home) } else { Msg.SetTab(.Songs) })
     v.key(.Space, ui.Mods {}, .PlayPause)
 }
 
@@ -41,16 +41,16 @@ priv fn draw_song_plan(a: App, mut v: ui.View<Msg>) {
     let song = e.song
     let s = a.play.session
     v.stack("plan", ui.Box { h: .Fill }) { mut v =>
-        paper_foot(mut v, a.lands(0), .Center) { mut v =>
+        stage_foot(a, mut v, { mut v =>
+            if !s.targets.is_empty() && !a.daily.active { paper_btn(mut v, "sheet", "Whole sheet", false, 0.6, .ToggleSongSheet) }
+            paper_btn(mut v, "edit", "Edit", false, -0.4, .EditSong)
+        }, { mut v =>
             if !s.targets.is_empty() {
-                paper_btn(mut v, "play", if s.count(.Good) > 0 { "Carry on →" } else if s.mode == .Listen { "Hear it →" } else { "Play →" }, true, -0.8, .PlayPause)
                 if s.count(.Good) > 0 { paper_btn(mut v, "again", "Start over", false, 0.6, .Restart) }
                 else if s.running && !s.is_theirs(s.at) { marker_slip(mut v, if s.targets[s.at].note is .Some(n) { "or just pluck ${note_name(n)}" } else { "or just strum ${chord_name(s.targets[s.at].chord)}" }) }
-                if a.daily.active { paper_ways(a, mut v, false) }
-                else { paper_btn(mut v, "sheet", "Whole sheet", false, 0.6, .ToggleSongSheet) }
+                play_ways(a, mut v, if s.count(.Good) > 0 { "Carry on →" } else if s.mode == .Listen { "Hear it →" } else { "Play →" }, false)
             }
-            paper_btn(mut v, "edit", "Edit", false, -0.4, .EditSong)
-        }
+        })
         if !a.daily.active { paper_corner(mut v, a.lands(1)) { mut v => road_slip(a, mut v, song) } }
         on_board(mut v) { mut v =>
             song_back(a, mut v)
@@ -137,12 +137,7 @@ priv fn section_name(secs: Vec<(str, u64, u64)>, i: u64) -> str {
 }
 
 priv fn song_back(a: App, mut v: ui.View<Msg>) {
-    v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v =>
-        if a.daily.active {
-            chalk_btn(mut v, "back", "← studio", 19.0, c_chalk(), .Go(.Home))
-            say(mut v, "part", part_label(a), 15.0, MARKER_FACE, c_chalk_yellow())
-        } else { chalk_btn(mut v, "back", "← songs", 19.0, c_chalk(), .SetTab(.Songs)) }
-    }
+    stage_back(a, mut v, if a.daily.active { ("← Studio", Msg.Go(.Home)) } else { ("← Songs", Msg.SetTab(.Songs)) })
 }
 
 priv fn board_words(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color) {
@@ -229,14 +224,14 @@ priv fn draw_song_over(a: App, mut v: ui.View<Msg>) {
     let s = a.play.session
     let hard = if s.mode == .Play { s.hardest_bars(song.bars.len()) } else { Option<(u64, u64)>.None }
     v.stack("over", ui.Box { h: .Fill }) { mut v =>
-        paper_foot(mut v, a.lands(0), .Center) { mut v =>
+        stage_foot(a, mut v, { mut v => }, { mut v =>
+            paper_btn(mut v, "again", "Play it again", false, 0.6, .Restart)
             if a.daily.active { paper_ways(a, mut v, a.part_well()) }
             else if hard is .Some((sb, eb)) { paper_btn(mut v, "fix", "Slow down bars ${sb + 1} and $eb →", true, -0.8, .FixHardest) }
             else if s.mode == .Play { paper_btn(mut v, "next", "Next →", true, -0.8, .NextStep) }
             else if s.mode == .Listen { paper_btn(mut v, "now", "Now me →", true, -0.8, .SetMode(.Wait)) }
             else { paper_btn(mut v, "time", "Now in time →", true, -0.8, if a.play.melody { .Open(.Song(a.songs[a.play.song].slug.clone(), true)) } else { .PlaySong(a.songs[a.play.song].slug.clone()) }) }
-            paper_btn(mut v, "again", "Play it again", false, 0.6, .Restart)
-        }
+        })
         on_board(mut v) { mut v =>
             song_back(a, mut v)
             v.spacer("air0", .Hug, .Fixed { pt: 12.0 })
@@ -297,7 +292,7 @@ priv fn draw_song_playing(a: App, mut v: ui.View<Msg>) {
     // Words make the sheet taller, so the guitar starts right below the writing on the board.
     let worded = a.play.aids.words && !song.lyrics.is_empty()
     let margin = 52.0 * note_scale(v.width(), v.height())
-    let head: f32 = if worded { 104.0 } else { 128.0 }
+    let head: f32 = if worded { 114.0 } else { 130.0 }
     v.stack("playing", ui.Box { h: .Fill }) { mut v =>
         v.col("play", ui.Box { h: .Fill, pad: ui.Insets { left: margin, top: y + head * k, right: margin, bottom: 20.0 } }) { mut v =>
             v.surface("guitar", NECK_SLOT, .Fill, .Fill)
@@ -306,12 +301,9 @@ priv fn draw_song_playing(a: App, mut v: ui.View<Msg>) {
             let strip_w = (v.width() - margin*2.0) / big / note_scale(v.width(), v.height())
             song_strip(a, mut v, song, strip_w, big)
         }
-        paper_corner(mut v, a.lands(1)) { mut v =>
-            v.row("actions",ui.Box { w: .Hug, gap: 9.0, align: .Center }) { mut v =>
-                listening_slip(a, mut v, chord)
-                if !a.daily.active { paper_btn(mut v,"book","Whole sheet ↗",true,-1.2,.ToggleSongSheet) }
-            }
-            if a.neck.options { draw_options(a, mut v) }
+        stage_corner(a, mut v, chord) { mut v =>
+            // The strip has the bottom to itself, so the way on is up here, as it is in Rhythm.
+            if a.fair_try() && s.mode == .Wait { paper_ways(a, mut v, false) }
             else if a.play.aids.diagram { for i in at + 1..s.targets.len() {
                 if s.loop_end is .Some(end) && s.targets[i].bar >= end { break }
                 if s.targets[i].chord == chord { continue }
@@ -327,21 +319,18 @@ priv fn draw_song_playing(a: App, mut v: ui.View<Msg>) {
         }
         on_board(mut v) { mut v =>
             let bar = s.bar_now(song.bars.len())
-            let title = if a.daily.active { part_label(a) } else { song.title.clone() }
             let section = song.bars[bar].section
             let where = if section.is_empty() { "Bar" } else { section.clone() }
             let position = "$where  ·  ${bar+1} / ${song.bars.len()}"
             let label_size = 22.0 * std.num.min(1.0,260.0/std.num.max(1.0,v.measure_text(position,ui.Font.sized(22.0,CHALK_FACE))))
-            let size = 39.0 * std.num.min(1.0,262.0/std.num.max(1.0,v.measure_text(title,ui.Font.sized(39.0,CHALK_FACE))))
-            v.row("title",ui.Box { h: .Fixed { pt: 50.0 }, gap: 13.0, align: .Center }) { mut v =>
-                chalk(mut v,"song",title,size,c_chalk())
-                chalk_btn(mut v,"back","pause",18.0,c_chalk_dim(),.PlayPause)
-            }
-            v.row("position",ui.Box { h: .Fixed { pt: 28.0 }, gap: 16.0, align: .Center }) { mut v =>
+            let size = 37.0 * std.num.min(1.0,330.0/std.num.max(1.0,v.measure_text(song.title,ui.Font.sized(37.0,CHALK_FACE))))
+            stage_back(a, mut v, ("← Pause", .PlayPause))
+            v.row("title",ui.Box { h: .Fixed { pt: 40.0 }, align: .Center }) { mut v => chalk(mut v,"song",song.title,size,c_chalk()) }
+            v.row("position",ui.Box { h: .Fixed { pt: 25.0 }, gap: 16.0, align: .Center }) { mut v =>
                 chalk(mut v,"section",position,label_size,c_chalk_yellow())
                 chalk_btn(mut v,"show",if a.play.aids.open { "Close" } else { "Show" },18.0,c_chalk(),.Book(.Show))
             }
-            v.row("status",ui.Box { h: .Fixed { pt: 24.0 }, gap: 12.0, align: .Center }) { mut v =>
+            v.row("status",ui.Box { h: .Fixed { pt: 21.0 }, gap: 12.0, align: .Center }) { mut v =>
                 let (line, color) = if a.play.ready { ("Strum ${chord_name(chord)} to start", c_chalk_yellow()) } else { strip_line(s) }
                 if !line.is_empty() {
                     let room = if s.streak >= 3 { 234.0f32 } else { 328.0f32 }
@@ -391,14 +380,11 @@ priv fn song_strip(a: App, mut v: ui.View<Msg>, song: Song, w: f32, big: f32) {
     let scale = big*note_scale(v.width(),v.height())
     // In a small window the guitar keeps its place, and the strip gets shorter.
     v.spacer("rest", .Hug, .Fixed { pt: std.num.max(0.0,1.0-scale)*total })
-    if a.play.aids.open || (a.fair_try() && s.mode == .Wait) {
+    if a.play.aids.open {
         note(mut v, "controls", 0.0, -0.4) { mut n =>
-            if a.play.aids.open {
-                book_aids(a, mut n, true)
-                let chord = s.targets[a.song_shown()].chord
-                if has_easy_for(a.instrument, chord) { n.beside(); n.press(other_version(chord, a.easy), 16.0, .SetEasy(!a.easy)) }
-            }
-            if a.fair_try() && s.mode == .Wait { n.beside_if(a.play.aids.open); n.press("Leave it for tomorrow →", 16.0, .NextStep) }
+            book_aids(a, mut n, true)
+            let chord = s.targets[a.song_shown()].chord
+            if has_easy_for(a.instrument, chord) { n.beside(); n.press(other_version(chord, a.easy), 16.0, .SetEasy(!a.easy)) }
         }
         v.spacer("air",.Hug,.Fixed { pt: 18.0 })
     }

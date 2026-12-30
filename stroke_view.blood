@@ -27,7 +27,7 @@ pub fn draw_strokes(a: App, mut v: ui.View<Msg>) {
         v.space()
         if c.taking || !r.rows.is_empty() { paper_btn(mut v, "redo", if c.taking { "Cancel stroke" } else { "Redo last" }, false, -0.6, .RedoPrompt) }
         paper_btn(mut v, "skip", "Skip", false, 0.8, .SkipPrompt)
-    }, { mut v => mic_slip(a, mut v) }, { mut v => chalk_name(mut v, c.name(), "") { mut v => neck_back(a, mut v) } })
+    }, 0, { mut v => }, { mut v => chalk_name(mut v, c.name(), "") { mut v => neck_back(a, mut v) } })
 }
 
 pub fn stroke_results(a: App, mut v: ui.View<Msg>, room: f32, g: f32) {

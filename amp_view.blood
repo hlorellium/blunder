@@ -85,12 +85,9 @@ pub fn draw_amp(a: App, mut v: ui.View<Msg>) {
                 n.line("Free jam", 30.0, .Marker, c_ink())
             }
         }
-        paper_corner(mut v, a.lands(1)) { mut v =>
-            listening_slip(a, mut v, shown)
-            if a.neck.options { draw_options(a, mut v) }
-        }
+        stage_corner(a, mut v, shown) { mut v => }
     }
-    v.key(.Escape, ui.Mods {}, if a.neck.options { Msg.ToggleOptions } else { Msg.Go(.Home) })
+    v.key(.Escape, ui.Mods {}, a.or_close(.Go(.Home)))
     v.key(.Space, ui.Mods {}, .JamToggle)
 }
 

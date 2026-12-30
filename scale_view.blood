@@ -37,19 +37,18 @@ pub fn draw_scale(a: App, mut v: ui.View<Msg>) {
             if !a.note.is_empty() { n.line(a.note, 16.0, .Pencil, c_ink_dim()) }
         }
         v.space()
-        paper_btn(mut v, "hear", "▶ Hear note", false, -0.6, .HearIt)
-        paper_btn(mut v, "jam", "Jam over vamp →", false, 0.4, .JamScale(sc.scale))
+        paper_btn(mut v, "hear", "▶ Hear it", false, -0.6, .HearIt)
         paper_ways(a, mut v, sc.done)
-    }, { mut v =>
-        listening_slip(a, mut v, a.instrument.default_chord())
-        if a.neck.options { draw_options(a, mut v); return }
+    }, a.instrument.default_chord(), { mut v =>
         note(mut v, "scales", 212.0, 0.8) { mut n =>
             n.line("Scales", 15.0, .Pencil, c_ink_dim())
             for i in 0..SCALES.len {
                 let done = a.progress.has(Step.Scale(i).id())
                 let lbl = if done { "✓ ${SCALES[i].name}" } else { SCALES[i].name.clone() }
-                n.choice(lbl, 184.0, 15.5, i == sc.scale, .Open(.Scale(i)))
+                n.line(lbl, 17.0, .Marker, if i == sc.scale { c_ink() } else if done { c_ink_green() } else { c_ink_dim() })
+                n.pick(i == sc.scale, .Open(.Scale(i)))
             }
+            n.press("Jam with it →", 16.0, .JamScale(sc.scale))
         }
-    }, { mut v => chalk_name(mut v, spec.name, "scale", { mut v => neck_back(a, mut v) }) })
+    }, { mut v => chalk_name(mut v, spec.name, "", { mut v => neck_back(a, mut v) }) })
 }

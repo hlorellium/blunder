@@ -11,22 +11,19 @@ pub fn draw_tuner(a: App, mut v: ui.View<Msg>) {
     let now: Option<(u64, f32)> = if t.pitch is .Some(p) { .Some(a.instrument.nearest(p)) } else { .None }
     v.stack("tuner", ui.Box { h: .Fill }) { mut v =>
         v.row("picture", ui.Box { h: .Fill, pad: ui.Insets { left: x + 372.0 * k, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.surface("headstock", NECK_SLOT, .Fill, .Fill) }
-        paper_foot(mut v, a.lands(0), .End) { mut v =>
+        stage_foot(a, mut v, { mut v =>
             let (word, ink, more) = tuner_words(a, now, all)
             note(mut v, "note", 440.0, -0.5) { mut n =>
                 n.line(word, 28.0, .Marker, ink)
                 if !more.is_empty() { n.line(more, 17.0, .Pencil, c_ink_dim()) }
             }
-            v.space()
+        }, { mut v =>
             if all { paper_btn(mut v, "next", if a.daily.active { "Next →" } else { "Done →" }, true, 0.8, .NextStep) }
             else if a.daily.active { paper_btn(mut v, "leave", "It's in tune already →", false, 0.8, .NextStep) }
-        }
-        paper_corner(mut v, a.lands(1)) { mut v => mic_slip(a, mut v) }
+        })
+        stage_corner(a, mut v, 0) { mut v => }
         on_board(mut v) { mut v =>
-            v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v =>
-                chalk_btn(mut v, "back", "← studio", 19.0, c_chalk(), .Go(.Home))
-                if a.daily.active { say(mut v, "part", "before you start", 15.0, MARKER_FACE, c_chalk_yellow()) }
-            }
+            stage_back(a, mut v, ("← Studio", .Go(.Home)))
             let title = if t.poly() { "All ${a.instrument.count_words()}" } else if now is .Some((s, _)) { a.instrument.string_name(s) } else if all { "All in tune" } else { "Tune up" }
             v.row("title", ui.Box { h: .Fixed { pt: 92.0 }, align: .Center }) { mut v => chalk(mut v, "t", title, 66.0, c_chalk()) }
             if t.poly() { chalk_strings(mut v, a.instrument, a.ear.poly_cents) } else { chalk_trace(a, mut v, if now is .Some(_) { a.tuner.trace_at } else { .None }, t.missed >= 4) }
@@ -102,16 +99,6 @@ priv fn trail(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, cents: f
     c.line(pt(x0, y0), pt(x1, y1), pen(6.0, ink.with_alpha(strong)))
 }
 
-/// Whether the microphone hears anything, and the way to change it.
-priv fn mic_slip(a: App, mut v: ui.View<Msg>) {
-    let lit = if a.mic.active() { std.num.min(1.0, a.ear.level * 14.0) } else { 0.0 }
-    note(mut v, "slip", 0.0, 0.5) { mut n =>
-        if !a.mic.active() { let (status, _) = mic_line(a.mic); n.line(status, 16.0, .Marker, c_ink_red()); n.beside() }
-        n.level(lit)
-        mic_ways(a, mut n, true)
-    }
-}
-
 /// All strings at once: on the line is right.
 priv fn chalk_strings(mut v: ui.View<Msg>, kind: Strings, poly: [Option<f32>; 6]) {
     let n = kind.count()
@@ -145,13 +132,4 @@ priv fn string_ring(mut v: ui.View<Msg>, kind: Strings, s: u64, done: bool, now:
         bg: .Some(c_clear()), hover_bg: .Some(c_clear()), pressed_bg: .Some(c_clear()), pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 }
     })
     v.button_box("b", kind.string_short(s), .Fixed { pt: 48.0 }, .Fixed { pt: 54.0 }, st, .PluckString(s))
-}
-
-/// Which microphone, and whether it is on. `beside` is for the row that is already there.
-priv fn mic_ways(a: App, mut n: Note, beside: bool) {
-    if a.mic == .Pretend { return }
-    n.beside_if(beside)
-    n.press("mic ▾", 16.0, .PickMic)
-    n.beside()
-    if a.mic == .Denied || a.mic == .Missing { n.press("try again", 16.0, .RetryMic) } else { n.press(if a.mic == .Muted { "unmute" } else { "mute" }, 16.0, .ToggleMute) }
 }

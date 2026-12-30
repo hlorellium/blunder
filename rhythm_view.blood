@@ -10,7 +10,7 @@ pub fn App.next_rhythm(a: App) -> u64 {
 pub fn draw_rhythm(a: App, mut v: ui.View<Msg>) {
     if a.rhythm.running { rhythm_playing(a, mut v) } else { rhythm_board(a, mut v) }
     let (_, back) = a.way_back()
-    v.key(.Escape, ui.Mods {}, if a.rhythm.running { Msg.PlayPause } else { move back })
+    v.key(.Escape, ui.Mods {}, if a.rhythm.running { a.or_close(.PlayPause) } else { move back })
     v.key(.Space, ui.Mods {}, .PlayPause)
 }
 
@@ -21,12 +21,10 @@ priv fn rhythm_board(a: App, mut v: ui.View<Msg>) {
     let r = a.rhythm
     let pat = PATTERNS[r.pattern]
     v.stack("plan", ui.Box { h: .Fill }) { mut v =>
-        paper_foot(mut v, a.lands(0), .Center) { mut v =>
-            let on = r.done || (a.daily.active && a.part_well())
-            paper_btn(mut v, "play", if r.total > 0 { "Carry on →" } else { "Play →" }, !on, -0.8, .PlayPause)
-            if r.total > 0 { paper_btn(mut v, "again", "Start over", false, 0.6, .Restart) }
-            if on || a.daily.active { paper_ways(a, mut v, on) }
-        }
+        let on = r.done || (a.daily.active && a.part_well())
+        stage_foot(a, mut v, { mut v => if r.total > 0 { paper_btn(mut v, "again", "Start over", false, -0.6, .Restart) } }, { mut v =>
+            play_ways(a, mut v, if r.total > 0 { "Carry on →" } else { "Play →" }, on)
+        })
         paper_corner(mut v, a.lands(1)) { mut v =>
             note(mut v, "how", 322.0, 0.8) { mut n =>
                 n.hang()
@@ -36,11 +34,7 @@ priv fn rhythm_board(a: App, mut v: ui.View<Msg>) {
             }
         }
         on_board(mut v) { mut v =>
-            v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v =>
-                let (words, back) = a.way_back()
-                chalk_btn(mut v, "back", words.lower(), 19.0, c_chalk(), back)
-                if a.daily.active { say(mut v, "part", part_label(a), 15.0, MARKER_FACE, c_chalk_yellow()) }
-            }
+            stage_back(a, mut v, a.way_back())
             chalk(mut v, "title", "Rhythm", 66.0, c_chalk())
             chalk(mut v, "sub", "Strum when the pick reaches an arrow.", 18.0, c_chalk_dim())
             v.spacer("air", .Hug, .Fixed { pt: 10.0 })
@@ -122,8 +116,7 @@ priv fn rhythm_playing(a: App, mut v: ui.View<Msg>) {
     v.stack("playing", ui.Box { h: .Fill }) { mut v =>
         v.surface("guitar", NECK_SLOT, .Fill, .Fill)
         v.col("strip-at", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: (w - STRIP_W * g) * 0.5, top: 0.0, right: 0.0, bottom: 36.0 * g } }) { mut v => strum_strip(r, mut v, g) }
-        paper_corner(mut v, a.lands(1)) { mut v =>
-            mic_slip(a, mut v)
+        stage_corner(a, mut v, 0) { mut v =>
             if strum_cleared(a) { paper_ways(a, mut v, true) } else if a.daily.active && a.fair_try() { paper_ways(a, mut v, false) }
             if r.streak >= 3 { note(mut v, "run", 0.0, 1.6) { mut n => n.line("${r.streak} in a row", 23.0, .Marker, c_ink_green()) } }
         }

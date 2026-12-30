@@ -229,9 +229,11 @@ pub fn chalk_head(mut v: ui.View<Msg>, kind: Strings, ix: u64, easy: bool, under
 
 /// A name in the same place, with nothing to switch.
 pub fn chalk_name(mut v: ui.View<Msg>, name: str, more: str, back: |mut ui.View<Msg>| -> ()) {
+    // A long name is written smaller, so that all of it is on the board.
+    let size = 82.0 * std.num.min(1.0, 318.0 / std.num.max(v.measure_text(name, ui.Font.sized(82.0, CHALK_FACE)), 1.0))
     v.stack("head", ui.Box { w: .Hug, h: .Hug }) { mut v =>
         v.row("chord", ui.Box { w: .Hug, h: .Fixed { pt: 134.0 }, align: .Center, gap: 12.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            edged(mut v, "name", name, 82.0, CHALK_FACE, c_chalk())
+            edged(mut v, "name", name, size, CHALK_FACE, c_chalk())
             if more != "" { edged(mut v, "which", more, 16.0, MARKER_FACE, c_chalk()) }
         }
         v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v => back(mut v) }

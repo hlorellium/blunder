@@ -77,14 +77,6 @@ pub fn part_label(a: App) -> str {
     else { "Before you start" }
 }
 
-/// The same ways on, as slips of paper.
-pub fn paper_ways(a: App, mut v: ui.View<Msg>, well: bool) {
-    let left: u64 = 0
-    for p in a.progress.plan.parts { if !p.done { left += 1 } }
-    if well { paper_btn(mut v, "next", if a.daily.active && a.daily.part is .Some(_) && left == 0 { "Done for today →" } else { "Next →" }, true, 0.8, .NextStep) }
-    else if a.daily.active { paper_btn(mut v, "leave", if a.fair_try() { "Leave it for tomorrow →" } else { "Skip" }, a.fair_try(), 0.8, .NextStep) }
-}
-
 /// One step back. From a song's pages that is its board, if it has one.
 pub fn App.way_back(a: App) -> (str, Msg) {
     if a.screen == .Check { return ("← Recordings", .ShowList) }
@@ -144,6 +136,6 @@ priv fn draw_screen(a: App, mut v: ui.View<Msg>) {
     if a.screen == .Reading { draw_reading(a, mut v); return }
     if a.screen == .Scale { draw_scale(a, mut v); return }
     if a.screen == .Rhythm { draw_rhythm(a, mut v); return }
-    if a.screen == .Tuner { draw_tuner(a, mut v); v.key(.Escape, ui.Mods {}, .Go(.Home)); return }
+    if a.screen == .Tuner { draw_tuner(a, mut v); v.key(.Escape, ui.Mods {}, a.or_close(.Go(.Home))); return }
     draw_check(a, mut v)
 }

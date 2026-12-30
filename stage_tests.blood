@@ -1,0 +1,49 @@
+namespace blunder
+
+priv fn stage_app(at: u64) -> App needs { std.sys.Fs, std.sys.Process, std.sys.Clock, Sound, Network } {
+    let song = parse_song("title: One\n[V]\nEm | D | Em | D") catch { _ => Song {} }
+    let a = App.new("/nowhere", [Entry { slug: "one", path: "", song, text: "" }], Progress { done: [], best: [], song: "one" }, .Listening)
+    match at {
+        0 => a.open(.Learn(0))
+        1 => a.open(.Change(AM, C_MAJOR))
+        2 => a.open(.Scale(0))
+        3 => a.open(.Tune)
+        4 => { a.open(.Rhythm(0)); a.update(.PlayPause, 0.0) }
+        _ => a.update(.PlaySong("one"), 0.0)
+    }
+    a.arrive()
+    // The paper has landed.
+    a.page.age = 60.0
+    a
+}
+
+test "the options are in the same corner on every playing screen, and Esc closes them first" {
+    provide { std.sys.Host, Sound, Network } {
+        for i in 0..6u64 {
+            assert answers(stage_app(i), 1060.0, 20.0, 1180.0, 62.0).contains("options")
+            let a = stage_app(i)
+            assert a.or_close(.PlayPause) is .PlayPause
+            a.neck.options = true
+            assert a.or_close(.PlayPause) is .ToggleOptions
+            let open = answers(move a, 860.0, 0.0, 1180.0, 400.0)
+            assert open.contains("mic") && open.contains("mute")
+            // Only what works there.
+            assert open.contains("hand") == (i != 3 && i != 4)
+        }
+    }
+}
+
+test "the way back is the first thing on the board" {
+    provide { std.sys.Host, Sound, Network } {
+        for i in 0..4u64 { assert answers(stage_app(i), 40.0, 80.0, 130.0, 108.0).contains("go") }
+        assert answers(stage_app(5), 40.0, 80.0, 130.0, 108.0).contains("play")
+    }
+}
+
+test "the whole sheet is among the song's options" {
+    provide { std.sys.Host, Sound, Network } {
+        let a = stage_app(5)
+        a.neck.options = true
+        assert answers(move a, 860.0, 0.0, 1180.0, 400.0).contains("back")
+    }
+}

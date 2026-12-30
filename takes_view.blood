@@ -19,7 +19,7 @@ pub fn draw_check(a: App, mut v: ui.View<Msg>) {
         v.space()
         if !k.results.is_empty() { paper_btn(mut v, "redo", "Do the last one again", false, -0.6, .RedoPrompt) }
         paper_btn(mut v, "skip", "Skip ${chord_name(p.chord)}", false, 0.8, .SkipPrompt)
-    }, { mut v => mic_slip(a, mut v) }, { mut v =>
+    }, 0, { mut v => }, { mut v =>
         chalk_name(mut v, p.name(), if p.what == "clean" && has_easy(p.chord) { version_name(p.chord, false) } else { "" }) { mut v => neck_back(a, mut v) }
     })
 }
@@ -105,7 +105,7 @@ priv fn draw_plucks(a: App, mut v: ui.View<Msg>) {
         if r.plucking() { paper_btn(mut v, "redo", "My fingers moved", false, -0.6, .RedoPrompt) }
         else if !r.results.is_empty() { paper_btn(mut v, "redo", "Do the last one again", false, -0.6, .RedoPrompt) }
         paper_btn(mut v, "skip", "Skip ${c.name}", false, 0.8, .SkipPrompt)
-    }, { mut v => mic_slip(a, mut v) }, { mut v => chalk_name(mut v, k.name(), "") { mut v => neck_back(a, mut v) } })
+    }, 0, { mut v => }, { mut v => chalk_name(mut v, k.name(), "") { mut v => neck_back(a, mut v) } })
 }
 
 /// Which corrections were fair. Pressing a line plays that strum.

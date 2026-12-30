@@ -391,7 +391,7 @@ pub fn neck_frame(a: App, rect: [f32; 4], has_surface: bool) -> NeckFrame {
         full
         focus: a.neck.focus
         // The book covers the guitar slot. Its tabs and page gestures own those clicks.
-        covered: a.in_book() || (a.neck.options && (a.close_up() || a.song_on() || a.screen == .Jam))
+        covered: a.in_book() || (a.neck.options && (a.close_up() || a.song_on() || a.screen == .Jam || a.screen == .Tuner || a.screen == .Rhythm))
         reset: a.neck.camera_reset
         split: if a.paged() { PANEL_SPLIT } else { 0.0 }
     }

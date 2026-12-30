@@ -65,7 +65,7 @@ test "everything on the small notes can be pressed" {
     assert got.contains("mic") && got.contains("retry")
     let rhythm = App.new("/nowhere", [], Progress { done: [], best: [], song: "" }, .Pretend)
     rhythm.open(.Rhythm(0))
-    assert answers(move rhythm, 0.0, 690.0, 300.0, 780.0).contains("play")
+    assert answers(move rhythm, 880.0, 690.0, 1180.0, 780.0).contains("play")
 }
 
 priv fn watch_app() -> App {

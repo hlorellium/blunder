@@ -1,0 +1,147 @@
+/// What every playing screen shares, so that a player who knows one knows them all. The way back comes first on the board,
+/// with the part of the day beside it. The corner has the listening slip, and at most one more below it. Along the bottom
+/// the words are on the left and the ways on at the right, the golden one last.
+namespace blunder
+
+/// The way back, for the top of the board.
+pub fn stage_back(a: App, mut v: ui.View<Msg>, move way: (str, Msg)) {
+    v.row("back-row", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, gap: 14.0 }) { mut v => back_words(a, mut v, way) }
+}
+
+/// The same for a head that has a row for it.
+pub fn neck_back(a: App, mut v: ui.View<Msg>) { back_words(a, mut v, a.way_back()) }
+
+priv fn back_words(a: App, mut v: ui.View<Msg>, move way: (str, Msg)) {
+    let (words, back) = way
+    chalk_btn(mut v, "back", words.lower(), 19.0, c_chalk(), back)
+    if a.daily.active { say(mut v, "part", part_label(a), 15.0, MARKER_FACE, c_chalk_yellow()) }
+}
+
+/// The ways on from a board: to play, and past it. Whichever is the way on now is golden and comes last.
+pub fn play_ways(a: App, mut v: ui.View<Msg>, play: str, well: bool) {
+    let past = well || a.fair_try()
+    if past { paper_btn(mut v, "play", play, false, -0.6, .PlayPause) }
+    if past || a.daily.active { paper_ways(a, mut v, well) }
+    if !past { paper_btn(mut v, "play", play, true, 0.8, .PlayPause) }
+}
+
+/// Esc closes the options first.
+pub fn App.or_close(a: App, move back: Msg) -> Msg { if a.neck.options { Msg.ToggleOptions } else { move back } }
+
+/// The corner: what Blunder hears, and below it the options or the one slip that helps here.
+pub fn stage_corner(a: App, mut v: ui.View<Msg>, want: u64, more: |mut ui.View<Msg>| -> ()) {
+    paper_corner(mut v, a.lands(1)) { mut v =>
+        listening_slip(a, mut v, want)
+        if a.neck.options { draw_options(a, mut v) } else { more(mut v) }
+    }
+}
+
+/// The bottom row of a screen that has no hand on the neck.
+pub fn stage_foot(a: App, mut v: ui.View<Msg>, words: |mut ui.View<Msg>| -> (), ways: |mut ui.View<Msg>| -> ()) {
+    paper_foot(mut v, a.lands(0), .End) { mut v =>
+        words(mut v)
+        v.space()
+        ways(mut v)
+    }
+}
+
+/// The same ways on, as slips of paper.
+pub fn paper_ways(a: App, mut v: ui.View<Msg>, well: bool) {
+    let left: u64 = 0
+    for p in a.progress.plan.parts { if !p.done { left += 1 } }
+    if well { paper_btn(mut v, "next", if a.daily.active && a.daily.part is .Some(_) && left == 0 { "Done for today →" } else { "Next →" }, true, 0.8, .NextStep) }
+    else if a.daily.active { paper_btn(mut v, "leave", if a.fair_try() { "Leave it for tomorrow →" } else { "Skip" }, a.fair_try(), 0.8, .NextStep) }
+}
+
+/// The hand on the neck, and what goes around it: a row of paper below, the corner, and the board. `want` is the chord
+/// to hear, and `more` is the one slip that may lie under the listening one.
+pub fn at_the_neck(a: App, mut v: ui.View<Msg>, foot: |mut ui.View<Msg>| -> (), want: u64, more: |mut ui.View<Msg>| -> (), head: |mut ui.View<Msg>| -> ()) {
+    let (_, y, k) = board_place(v.width(), v.height())
+    let big = grown(v.width(), v.height())
+    v.stack("page", ui.Box { h: .Fill }) { mut v =>
+        // The board's writing is laid out below the back button, so the hand starts where it ends.
+        // The board comes last, because the padding around the other layers would swallow its clicks.
+        v.col("play", ui.Box { h: .Fill, pad: ui.Insets { left: 26.0, top: y + 128.0 * k, right: 26.0, bottom: 22.0 } }) { mut v =>
+            v.surface("guitar", NECK_SLOT, .Fill, .Fill)
+            // Always the same height, so the guitar holds still when the words change.
+            let foot_h = (if a.paged() { 112.0f32 } else if a.screen == .Reading { MUSIC_H * note_scale(v.width(), v.height()) } else { 150.0f32 }) * big
+            v.stack("foot-at", ui.Box { h: .Fixed { pt: foot_h } }) { mut v =>
+                on_its_way(mut v, a.lands(0), foot_h + 40.0, 0.0, v.width() - 52.0, foot_h) { mut v =>
+                    v.row("foot", ui.Box { h: .Fill, align: .End }) { mut v => paper_row(mut v, v.width() - 52.0, .End, foot) }
+                }
+            }
+        }
+        stage_corner(a, mut v, want, more)
+        on_board(mut v, head)
+    }
+    let (_, back) = a.way_back()
+    v.key(.Escape, ui.Mods {}, a.or_close(move back))
+    // Nothing is played while Blunder listens for the test.
+    if a.screen != .Check && a.screen != .Reading { v.key(.Space, ui.Mods {}, .HearIt) }
+}
+
+/// The slip at the top right: what the app hears right now, so the player is never left guessing, and the options.
+priv fn listening_slip(a: App, mut v: ui.View<Msg>, want: u64) {
+    let busy = a.band.busy > 0 && a.mic == .Listening
+    let lit = if a.mic.active() { std.num.min(1.0, a.ear.level * 14.0) } else { 0.0 }
+    let (status, _) = mic_line(a.mic)
+    let correcting = (a.screen == .Learn && (a.lesson.checking_strings() || a.lesson.teaching.last().focus is .Some(_) || !a.lesson.heard.earns_credit())) ||
+        (a.screen == .Change && a.flow.fix != "") || a.screen == .Reading || a.screen == .Scale || a.screen == .Tuner || a.screen == .Rhythm || a.screen == .Check
+    note(mut v, "slip", 0.0, 0.5) { mut n =>
+        if !a.mic.active() {
+            n.line(status, 16.0, .Marker, c_ink_red())
+            n.beside()
+            // The way to be heard again is right there, not behind the options.
+            if a.mic == .Denied || a.mic == .Missing { n.press("try again", 16.0, .RetryMic); n.beside() }
+            else if a.mic == .Muted { n.press("unmute", 16.0, .ToggleMute); n.beside() }
+        }
+        else if !busy && !correcting && a.ear.level >= a.ear.quiet() && a.ear.live.current is .Some(ix) {
+            n.line("I hear ${chord_name(ix)}", 16.0, .Marker, if ix == want { c_ink_green() } else { c_ink_dim() })
+            n.beside()
+        }
+        if (a.screen == .Reading || a.screen == .Scale) && a.mic.active() && !busy && a.ear.level >= a.ear.quiet() && a.ear.clarity >= 0.8 && a.ear.pitch is .Some(p) {
+            n.line("I hear ${note_name(std.f32.floor(p + 0.5).to_i64())}", 16.0, .Marker, c_ink_dim())
+            n.beside()
+        }
+        if a.recorder.rolling() { n.line("● recording", 16.0, .Marker, c_ink()); n.beside() }
+        n.level(lit)
+        n.beside()
+        n.press(if a.neck.options { "close" } else { "options" }, 16.0, .ToggleOptions)
+    }
+}
+
+/// Everything that isn't needed while playing.
+priv fn draw_options(a: App, mut v: ui.View<Msg>) {
+    note(mut v, "options", 262.0, 0.0) { mut n =>
+        let (mic, color) = mic_line(a.mic)
+        n.line(mic, 16.0, .Pencil, on_paper(color))
+        if a.simpler_ear() { n.line("Using a simpler kind of listening", 16.0, .Pencil, c_ink_dim()) }
+        mic_ways(a, mut n, false)
+        // Nothing else can be set while a string is tuned or Blunder is tested.
+        if a.screen == .Tuner || a.screen == .Check { return }
+        if a.screen == .Song && !a.daily.active { n.press("Whole sheet ↗", 16.0, .ToggleSongSheet) }
+        if a.screen == .Song && !a.recorder.on { n.press(if a.progress.tapes_off { "Record songs by themselves" } else { "✓ Songs record themselves" }, 16.0, .SongTapes) }
+        if a.mic.active() && (a.recorder.on || (a.take_title() != "" && (a.screen != .Song || a.progress.tapes_off))) {
+            n.press(if a.recorder.on { "● Stop recording  ${clock_time(a.recorder.secs())}" } else { "● Record" }, 16.0, .ToggleRecord)
+        }
+        let watching = a.screen == .Change && a.neck.watching
+        if watching { n.press("Play along, any chord", 16.0, .Go(.Jam)) }
+        else if a.screen == .Change { n.press("Watch the fingers", 16.0, .WatchChange) }
+        if a.screen != .Jam && !watching { n.press("Start over", 16.0, .Restart) }
+        if a.screen == .Rhythm { return }
+        n.press(if a.neck.hand { "Hide hand" } else { "Show hand" }, 16.0, .ToggleHand)
+        if a.neck.hand && a.screen != .Jam && !watching { n.press(if a.neck.follow { "✓ Hand follows what I play" } else { "Hand follows what I play" }, 16.0, .ToggleFollow) }
+        if watching { n.line("Drag the ${a.instrument.name()} to turn it", 16.0, .Pencil, c_ink_dim()) }
+        n.press("Reset view", 16.0, .ResetView)
+        if !a.recorder.on { n.press("Hide everything (Esc to return)", 16.0, .ToggleFocus) }
+    }
+}
+
+/// Which microphone, and whether it is on. `beside` is for the row that is already there.
+priv fn mic_ways(a: App, mut n: Note, beside: bool) {
+    if a.mic == .Pretend { return }
+    n.beside_if(beside)
+    n.press("mic ▾", 16.0, .PickMic)
+    n.beside()
+    if a.mic == .Denied || a.mic == .Missing { n.press("try again", 16.0, .RetryMic) } else { n.press(if a.mic == .Muted { "unmute" } else { "mute" }, 16.0, .ToggleMute) }
+}

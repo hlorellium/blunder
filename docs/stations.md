@@ -67,6 +67,18 @@ If one of these steps isn't enough, change how places work instead of adding an 
 - The instrument on the wall is the one the player isn't holding. Only that patch of the board's picture is swapped:
   `wallPatch` in `room/stations.h`, `native/wall.png`, `sh room/build.sh wall`. Render it again when the wall or its light changes.
 
+## What every playing screen shares
+
+It is all in `stage.blood`, so a new playing screen starts from there.
+
+- **The way back** is the first thing on the board, with the part of the day beside it (`stage_back`). While a song plays it says
+  "← pause". Rhythm has no board while it plays, so there it is on the note with the strum's name.
+- **The corner** at the top right (`stage_corner`) has the listening slip with the options, and at most one slip below it that helps here.
+  The options show only what works on that screen. Esc closes them before it goes back (`App.or_close`).
+- **The bottom row** (`stage_foot`, or `at_the_neck` with a hand on the neck): words on the left, ways on at the right, the golden one last.
+  When a strip of music takes the bottom, the way on is in the corner.
+- The middle is each screen's own. Two panels for a change and the close view of the strings for Rhythm stay as they are.
+
 ## Looking at one
 
     sh tools/look.sh build/look jam recordings
