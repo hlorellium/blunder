@@ -44,7 +44,7 @@ typedef struct {
     BLFrame frame;
     float eye[8];                   // where, how it is turned, how much it sees
     float wire[24][11];             // where, how big, how it is turned, whether it is hidden
-    float pick[7], sleeve[7];
+    float pick[7], sleeve[7], shadowEye[8];
     int pickRests, pickHidden, hand, handMoved, alone, rests, shown, drawn;
     float left, width, seen;        // where the picture lies in the window, and how much of it the next one leaves
 } Picture;
@@ -59,6 +59,8 @@ static BOOL drags; static float downAt[2], lastAt[2];
 static void put(float *to, V at, simd_quatf q) { to[0]=at.x; to[1]=at.y; to[2]=at.z; to[3]=q.vector.x; to[4]=q.vector.y; to[5]=q.vector.z; to[6]=q.vector.w; }
 static void fill(Picture *p, const BLNeck *n) {
     put(p->eye,n->eye.at,n->eye.turn); p->eye[7]=n->eye.tall;
+    BLShadowEye sh=shadowViewFor(&n->eye,n->shot.cm,n->win,NULL,NULL);
+    put(p->shadowEye,sh.at,sh.turn); p->shadowEye[7]=sh.halfExtent;
     for (int s=0;s<6;s++) for (int i=0;i<4;i++) {
         const BLSpan *w=&n->wire[s][i]; float *to=p->wire[4*s+i];
         to[0]=w->at.x; to[1]=w->at.y; to[2]=w->at.z; to[3]=w->size.x; to[4]=w->size.y; to[5]=w->size.z;

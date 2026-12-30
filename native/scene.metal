@@ -27,6 +27,8 @@ struct U {
     float4 guitar;              // how much its headstock, neck and body are pointed at, and how far it is moved aside
     float4 palette[32];
     float4 extra;               // x: hand is present in this frame
+    float4 shadowRow[3];        // camera-space (x, y, z, 1) -> directional hand shadow (u, v, depth)
+    float4 camProj;             // x: tan(fovY/2)*aspect, y: tan(fovY/2), z: 1/shadowSize, w: 1
 };
 struct V { float4 pos [[position]]; float2 uv; };
 
@@ -109,16 +111,63 @@ fragment float4 age(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<flo
 }
 
 float cel(float at, float x) { float w=clamp(fwidth(x)*.8,.002,.2); return smoothstep(at-w,at+w,x); }
-// Walk from a surface toward the light through the hand's depth. `cm` is points per centimetre.
-float shade(texture2d<float> gh, texture2d<float> zh, float2 uv, float2 px, float z, float3 l, float cm, float bias, float reach, float jitter) {
-    for (int i=1;i<=32;i++) {
-        float d=reach*(i-jitter)/32.;
-        float2 at=uv+px*float2(l.x,-l.y)*d*cm;
-        if (gh.sample(near,at).a<.1) continue;
-        float gap=(z-l.z*d)-depthAt(zh,at);
-        if (gap>bias && gap<3.6) return 1;
+// Directional 1024x1024 hand shadow map lookup with 9-tap Vogel disk PCF.
+float shadowAt(texture2d<float> shMap, constant U &u, float2 P, float z, float3 n, float nOff, float bias, float maxGap, float radius) {
+    float2 ndc=P/u.pt*2.-1.;
+    float3 cam=float3(ndc.x*u.camProj.x*z,-ndc.y*u.camProj.y*z,-z)+n*nOff;
+    float4 c4=float4(cam,1.);
+    float3 sh=float3(dot(u.shadowRow[0],c4),dot(u.shadowRow[1],c4),dot(u.shadowRow[2],c4));
+    if (sh.x<=.002 || sh.x>=.998 || sh.y<=.002 || sh.y>=.998 || sh.z<=0. || sh.z>=1.) return 0.;
+    const float2 disk[]={float2(.236,0.),float2(-.301,.276),float2(.046,-.525),float2(.379,.495),float2(-.696,-.123),float2(.660,-.419),float2(-.223,.820),float2(-.440,-.800),float2(.912,.336)};
+    float hit_=0., r=radius*u.camProj.z;
+    for (int i=0;i<9;i++) {
+        float d=shMap.sample(near,sh.xy+disk[i]*r).r;
+        float gap=(sh.z-d)*100.;
+        if (gap>bias && gap<maxGap) hit_+=1.-smoothstep(maxGap*.75,maxGap,gap);
     }
-    return 0;
+    return hit_/9.;
+}
+// Separable depth-aware skin normal smoothing at half-res (cached when the hand moves; replaces 56 full-res taps/px).
+fragment float4 skinBlurH(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> gh [[texture(0)]], texture2d<float> zh [[texture(1)]]) {
+    float4 c=gh.sample(near,v.uv);
+    if (c.a<.1 || round(c.z*32)!=20.) return float4(0);
+    float2 cxy=c.xy*2-1;
+    float3 cn=float3(cxy,sqrt(saturate(1-dot(cxy,cxy))));
+    float cz=depthAt(zh,v.uv);
+    float k=min(u.pt.x/1180,u.pt.y/780);
+    float stepX=min(28*k,.48*u.cm)/(6.*u.view.x);
+    float3 sum=cn;
+    for (int i=-6;i<=6;i++) {
+        if (i==0) continue;
+        float f=float(i)/6.;
+        float2 at=v.uv+float2(float(i)*stepX,0);
+        float4 ht=gh.sample(near,at);
+        if (ht.a>=.1 && round(ht.z*32)==20.) {
+            float2 xy=ht.xy*2-1;
+            float3 on_=float3(xy,sqrt(saturate(1-dot(xy,xy))));
+            float w=exp(-1.6*f*f)*(1-smoothstep(.3,1.3,abs(depthAt(zh,at)-cz)));
+            sum+=on_*w;
+        }
+    }
+    return float4(normalize(sum),cz);
+}
+fragment float4 skinBlurV(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> tmp [[texture(0)]]) {
+    float4 c=tmp.sample(near,v.uv);
+    if (c.w<=0.) return float4(0);
+    float cz=c.w;
+    float k=min(u.pt.x/1180,u.pt.y/780);
+    float stepY=min(28*k,.48*u.cm)/(6.*u.view.y);
+    float3 sum=c.xyz;
+    for (int i=-6;i<=6;i++) {
+        if (i==0) continue;
+        float f=float(i)/6.;
+        float4 ht=tmp.sample(near,v.uv+float2(0,float(i)*stepY));
+        if (ht.w>0.) {
+            float w=exp(-1.6*f*f)*(1-smoothstep(.3,1.3,abs(ht.w-cz)));
+            sum+=ht.xyz*w;
+        }
+    }
+    return float4(normalize(sum),1.);
 }
 // Is any of the hand near this pixel in front of the neck? Lines around the hidden thumb must not show.
 bool inFront(texture2d<float> gh, texture2d<float> zh, float2 uv, float2 px, float w, float z) {
@@ -433,7 +482,7 @@ float2 settled(float2 at, constant U &u) {
 fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> g [[texture(0)]], texture2d<float> gh [[texture(1)]],
                       texture2d<float> z [[texture(2)]], texture2d<float> zh [[texture(3)]], texture2d<float> marks [[texture(4)]],
                       texture2d<float> room [[texture(5)]], texture2d<float> trail [[texture(6)]], texture2d<float> next [[texture(7)]],
-                      texture2d<float> things [[texture(8)]]) {
+                      texture2d<float> things [[texture(8)]], texture2d<float> shadow [[texture(9)]], texture2d<float> smoothN [[texture(10)]]) {
     float2 uv=v.uv, P=uv*u.view+u.from;
     float k=min(u.pt.x/1180,u.pt.y/780), cm=u.cm;
     float2 q=(P-u.pt*.5)/k, px=1/u.view;
@@ -516,20 +565,9 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         float blaze=t.x*.73-t.y*.52+120*w;
         float pane=cel(-250.,blaze)*(1-cel(-70.,blaze))+cel(-48.,blaze)*(1-cel(190.,blaze))+cel(212.,blaze)*(1-cel(420.,blaze))+cel(441.,blaze)*(1-cel(700.,blaze));
         float patch=p.id==6 ? cel(-640.,blaze)*(1-cel(-505.,blaze))+cel(-485.,blaze)*(1-cel(-390.,blaze)) : 0.;
-        // Only trace hand shadows when a hand is present and this pixel's material actually uses `cast`.
+        // Only sample the directional hand shadow map when a hand is present and this pixel's material actually uses `cast`.
         bool needCast=hasHand && p.id!=9 && !(p.id>=24 && p.id<30) && (p.id==2 || p.id==7 || p.id==19 || (p.id>=10 && p.id<16) || pane>0 || (p.id==1 && bar>0) || patch>0);
-        float cast=0;
-        if (needCast) {
-            // The hand's shadow, soft at its edge: three looks agree almost everywhere, and only the edge needs three more.
-            float round_=1.6*k;
-            const float2 tri[]={float2(1.,0.),float2(-.5,.866025),float2(-.5,-.866025)};
-            for (int j=0;j<3;j++) cast+=shade(gh,zh,uv+tri[j]*round_*px,px,p.z,sun,cm,.12,3.4,.5);
-            if (cast>0 && cast<3) {
-                for (int j=0;j<3;j++) cast+=shade(gh,zh,uv-tri[j]*round_*px,px,p.z,sun,cm,.12,3.4,.5);
-                cast*=.5;
-            }
-            cast/=3;
-        }
+        float cast=needCast ? shadowAt(shadow,u,P,p.z,p.n,.05,.08,7.,2.) : 0.;
         float lit=pane*(1-cast);
         float lamp=(1-smoothstep(.15,1.,length((q-float2(430,80))/float2(400,210))))*smoothstep(.62,.97,w);
         float a=dot(p.n,normalize(float3(.65,.71,.44)))+.11*sin(q.x*.021-q.y*.011);
@@ -611,22 +649,11 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         float lampOn=smoothstep(.62,.97,w)*(1-smoothstep(.35,1.,length((q-float2(270,-150))/float2(520,420))));
         float3 s=float3(0);
         if (m.id==20) {
-            float cast=shade(gh,zh,uv,px,m.z,sun,cm,.16,2.6,.5);
+            float cast=shadowAt(shadow,u,P,m.z,m.n,.14,.14,4.5,1.6);
             // The back of the hand is broad and nearly flat, so lean the light by where a plane sits, not only by how it faces.
             float2 on=q-float2(120,-150);
-            float3 broad=m.n;
-            float rad=min(28*k,.48*cm);
-            for (int i=0;i<56;i++) {
-                float a=i*2.39996, f=sqrt((i+.5)/56.), dd=f*rad;
-                float2 at=uv+float2(cos(a),sin(a))*dd*px;
-                float4 ht=gh.sample(near,at);
-                if (ht.a>=.1 && round(ht.z*32)==20.) {
-                    float2 xy=ht.xy*2-1;
-                    float3 on_=float3(xy,sqrt(saturate(1-dot(xy,xy))));
-                    broad+=on_*(1-f*f)*(1-smoothstep(.3,1.3,abs(depthAt(zh,at)-m.z)));
-                }
-            }
-            broad=normalize(mix(m.n,normalize(broad),.72));
+            float4 sn=smoothN.sample(smooth,uv);
+            float3 broad=sn.w>.01 ? normalize(mix(m.n,normalize(sn.xyz),.72)) : m.n;
             float key=dot(broad,normalize(float3(.84,.30,.45)))+clamp((on.x*.95-on.y*.25)/620,-.24,.24);
             float lit=mix(cel(.40,key),smoothstep(.06,.72,key),.44)*(1-cast);
             float3 open_=mix(h.shade,h.skin,.22);

@@ -42,14 +42,14 @@ static NSData *drawMarks(void) {
 @interface BLScene : NSObject {
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _paint, _bright, _haloDown, _finish, _age, _dusting, _lighting;
+    id<MTLRenderPipelineState> _paint, _bright, _haloDown, _skinBlurH, _skinBlurV, _finish, _age, _dusting, _lighting;
     NSData *_walls[2];         // the patch of the wall where an instrument hangs: the guitar, and the ukulele
     int _hangs;
-    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _haloSmall, _halo, _marks, _board, _there, _things;
+    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _haloSmall, _halo, _shadowColor, _shadow, _smoothTmp, _smoothN, _marks, _board, _there, _things;
     MPSImageGaussianBlur *_gauss, *_haloGauss;
     BOOL _came;      // loading the corner's picture is over
-    SCNRenderer *_scn[2];      // guitar, hand
-    SCNNode *_cams[2];
+    SCNRenderer *_scn[2], *_shadowScn;      // guitar, hand, hand shadow
+    SCNNode *_cams[2], *_shadowCam;
     int _w, _h, _flip;
     BLLight _resting;          // the light of the last picture of a corner where nothing moves
     BOOL _rests;
@@ -111,6 +111,19 @@ static NSData *drawMarks(void) {
         _scn[i].autoenablesDefaultLighting=NO;
         _scn[i].pointOfView=_cams[i];
     }
+    _shadowCam=[SCNNode node];
+    _shadowCam.camera=[SCNCamera camera];
+    _shadowCam.camera.usesOrthographicProjection=YES;
+    _shadowCam.camera.zNear=1;
+    _shadowCam.camera.zFar=101;
+    [_handScene.rootNode addChildNode:_shadowCam];
+    _shadowScn=[SCNRenderer rendererWithDevice:_dev options:nil];
+    _shadowScn.scene=_handScene;
+    _shadowScn.usesReverseZ=NO;
+    _shadowScn.autoenablesDefaultLighting=NO;
+    _shadowScn.pointOfView=_shadowCam;
+    _shadowColor=[self texture:MTLPixelFormatRGBA8Unorm w:1024 h:1024];
+    _shadow=[self texture:MTLPixelFormatDepth32Float w:1024 h:1024];
     _gauss=[[MPSImageGaussianBlur alloc] initWithDevice:_dev sigma:9];
     _gauss.edgeMode=MPSImageEdgeModeClamp;
     _haloGauss=[[MPSImageGaussianBlur alloc] initWithDevice:_dev sigma:2.5];
@@ -122,7 +135,8 @@ static NSData *drawMarks(void) {
         layer.opaque=NO;
         layer.backgroundColor=nil;
         _board=first->_board; _things=first->_things; _marks=first->_marks;
-        _paint=first->_paint; _age=first->_age; _bright=first->_bright; _haloDown=first->_haloDown; _finish=first->_finish;
+        _paint=first->_paint; _age=first->_age; _bright=first->_bright; _haloDown=first->_haloDown;
+        _skinBlurH=first->_skinBlurH; _skinBlurV=first->_skinBlurV; _finish=first->_finish;
         return self;
     }
     _board=[self picture:stations[AT_BOARD].name];
@@ -136,6 +150,8 @@ static NSData *drawMarks(void) {
     _age=[self pipe:@"age" format:MTLPixelFormatR16Float from:lib];
     _bright=[self pipe:@"bright" format:MTLPixelFormatRGBA16Float from:lib];
     _haloDown=[self pipe:@"haloDown" format:MTLPixelFormatRGBA16Float from:lib];
+    _skinBlurH=[self pipe:@"skinBlurH" format:MTLPixelFormatRGBA16Float from:lib];
+    _skinBlurV=[self pipe:@"skinBlurV" format:MTLPixelFormatRGBA16Float from:lib];
     _finish=[self pipe:@"finish" format:MTLPixelFormatBGRA8Unorm from:lib];
     _lighting=[self pipe:@"light" format:MTLPixelFormatBGRA8Unorm from:lib];
     _dusting=[self pipe:@"chalk" format:MTLPixelFormatBGRA8Unorm from:lib];
@@ -245,12 +261,14 @@ static NSData *drawMarks(void) {
     _blur=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
     _haloSmall=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
     _halo=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
+    _smoothTmp=[self texture:MTLPixelFormatRGBA16Float w:_w/2 h:_h/2];
+    _smoothN=[self texture:MTLPixelFormatRGBA16Float w:_w/2 h:_h/2];
     stage.stale=YES;
     sceneDirty=armDirty=YES;
 }
 
 - (void)pass:(id<MTLRenderPipelineState>)pipe to:(id<MTLTexture>)out in:(id<MTLCommandBuffer>)cmd
-         with:(BLFrame *)u textures:(NSArray<id<MTLTexture>> *)tex {
+         with:(BLFrame *)u textures:(NSArray<id<MTLTexture>> *)tex clip:(BOOL)clip {
     MTLRenderPassDescriptor *d=[MTLRenderPassDescriptor renderPassDescriptor];
     d.colorAttachments[0].texture=out;
     d.colorAttachments[0].loadAction=MTLLoadActionDontCare;
@@ -258,13 +276,18 @@ static NSData *drawMarks(void) {
     id<MTLRenderCommandEncoder> e=[cmd renderCommandEncoderWithDescriptor:d];
     [e setRenderPipelineState:pipe];
     [e setFragmentBytes:u length:sizeof(*u) atIndex:0];
-    if (_seen>0) {
+    if (clip && _seen>0) {
         float share=fminf(1,_seen/u->pt.x);
         [e setScissorRect:(MTLScissorRect){0,0,MAX(1,(NSUInteger)ceilf(share*out.width)),out.height}];
     }
     for (NSUInteger i=0;i<tex.count;i++) [e setFragmentTexture:tex[i] atIndex:i];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
+}
+
+- (void)pass:(id<MTLRenderPipelineState>)pipe to:(id<MTLTexture>)out in:(id<MTLCommandBuffer>)cmd
+         with:(BLFrame *)u textures:(NSArray<id<MTLTexture>> *)tex {
+    [self pass:pipe to:out in:cmd with:u textures:tex clip:YES];
 }
 
 // Draws the part of a `pt`-sized picture that starts `from` points in and fills the view. Says whether it could.
@@ -307,6 +330,12 @@ static NSData *drawMarks(void) {
             _cams[i].simdTransform=camera.simdTransform;
             _cams[i].camera.fieldOfView=camera.camera.fieldOfView;
         }
+        if (drawArm && stage.hasHand) {
+            BLShadowEye sh=shadowViewFor(&eye,cm,(BLSize){pt.width,pt.height},NULL,NULL);
+            _shadowCam.simdPosition=sh.at;
+            _shadowCam.simdOrientation=sh.turn;
+            _shadowCam.camera.orthographicScale=sh.halfExtent;
+        }
         [SCNTransaction flush];
         for (int i=0;i<2;i++) {
             if (i==0 ? !drawScene : !drawArm) continue;
@@ -321,12 +350,25 @@ static NSData *drawMarks(void) {
             d.depthAttachment.clearDepth=1;
             [_scn[i] renderAtTime:now viewport:CGRectMake(-from*scale,0,pt.width*scale,h) commandBuffer:cmd passDescriptor:d];
         }
+        if (drawArm && stage.hasHand) {
+            MTLRenderPassDescriptor *sd=[MTLRenderPassDescriptor renderPassDescriptor];
+            sd.colorAttachments[0].texture=_shadowColor;
+            sd.colorAttachments[0].loadAction=MTLLoadActionDontCare;
+            sd.colorAttachments[0].storeAction=MTLStoreActionDontCare;
+            sd.depthAttachment.texture=_shadow;
+            sd.depthAttachment.loadAction=MTLLoadActionClear;
+            sd.depthAttachment.storeAction=MTLStoreActionStore;
+            sd.depthAttachment.clearDepth=1;
+            [_shadowScn renderAtTime:now viewport:CGRectMake(0,0,1024,1024) commandBuffer:cmd passDescriptor:sd];
+            [self pass:_skinBlurH to:_smoothTmp in:cmd with:&u textures:@[_surface[1],_depth[1]] clip:NO];
+            [self pass:_skinBlurV to:_smoothN in:cmd with:&u textures:@[_smoothTmp] clip:NO];
+        }
         sceneDirty=armDirty=NO;
     }
     // How long ago the hand last covered each pixel, for the shapes it leaves behind.
     [self pass:_age to:_trail[!_flip] in:cmd with:&u textures:@[_surface[1],_trail[_flip],_surface[0],_depth[0],_depth[1]]];
     _flip=!_flip;
-    [self pass:_paint to:_picture in:cmd with:&u textures:@[_surface[0],_surface[1],_depth[0],_depth[1],_marks,_board,_trail[_flip],corner,_things ?: _board]];
+    [self pass:_paint to:_picture in:cmd with:&u textures:@[_surface[0],_surface[1],_depth[0],_depth[1],_marks,_board,_trail[_flip],corner,_things ?: _board,_shadow,_smoothN]];
     [self pass:_bright to:_small in:cmd with:&u textures:@[_picture]];
     [_gauss encodeToCommandBuffer:cmd sourceTexture:_small destinationTexture:_blur];
     [self pass:_haloDown to:_haloSmall in:cmd with:&u textures:@[_picture]];

@@ -93,6 +93,12 @@ export async function openRoom(canvas, over) {
   three.setClearColor(0, 0)
   const paints = Array.from({ length: 32 }, (_, i) => new RawShaderMaterial({ glslVersion: GLSL3, vertexShader: PLACE, fragmentShader: shaders.surface.code.replace(/#version.*\n/, ''),
     uniforms: { blId: { value: i } }, side: DoubleSide, blending: NoBlending }))
+  const depthOnly = new RawShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: `precision highp float; uniform highp mat4 modelViewMatrix; uniform mat4 projectionMatrix; in vec3 position; void main() { gl_Position = projectionMatrix * (modelViewMatrix * vec4(position, 1)); }`,
+    fragmentShader: `precision highp float; out vec4 ink_; void main() { ink_ = vec4(0); }`,
+    side: DoubleSide, colorWrite: false
+  })
   // Merges static parts that share a paint ID (and don't read local position in materials.h) into one mesh per paint.
   // Cuts guitar from 139 -> ~37 draw calls and ukulele from 101 -> ~29 draw calls with identical geometry and normals.
   const mergeStatic = root => {
@@ -192,8 +198,10 @@ export async function openRoom(canvas, over) {
     })
     skinGen[0]++; skinGen[1]++; x.neck_stale()
   }).catch(e => console.error('hand.bin', e))
+  sleeve.traverse(n => { if (n.isMesh) n.frustumCulled = false })
   arm.add(sleeve)
   const eye = new PerspectiveCamera(30, 1, 1, 350)
+  const shadowCam = new PerspectiveCamera(30, 1, 1, 101)
 
   // Everything after that is this file's own: pictures, and one triangle over all of each.
   const cover = gl.createVertexArray(), pad = gl.createFramebuffer(), frame = gl.createBuffer(), size = x.neck_sizes(0)
@@ -245,16 +253,20 @@ export async function openRoom(canvas, over) {
     if (v?.w === w && v.h === h) return v
     if (v) {
       for (const t of v.surface) { t.depthTexture.dispose(); t.dispose() }
-      for (const t of [...v.trail, v.picture, v.small, v.across, v.blur, v.halo, v.corner, v.out]) if (t) gl.deleteTexture(t.texture)
+      if (v.shadow) { v.shadow.depthTexture.dispose(); v.shadow.dispose() }
+      for (const t of [...v.trail, v.picture, v.small, v.across, v.blur, v.halo, v.smoothTmp, v.smoothN, v.corner, v.out]) if (t) gl.deleteTexture(t.texture)
     }
     const surface = [0, 1].map(() => new WebGLRenderTarget(w, h, { type: HalfFloatType, minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false, depthTexture: new DepthTexture(w, h, FloatType) }))
-    v = views[i] = { w, h, surface, flip: 0 }
+    const shadow = new WebGLRenderTarget(1024, 1024, { minFilter: NearestFilter, magFilter: NearestFilter, generateMipmaps: false, depthTexture: new DepthTexture(1024, 1024, FloatType) })
+    v = views[i] = { w, h, surface, shadow, flip: 0 }
     three.resetState()
-    for (const t of surface) three.initRenderTarget(t)
+    for (const t of [...surface, shadow]) three.initRenderTarget(t)
     three.resetState()
     v.trail = [0, 1].map(() => blank(w >> 1, h >> 1, gl.R16F, gl.NEAREST))
     v.picture = blank(w, h, gl.RGBA16F, gl.LINEAR)
     ;[v.small, v.across, v.blur, v.halo] = [0, 0, 0, 0].map(() => blank(w >> 2, h >> 2, gl.RGBA16F, gl.LINEAR))
+    v.smoothTmp = blank(w >> 1, h >> 1, gl.RGBA16F, gl.NEAREST)
+    v.smoothN = blank(w >> 1, h >> 1, gl.RGBA16F, gl.LINEAR)
     v.corner = i ? null : blank(w, h, gl.RGBA8, gl.LINEAR)
     v.out = i ? blank(w, h, gl.RGBA8, gl.LINEAR) : null
     x.neck_stale()
@@ -282,9 +294,9 @@ export async function openRoom(canvas, over) {
   const pose = (n, v, i) => { n.position.set(v[i], v[i + 1], v[i + 2]); n.quaternion.set(v[i + 3], v[i + 4], v[i + 5], v[i + 6]) }
   const bytes = x.neck_sizes(1), F = size / 4
   const read = i => {
-    const p = shown + i * bytes, f = floats(p, bytes / 4), n = new Int32Array(x.memory.buffer, p, bytes / 4), k = F + 8 + 264 + 14
+    const p = shown + i * bytes, f = floats(p, bytes / 4), n = new Int32Array(x.memory.buffer, p, bytes / 4), k = F + 8 + 264 + 22
     return { frame: new Uint8Array(x.memory.buffer, p, size), res: [f[0], f[1]], pt: [f[2], f[3]], fresh: f[12], elapsed: f[13], from: f[FROM], chalk: f[CHALK], lean: f[LEAN], wipe: f[WIPE], settle: f[SETTLE], eye: f.subarray(F, F + 8), wire: f.subarray(F + 8, F + 272), pick: f.subarray(F + 272, F + 279),
-      sleeve: f.subarray(F + 279, F + 286), pickRests: n[k], pickHidden: n[k + 1], hand: n[k + 2], handMoved: n[k + 3], alone: n[k + 4], rests: n[k + 5], shown: n[k + 6], drawn: n[k + 7], left: f[k + 8], width: f[k + 9], seen: f[k + 10] }
+      sleeve: f.subarray(F + 279, F + 286), shadowEye: f.subarray(F + 286, F + 294), pickRests: n[k], pickHidden: n[k + 1], hand: n[k + 2], handMoved: n[k + 3], alone: n[k + 4], rests: n[k + 5], shown: n[k + 6], drawn: n[k + 7], left: f[k + 8], width: f[k + 9], seen: f[k + 10] }
   }
   // Places in BLFrame, counted in numbers.
   const FROM = 90, CHALK = 96, LEAN = 140, WIPE = 142, SETTLE = 144
@@ -343,17 +355,31 @@ export async function openRoom(canvas, over) {
         t.viewport.set(Math.round(-p.from * scale), 0, Math.round(wide * scale), h)
         three.setRenderTarget(t)
         three.render(arm, eye)
+        if (p.hand) {
+          const R = p.shadowEye[7]
+          pose(shadowCam, p.shadowEye, 0)
+          shadowCam.projectionMatrix.set(1 / R, 0, 0, 0, 0, -1 / R, 0, 0, 0, 0, -.02, -1.02, 0, 0, 0, 1)
+          shadowCam.projectionMatrixInverse.copy(shadowCam.projectionMatrix).invert()
+          arm.overrideMaterial = depthOnly
+          three.setRenderTarget(v.shadow)
+          three.render(arm, shadowCam)
+          arm.overrideMaterial = null
+        }
         ;(v.armSig ??= new Float32Array(armCur.length)).set(armCur)
       }
       three.resetState()
     }
     const own = t => three.properties.get(t).__webglTexture
-    const [g, gh] = v.surface.map(t => own(t.texture)), [z, zh] = v.surface.map(t => own(t.depthTexture))
+    const [g, gh] = v.surface.map(t => own(t.texture)), [z, zh] = v.surface.map(t => own(t.depthTexture)), shDepth = own(v.shadow.depthTexture)
     gl.bindVertexArray(cover)
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.depthMask(false)
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frame)
     gl.bufferSubData(gl.UNIFORM_BUFFER, 0, p.frame)
     if (zeroSettle) gl.bufferSubData(gl.UNIFORM_BUFFER, SETTLE * 4, ZERO_F32)
+    if (!armSame && p.hand) {
+      pass('skinBlurH', v.smoothTmp, [gh, zh])
+      pass('skinBlurV', v.smoothN, [v.smoothTmp])
+    }
     const share = p.seen > 0 ? Math.min(1, p.seen / p.pt[0]) : 1, at = there ?? room, some = { share }
     if (p.fresh > .5) v.trailClear = 0
     if (p.hand || !v.trailClear || v.trailClear < .25) {
@@ -361,7 +387,7 @@ export async function openRoom(canvas, over) {
       v.flip = 1 - v.flip
       v.trailClear = p.hand ? 0 : (v.trailClear || 0) + Math.max(.016, p.elapsed)
     }
-    pass('paint', v.picture, [g, gh, z, zh, letters, room, v.trail[v.flip], at, objects], some)
+    pass('paint', v.picture, [g, gh, z, zh, letters, room, v.trail[v.flip], at, objects, shDepth, v.smoothN], some)
     // In a settled/settling corner without guitar or hand, `paint` writes glow=0 everywhere, so skip the 3-pass bloom blur.
     const noGlow = !!p.alone && p.lean >= 1 && !p.hand
     if (!noGlow) {

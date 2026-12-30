@@ -371,7 +371,32 @@ typedef struct {
     simd_float4 guitar;
     simd_float4 palette[32];
     simd_float4 extra;              // x: hand is present in this frame
+    simd_float4 shadowRow[3];       // camera-space (x, y, z, 1) -> directional hand shadow (u, v, depth)
+    simd_float4 camProj;            // x: tan(fovY/2)*aspect, y: tan(fovY/2), z: 1/shadowSize, w: 1
 } BLFrame;
+
+// Orthographic sun camera tightly framed around the active neck/hand plane (shared by Mac SceneKit and WebGL).
+typedef struct { V at; simd_quatf turn; float halfExtent; } BLShadowEye;
+static BLShadowEye shadowViewFor(const BLEye *eye, float cm, BLSize pt, simd_float4 shadowRow[3], simd_float4 *camProj) {
+    float halfTan=tanf(fmaxf(1e-3f,eye->tall*.5f));
+    float aspect=pt.width/fmaxf(1.f,pt.height);
+    float dist=pt.height*.5f/(fmaxf(1.f,cm)*halfTan);
+    float R=fminf(42.f,fmaxf(16.f,.5f*hypotf(pt.width,pt.height)/fmaxf(1.f,cm)+6.f));
+    V sBackC=simd_normalize(xyz(.62f,.58f,.40f));
+    V sRightC=simd_normalize(simd_cross(xyz(0,1,0),sBackC));
+    V sUpC=simd_cross(sBackC,sRightC);
+    simd_quatf qCamToSun=simd_quaternion(simd_matrix(sRightC,sUpC,sBackC));
+    V sunAtC=xyz(0,0,-dist)+50.f*sBackC;
+    BLShadowEye sh={eye->at+simd_act(eye->turn,sunAtC),simd_mul(eye->turn,qCamToSun),R};
+    if (shadowRow) {
+        float inv2R=.5f/R;
+        shadowRow[0]=(simd_float4){sRightC.x*inv2R,sRightC.y*inv2R,sRightC.z*inv2R,.5f-simd_dot(sRightC,sunAtC)*inv2R};
+        shadowRow[1]=(simd_float4){-sUpC.x*inv2R,-sUpC.y*inv2R,-sUpC.z*inv2R,.5f+simd_dot(sUpC,sunAtC)*inv2R};
+        shadowRow[2]=(simd_float4){-sBackC.x*.01f,-sBackC.y*.01f,-sBackC.z*.01f,(simd_dot(sBackC,sunAtC)-1.f)*.01f};
+    }
+    if (camProj) *camProj=(simd_float4){halfTan*aspect,halfTan,1.f/1024.f,1.f};
+    return sh;
+}
 
 // What the picture remembers from one frame to the next, and what it is told about the room.
 typedef struct {
@@ -418,6 +443,7 @@ static BLFrame sceneFrame(BLStage *t, const BLEye *eye, float cm, BLSize pt, BLS
     u.press=(simd_float2){things ? t->shown : 0,t->lit[7]};
     u.guitar=(simd_float4){t->lit[4],t->lit[5],t->lit[6],guitarAside(pt)/roomHeight(pt)};
     u.extra=(simd_float4){t->hasHand ? 1.f : 0.f,0,0,0};
+    shadowViewFor(eye,cm,pt,u.shadowRow,&u.camProj);
     Station a=stations[AT_BOARD], b=stations[t->corner], all[3]={step_towards(&a,&b,there ? t->step : 0),a,b};
     float right[3], up[3], away[3]; axes(&b,right,up,away);
     u.face[0]=(simd_float4){b.at[0],b.at[1],b.at[2],b.half[0]};
