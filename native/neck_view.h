@@ -370,13 +370,14 @@ typedef struct {
     simd_float2 press;
     simd_float4 guitar;
     simd_float4 palette[32];
+    simd_float4 extra;              // x: hand is present in this frame
 } BLFrame;
 
 // What the picture remembers from one frame to the next, and what it is told about the room.
 typedef struct {
     double born, drawn;
     float focus, shown, lit[8];
-    BOOL still, moving, stale, pegs, open;      // `open`: what can be pressed in the room shows
+    BOOL still, moving, stale, pegs, open, hasHand;      // `open`: what can be pressed in the room shows
     int pointed, corner, strings, inspection;   // what is pointed at, in the order of `Thing` in home_view.blood
     float lean, step, settle, wipe;
     simd_float4 panel, chalk;
@@ -416,6 +417,7 @@ static BLFrame sceneFrame(BLStage *t, const BLEye *eye, float cm, BLSize pt, BLS
     u.lit=(simd_float4){t->lit[0],t->lit[1],t->lit[2],t->lit[3]};
     u.press=(simd_float2){things ? t->shown : 0,t->lit[7]};
     u.guitar=(simd_float4){t->lit[4],t->lit[5],t->lit[6],guitarAside(pt)/roomHeight(pt)};
+    u.extra=(simd_float4){t->hasHand ? 1.f : 0.f,0,0,0};
     Station a=stations[AT_BOARD], b=stations[t->corner], all[3]={step_towards(&a,&b,there ? t->step : 0),a,b};
     float right[3], up[3], away[3]; axes(&b,right,up,away);
     u.face[0]=(simd_float4){b.at[0],b.at[1],b.at[2],b.half[0]};

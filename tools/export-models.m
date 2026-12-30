@@ -11,16 +11,20 @@ static BOOL calm(void) { return YES; }
 typedef struct { NSMutableData *bin; NSMutableArray *views, *accessors, *meshes, *nodes, *materials; NSMutableDictionary *paints, *shapes; } Out;
 
 // Equal numbers are written once: the pins, posts and dots are the same few shapes in many places.
-static int accessor(Out *o, NSData *d, int kind, int count, NSString *type, int target, NSDictionary *range) {
-    NSNumber *had=o->shapes[d];
+static int accessor(Out *o, NSData *d, int kind, int count, NSString *type, int target, int stride, BOOL norm, NSDictionary *range) {
+    NSArray *key=@[d,@(kind),@(count),type,@(target),@(stride),@(norm)];
+    NSNumber *had=o->shapes[key];
     if (had) return had.intValue;
     while (o->bin.length%4) [o->bin appendBytes:"\0" length:1];
-    [o->views addObject:@{@"buffer":@0,@"byteOffset":@(o->bin.length),@"byteLength":@(d.length),@"target":@(target)}];
+    NSMutableDictionary *view=[@{@"buffer":@0,@"byteOffset":@(o->bin.length),@"byteLength":@(d.length),@"target":@(target)} mutableCopy];
+    if (stride) view[@"byteStride"]=@(stride);
+    [o->views addObject:view];
     [o->bin appendData:d];
     NSMutableDictionary *a=[@{@"bufferView":@(o->views.count-1),@"componentType":@(kind),@"count":@(count),@"type":type} mutableCopy];
-    [a addEntriesFromDictionary:range];
+    if (norm) a[@"normalized"]=@YES;
+    if (range) [a addEntriesFromDictionary:range];
     [o->accessors addObject:a];
-    o->shapes[d]=@(o->accessors.count-1);
+    o->shapes[key]=@(o->accessors.count-1);
     return (int)o->accessors.count-1;
 }
 
@@ -31,6 +35,82 @@ static NSData *numbers(SCNGeometrySource *s, int size) {
     for (NSInteger i=0;i<s.vectorCount;i++) for (int k=0;k<size;k++) {
         const char *p=from+i*s.dataStride+k*s.bytesPerComponent;
         to[i*size+k]=k>=s.componentsPerVector ? 0 : s.bytesPerComponent==8 ? (float)*(const double *)p : *(const float *)p;
+    }
+    return d;
+}
+
+// Welds exact duplicate (position, normal) pairs and drops unreferenced vertices. 100% lossless.
+static void weld(NSData **pos, NSData **norm, NSData **idx, int *countOut) {
+    int n=(int)((*pos).length/12), ni=(int)((*idx).length/4);
+    const float *p=(*pos).bytes, *no=(*norm).bytes;
+    const uint32_t *in=(*idx).bytes;
+    int cap=1; while (cap<n*2) cap<<=1;
+    int *table=malloc(cap*sizeof(int));
+    memset(table,-1,cap*sizeof(int));
+    int *remap=malloc(n*sizeof(int));
+    memset(remap,-1,n*sizeof(int));
+    NSMutableData *op=[NSMutableData dataWithCapacity:(*pos).length], *on=[NSMutableData dataWithCapacity:(*norm).length];
+    NSMutableData *oi=[NSMutableData dataWithLength:(*idx).length];
+    uint32_t *outI=oi.mutableBytes;
+    int outCount=0;
+    for (int k=0;k<ni;k++) {
+        uint32_t v=in[k];
+        if (remap[v]<0) {
+            uint32_t key[6];
+            memcpy(key,p+3*v,12); memcpy(key+3,no+3*v,12);
+            // Canonicalize -0.0f to +0.0f so identical vertices hash equal.
+            for (int c=0;c<6;c++) if (key[c]==0x80000000u) key[c]=0;
+            uint32_t h=2166136261u;
+            for (int c=0;c<6;c++) { h^=key[c]; h*=16777619u; }
+            int slot=(int)(h&(uint32_t)(cap-1)), found=-1;
+            const float *opF=op.bytes, *onF=on.bytes;
+            while (table[slot]>=0) {
+                int j=table[slot];
+                uint32_t cmp[6];
+                memcpy(cmp,opF+3*j,12); memcpy(cmp+3,onF+3*j,12);
+                for (int c=0;c<6;c++) if (cmp[c]==0x80000000u) cmp[c]=0;
+                if (!memcmp(key,cmp,24)) { found=j; break; }
+                slot=(slot+1)&(cap-1);
+            }
+            if (found<0) {
+                found=outCount++;
+                [op appendBytes:p+3*v length:12];
+                [on appendBytes:no+3*v length:12];
+                table[slot]=found;
+            }
+            remap[v]=found;
+        }
+        outI[k]=(uint32_t)remap[v];
+    }
+    free(table); free(remap);
+    *pos=op; *norm=on; *idx=oi; *countOut=outCount;
+}
+
+// Packs unit normals as 16-bit signed normalized vectors (4-byte aligned int16[4], stride 8).
+static NSData *packNormals(NSData *norm, int count) {
+    NSMutableData *d=[NSMutableData dataWithLength:(NSUInteger)count*8];
+    const float *s=norm.bytes; int16_t *t=d.mutableBytes;
+    for (int i=0;i<count;i++) {
+        for (int k=0;k<3;k++) t[4*i+k]=(int16_t)lrintf(fminf(32767.f,fmaxf(-32767.f,s[3*i+k]*32767.f)));
+        t[4*i+3]=0;
+    }
+    return d;
+}
+
+// Packs positions as 16-bit signed integers with a uniform scale + center translation (precision ~0.0015 cm).
+static NSData *packPositions(NSData *pos, int count, const float center[3], float scale, int loQ[3], int hiQ[3]) {
+    NSMutableData *d=[NSMutableData dataWithLength:(NSUInteger)count*8];
+    const float *s=pos.bytes; int16_t *t=d.mutableBytes;
+    loQ[0]=loQ[1]=loQ[2]=32767; hiQ[0]=hiQ[1]=hiQ[2]=-32767;
+    float inv=1.f/scale;
+    for (int i=0;i<count;i++) {
+        for (int k=0;k<3;k++) {
+            int q=(int)lrintf(fminf(32767.f,fmaxf(-32767.f,(s[3*i+k]-center[k])*inv)));
+            t[4*i+k]=(int16_t)q;
+            if (q<loQ[k]) loQ[k]=q;
+            if (q>hiQ[k]) hiQ[k]=q;
+        }
+        t[4*i+3]=0;
     }
     return d;
 }
@@ -78,29 +158,58 @@ static int add(Out *o, SCNNode *n, BOOL nylon) {
     NSMutableDictionary *node=[NSMutableDictionary dictionary];
     if (n.name) node[@"name"]=n.name;
     simd_float4x4 m=n.simdTransform;
+    SCNGeometry *g=n.geometry;
+    NSMutableArray *children=[NSMutableArray array];
+    for (SCNNode *c in n.childNodes) [children addObject:@(add(o,c,nylon))];
+    if (g) {
+        SCNGeometrySource *at=[g geometrySourcesForSemantic:SCNGeometrySourceSemanticVertex].firstObject;
+        SCNGeometrySource *normal=[g geometrySourcesForSemantic:SCNGeometrySourceSemanticNormal].firstObject;
+        NSData *p=numbers(at,3), *no=numbers(normal,3), *index=triangles(g);
+        int count=(int)at.vectorCount;
+        if (!count || !index.length) { fprintf(stderr,"A part came out empty: %s\n",g.className.UTF8String); exit(1); }
+        weld(&p,&no,&index,&count);
+        const float *v=p.bytes;
+        float lo[3]={INFINITY,INFINITY,INFINITY}, hi[3]={-INFINITY,-INFINITY,-INFINITY};
+        for (int i=0;i<count;i++) for (int k=0;k<3;k++) { lo[k]=fminf(lo[k],v[3*i+k]); hi[k]=fmaxf(hi[k],v[3*i+k]); }
+        int paint=[[g.firstMaterial valueForKey:@"blId"] intValue];
+        // Headstock wood grain (6) and domed metal caps/pegs (19, 24..29) read local position in centimetres.
+        BOOL usesLocal=paint==6 || paint==19 || (paint>=24 && paint<30);
+        float half=fmaxf(fmaxf(hi[0]-lo[0],hi[1]-lo[1]),hi[2]-lo[2])*.5f;
+        int a;
+        simd_float4x4 qMat=matrix_identity_float4x4;
+        BOOL quantized=!usesLocal && half>1e-5f;
+        if (quantized) {
+            float center[3]={(lo[0]+hi[0])*.5f,(lo[1]+hi[1])*.5f,(lo[2]+hi[2])*.5f};
+            float scale=half/32767.f;
+            int loQ[3], hiQ[3];
+            NSData *pq=packPositions(p,count,center,scale,loQ,hiQ);
+            a=accessor(o,pq,5122,count,@"VEC3",34962,8,NO,@{@"min":@[@(loQ[0]),@(loQ[1]),@(loQ[2])],@"max":@[@(hiQ[0]),@(hiQ[1]),@(hiQ[2])]});
+            qMat.columns[0]=(simd_float4){scale,0,0,0};
+            qMat.columns[1]=(simd_float4){0,scale,0,0};
+            qMat.columns[2]=(simd_float4){0,0,scale,0};
+            qMat.columns[3]=(simd_float4){center[0],center[1],center[2],1};
+        } else {
+            a=accessor(o,p,5126,count,@"VEC3",34962,0,NO,@{@"min":@[@(lo[0]),@(lo[1]),@(lo[2])],@"max":@[@(hi[0]),@(hi[1]),@(hi[2])]});
+        }
+        int b=accessor(o,packNormals(no,count),5122,count,@"VEC3",34962,8,YES,nil);
+        int i=accessor(o,narrow(index,count),count>65535 ? 5125 : 5123,(int)index.length/4,@"SCALAR",34963,0,NO,nil);
+        [o->meshes addObject:@{@"primitives":@[@{@"attributes":@{@"POSITION":@(a),@"NORMAL":@(b)},@"indices":@(i),@"material":@(material(o,paint,nylon))}]}];
+        int meshIx=(int)o->meshes.count-1;
+        if (quantized && children.count) {
+            NSMutableArray *qv=[NSMutableArray array];
+            for (int c=0;c<4;c++) for (int r=0;r<4;r++) [qv addObject:@(qMat.columns[c][r])];
+            [o->nodes addObject:@{@"matrix":qv,@"mesh":@(meshIx)}];
+            [children addObject:@(o->nodes.count-1)];
+        } else {
+            if (quantized) m=simd_mul(m,qMat);
+            node[@"mesh"]=@(meshIx);
+        }
+    }
     if (!simd_equal(m,matrix_identity_float4x4)) {
         NSMutableArray *v=[NSMutableArray array];
         for (int c=0;c<4;c++) for (int r=0;r<4;r++) [v addObject:@(m.columns[c][r])];
         node[@"matrix"]=v;
     }
-    SCNGeometry *g=n.geometry;
-    if (g) {
-        SCNGeometrySource *at=[g geometrySourcesForSemantic:SCNGeometrySourceSemanticVertex].firstObject;
-        SCNGeometrySource *normal=[g geometrySourcesForSemantic:SCNGeometrySourceSemanticNormal].firstObject;
-        NSData *p=numbers(at,3), *index=triangles(g);
-        const float *v=p.bytes; int count=(int)at.vectorCount;
-        if (!count || !index.length) { fprintf(stderr,"A part came out empty: %s\n",g.className.UTF8String); exit(1); }
-        float lo[3]={INFINITY,INFINITY,INFINITY}, hi[3]={-INFINITY,-INFINITY,-INFINITY};
-        for (int i=0;i<count;i++) for (int k=0;k<3;k++) { lo[k]=fminf(lo[k],v[3*i+k]); hi[k]=fmaxf(hi[k],v[3*i+k]); }
-        int paint=[[g.firstMaterial valueForKey:@"blId"] intValue];
-        int a=accessor(o,p,5126,count,@"VEC3",34962,@{@"min":@[@(lo[0]),@(lo[1]),@(lo[2])],@"max":@[@(hi[0]),@(hi[1]),@(hi[2])]});
-        int b=accessor(o,numbers(normal,3),5126,count,@"VEC3",34962,nil);
-        int i=accessor(o,narrow(index,count),count>65535 ? 5125 : 5123,(int)index.length/4,@"SCALAR",34963,nil);
-        [o->meshes addObject:@{@"primitives":@[@{@"attributes":@{@"POSITION":@(a),@"NORMAL":@(b)},@"indices":@(i),@"material":@(material(o,paint,nylon))}]}];
-        node[@"mesh"]=@(o->meshes.count-1);
-    }
-    NSMutableArray *children=[NSMutableArray array];
-    for (SCNNode *c in n.childNodes) [children addObject:@(add(o,c,nylon))];
     if (children.count) node[@"children"]=children;
     [o->nodes addObject:node];
     return (int)o->nodes.count-1;
@@ -138,6 +247,7 @@ static BOOL save(const BLLayout *l, NSString *file) {
     int root=add(&o,model,l==&concert);
     while (o.bin.length%4) [o.bin appendBytes:"\0" length:1];
     NSDictionary *doc=@{@"asset":@{@"version":@"2.0",@"generator":@"Blunder tools/export-models.m",@"extras":@{@"units":@"centimetres"}},
+        @"extensionsUsed":@[@"KHR_mesh_quantization"],@"extensionsRequired":@[@"KHR_mesh_quantization"],
         @"scene":@0,@"scenes":@[@{@"nodes":@[@(root)]}],@"nodes":o.nodes,@"meshes":o.meshes,@"materials":o.materials,
         @"accessors":o.accessors,@"bufferViews":o.views,@"buffers":@[@{@"byteLength":@(o.bin.length)}]};
     NSMutableData *json=[[NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingSortedKeys error:nil] mutableCopy];

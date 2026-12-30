@@ -21,23 +21,27 @@ static const float tipLength[5]={2.42f*handSize,2.45f*handSize,2.85f*handSize,1.
 static const float tipRadius[5]={.52f*handSize,.52f*handSize,.49f*handSize,.46f*handSize,.56f*handSize};
 static const float boneRadius[5]={.66f*handSize,.66f*handSize,.62f*handSize,.56f*handSize,.86f*handSize};
 
-typedef struct { float at[3]; int joint[4]; float weight[4]; } HandPoint;
-typedef struct { int point; float uv[2]; } HandCorner;
+typedef struct { float at[3]; uint8_t joint[4]; uint16_t weight[4]; } HandPoint;
+typedef struct { uint16_t point, u, v; } HandCorner;
+_Static_assert(sizeof(HandPoint)==24 && sizeof(HandCorner)==6, "packed hand.bin layout");
 static struct {
     int points, corners, triangles;
     Frame rest[HandJoints], away[HandJoints], local[HandJoints];
     V cupAxis[4];
     const HandPoint *point;
     const HandCorner *corner;
-    const int *index;
+    const uint16_t *index;
     BOOL loaded;
 } handModel;
+
+static inline float handCornerU(const HandCorner *c) { return c->u*(1.f/32767.f); }
+static inline float handCornerV(const HandCorner *c) { return c->v*(1.f/65535.f); }
 
 // Reads hand.bin, whose `bytes` have to stay where they are.
 static BOOL readHand(const void *bytes, size_t length) {
     const int *head=bytes;
     if (length<16 || head[3]!=HandJoints || length!=16+HandJoints*28+(size_t)head[0]*sizeof(HandPoint)
-        +(size_t)head[1]*sizeof(HandCorner)+(size_t)head[2]*12) return NO;
+        +(size_t)head[1]*sizeof(HandCorner)+(size_t)head[2]*3*sizeof(uint16_t)) return NO;
     const float *f=(const float *)(head+4);
     for (int i=0;i<HandJoints;i++,f+=7) {
         handModel.rest[i]=(Frame){xyz(f[0],f[1],f[2])*handSize,simd_normalize(simd_quaternion(f[3],f[4],f[5],f[6]))};
@@ -59,7 +63,7 @@ static BOOL readHand(const void *bytes, size_t length) {
     }
     handModel.point=(const HandPoint *)f;
     handModel.corner=(const HandCorner *)(handModel.point+head[0]);
-    handModel.index=(const int *)(handModel.corner+head[1]);
+    handModel.index=(const uint16_t *)(handModel.corner+head[1]);
     handModel.points=head[0]; handModel.corners=head[1]; handModel.triangles=head[2];
     return handModel.loaded=YES;
 }

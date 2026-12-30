@@ -21,7 +21,6 @@ SPECIAL = [
     ('j%2 ? 1.', 'j%2!=0 ? 1.'),
     ('0,i?-2.2:2.2', '0,i!=0?-2.2:2.2'),
     ('float2(i&1 ? 1 : -1,i&2 ? 1 : -1)', 'float2((i&1)!=0 ? 1 : -1,(i&2)!=0 ? 1 : -1)'),
-    ('sin(i*.7854))*w*px : 0)', 'sin(i*.7854))*w*px : float2(0))'),
     ('p.x>x1+.12) return 0;', 'p.x>x1+.12) return float3(0);'),
 ]
 TYPES = {'float2': 'vec2', 'float3': 'vec3', 'float4': 'vec4'}

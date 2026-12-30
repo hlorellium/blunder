@@ -26,6 +26,7 @@ struct U {
     float2 press;               // how much the things that can be pressed show, and how much the diary is pointed at
     float4 guitar;              // how much its headstock, neck and body are pointed at, and how far it is moved aside
     float4 palette[32];
+    float4 extra;               // x: hand is present in this frame
 };
 struct V { float4 pos [[position]]; float2 uv; };
 
@@ -60,14 +61,26 @@ Part partAt(texture2d<float> g, texture2d<float> z, float2 uv) {
     p.z=depthAt(z,uv);
     return p;
 }
+// Minimal texel read (id, normal, depth) without tone/lum work, for contour and hand normal smoothing.
+struct Surf { float id; float3 n; float z; };
+Surf surfAt(texture2d<float> g, texture2d<float> z, float2 uv) {
+    float4 t=g.sample(near,uv);
+    Surf p;
+    p.id=t.a<.1 ? 0 : round(t.z*32);
+    float2 xy=t.xy*2-1;
+    p.n=float3(xy,sqrt(saturate(1-dot(xy,xy))));
+    p.z=p.id>0 ? depthAt(z,uv) : 350.;
+    return p;
+}
 // Contour strength where part, depth or facing changes within `w` points.
 // x: silhouettes and part borders, y: creases.
 float2 contour(texture2d<float> g, texture2d<float> z, float2 uv, float2 px, float w) {
-    Part c=partAt(g,z,uv);
+    const float2 dir[]={float2(1,0),float2(.7071,.7071),float2(0,1),float2(-.7071,.7071),float2(-1,0),float2(-.7071,-.7071),float2(0,-1),float2(.7071,-.7071)};
+    Surf c=surfAt(g,z,uv);
     float outer=0, inner=0;
+    float2 step_=w*px;
     for (int i=0;i<8;i++) {
-        float a=i*.7854;
-        Part o=partAt(g,z,uv+float2(cos(a),sin(a))*w*px);
+        Surf o=surfAt(g,z,uv+dir[i]*step_);
         bool strings=c.id>=10 && c.id<16 && o.id>=10 && o.id<16;
         if (o.id!=c.id && !strings) outer+=1;
         // The hand's own steep slopes are not edges.
@@ -109,8 +122,10 @@ float shade(texture2d<float> gh, texture2d<float> zh, float2 uv, float2 px, floa
 }
 // Is any of the hand near this pixel in front of the neck? Lines around the hidden thumb must not show.
 bool inFront(texture2d<float> gh, texture2d<float> zh, float2 uv, float2 px, float w, float z) {
+    const float2 dir[]={float2(1,0),float2(.7071,.7071),float2(0,1),float2(-.7071,.7071),float2(-1,0),float2(-.7071,-.7071),float2(0,-1),float2(.7071,-.7071),float2(0,0)};
+    float2 step_=w*px;
     for (int i=0;i<9;i++) {
-        float2 at=uv+(i<8 ? float2(cos(i*.7854),sin(i*.7854))*w*px : 0);
+        float2 at=uv+dir[i]*step_;
         if (gh.sample(near,at).a>.1 && depthAt(zh,at)<z+.05) return true;
     }
     return false;
@@ -339,12 +354,26 @@ float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float 
     float board=focus>0 ? onBoard(at)*focus : 0., wide=mix(1+.45*focus,.12,max(board,thing));
     float3 here=lookInto(at); here=here*2.54/here.z+float3(0,1.40,0);
     bool rim=focus>0 && board<.99 && here.x>-1.79 && here.x<-.48 && here.y>-.04 && here.y<2.12;
-    for (int i=0;i<4;i++) {
-        float2 o=wide*(close ? (i==1 ? 2.6 : .8) : playing>0 ? 3.2 : i==1 ? 1.4 : 2.0)/float2(1180,780);
-        L[i]=0; float all=0;
+    bool skipLamp=close && w<.62;
+    float2 vogel[12];
+    bool needBlur=wide*(close ? 2.6 : playing>0 ? 3.2 : 2.0)>=.45;
+    if (needBlur) {
         for (int j=0;j<taps;j++) {
             float a=j*2.39996, d=sqrt((j+.5)/taps);
-            float2 to=float2(at.x+cos(a)*d*o.x,y+sin(a)*d*o.y);
+            vogel[j]=float2(cos(a)*d,sin(a)*d);
+        }
+    }
+    for (int i=0;i<4;i++) {
+        if (i==3 && skipLamp) { L[3]=float3(0); continue; }
+        float r=wide*(close ? (i==1 ? 2.6 : .8) : playing>0 ? 3.2 : i==1 ? 1.4 : 2.0);
+        if (r<.45) {
+            L[i]=room.sample(smooth,float2(at.x,(y+i)/4)).rgb;
+            continue;
+        }
+        float2 o=r/float2(1180,780);
+        L[i]=float3(0); float all=0;
+        for (int j=0;j<taps;j++) {
+            float2 to=float2(at.x+vogel[j].x*o.x,y+vogel[j].y*o.y);
             float part=rim ? 1.001-focus*saturate(onBoard(to)-board) : 1.;              // a sharp edge doesn't bleed into the blur
             L[i]+=room.sample(smooth,float2(to.x,(clamp(to.y,.002,.998)+i)/4)).rgb*part; all+=part;
         }
@@ -355,7 +384,7 @@ float3 music(texture2d<float> room, float2 at, float2 q, Hour h, float w, float 
     L[0]=mix(L[0],hung.own,hung.cover); L[1]*=1-hung.cover; L[2]=mix(L[2],float3(0,.92,.5),hung.cover); L[3].r=mix(L[3].r,hung.lamp,hung.cover);
     L[2].r=max(L[2].r,hung.edge*.62);
     float3 far_=lookInto(at)*(5/2.14);
-    if (!close) L[1]*=1-.46*branch(float2(far_.x,1.40+far_.y),time);
+    if (!close && (L[1].r+L[1].g+L[1].b)>.005) L[1]*=1-.46*branch(float2(far_.x,1.40+far_.y),time);
     float t=w*3, sun=t<1 ? mix(L[1].r,L[1].g,t) : t<2 ? mix(L[1].g,L[1].b,t-1) : mix(L[1].b,L[1].g*.60,t-2), night=smoothstep(.72,1.,w);
     float3 v=L[0]*h.veil*mix(.85,1.55,L[2].g)+h.wall*.12*L[2].g;
     v*=mix(.94,1.04,smoothstep(-600.,120.,q.x));                                  // the room falls away from the window
@@ -457,10 +486,15 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             c=mix(c,min(c*float3(1.34,1.24,1.08)+float3(.05,.030,.010),1.),thing*lit);
             // The line round the guitar in the player's hands is found where the guitar and its ink end.
             float2 gu=onGuitar(crop+float2(u.guitar.w/1.5,0)); float held=guitarLit(gu,u), part=shown*step(-.14,gu.x)*step(abs(gu.y),.42);
-            for (int i=0;i<24;i++) {
-                float a=i*.785398, far_=i<8 ? 1. : i<16 ? .66 : .33; float2 to=float2(cos(a+far_),sin(a+far_))*far_;
-                near_=max(near_,thingAt(things,crop+to*mix(2.3,4.4,lit)/float2(1180,786.7),u.strings));
-                if (part>0) head=max(head,step(1.,partAt(g,z,uv+to*mix(3.6,5.6,held)*k*px).id));
+            bool needThing=thing<.999;
+            if (needThing || part>0) {
+                float2 tStep=mix(2.3,4.4,lit)/float2(1180,786.7), gStep=mix(3.6,5.6,held)*k*px;
+                for (int i=0;i<24;i++) {
+                    float a=i*.785398, far_=i<8 ? 1. : i<16 ? .66 : .33; float2 to=float2(cos(a+far_),sin(a+far_))*far_;
+                    if (needThing && near_<1.) near_=max(near_,thingAt(things,crop+to*tStep,u.strings));
+                    if (part>0 && head<1.) head=max(head,step(.1,g.sample(near,uv+to*gStep).a));
+                    if ((!needThing || near_>=1.) && (part<=0 || head>=1.)) break;
+                }
             }
             c=outlined(c,saturate(near_*shown-thing),lit,night);
             c=outlined(c,head*part,held,night);
@@ -473,21 +507,29 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float glow=sky_*mix(.24,.16,night)*(1+.8*hit);
     c=mix(c,mix(c,accent,.45),bar*.55);
 
+    bool hasHand=u.extra.x>.5;
     if (p.id>0 && m.z>p.z+.05) m.id=0;
     float3 sun=normalize(float3(.62,.58,.40));
     if (p.id>0 && m.id==0) {
         glow=0;
         float2 t=float2(q.x,q.y+.14*q.x);
         float blaze=t.x*.73-t.y*.52+120*w;
-        // The hand's shadow, soft at its edge: three looks agree almost everywhere, and only the edge needs three more.
-        float cast=0, round_=1.6*k;
-        for (int j=0;j<3;j++) cast+=shade(gh,zh,uv+float2(cos(j*2.0944),sin(j*2.0944))*round_*px,px,p.z,sun,cm,.12,3.4,.5);
-        if (cast>0 && cast<3) {
-            for (int j=0;j<3;j++) cast+=shade(gh,zh,uv-float2(cos(j*2.0944),sin(j*2.0944))*round_*px,px,p.z,sun,cm,.12,3.4,.5);
-            cast*=.5;
-        }
-        cast/=3;
         float pane=cel(-250.,blaze)*(1-cel(-70.,blaze))+cel(-48.,blaze)*(1-cel(190.,blaze))+cel(212.,blaze)*(1-cel(420.,blaze))+cel(441.,blaze)*(1-cel(700.,blaze));
+        float patch=p.id==6 ? cel(-640.,blaze)*(1-cel(-505.,blaze))+cel(-485.,blaze)*(1-cel(-390.,blaze)) : 0.;
+        // Only trace hand shadows when a hand is present and this pixel's material actually uses `cast`.
+        bool needCast=hasHand && p.id!=9 && !(p.id>=24 && p.id<30) && (p.id==2 || p.id==7 || p.id==19 || (p.id>=10 && p.id<16) || pane>0 || (p.id==1 && bar>0) || patch>0);
+        float cast=0;
+        if (needCast) {
+            // The hand's shadow, soft at its edge: three looks agree almost everywhere, and only the edge needs three more.
+            float round_=1.6*k;
+            const float2 tri[]={float2(1.,0.),float2(-.5,.866025),float2(-.5,-.866025)};
+            for (int j=0;j<3;j++) cast+=shade(gh,zh,uv+tri[j]*round_*px,px,p.z,sun,cm,.12,3.4,.5);
+            if (cast>0 && cast<3) {
+                for (int j=0;j<3;j++) cast+=shade(gh,zh,uv-tri[j]*round_*px,px,p.z,sun,cm,.12,3.4,.5);
+                cast*=.5;
+            }
+            cast/=3;
+        }
         float lit=pane*(1-cast);
         float lamp=(1-smoothstep(.15,1.,length((q-float2(430,80))/float2(400,210))))*smoothstep(.62,.97,w);
         float a=dot(p.n,normalize(float3(.65,.71,.44)))+.11*sin(q.x*.021-q.y*.011);
@@ -535,7 +577,6 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             if (p.id==30) c=mix(plastic*.72,plastic*1.08,cel(.3,p.tone));
             if (p.id==31) c=mix(c,h.half_,.65);
         } else {
-            float patch=cel(-640.,blaze)*(1-cel(-505.,blaze))+cel(-485.,blaze)*(1-cel(-390.,blaze));
             float vein=step(.75,p.lum), band=step(.25,p.lum)*(1-vein), sunny=patch*(1-cast);
             float3 shadeWood=mix(mix(surf*h.veil*1.30,surf*float3(.62,.50,.46),night),h.wall*.62,.22), sunWood=surf*mix(h.beam,float3(1),.25)*.95;
             c=mix(shadeWood,sunWood,sunny);
@@ -543,12 +584,14 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             c=mix(c,surf*float3(1.35,1.10,.80)*(1-.12*band-.34*vein),lamp*.7); c+=bar*accent*.10;
         }
     }
-    float2 border=contour(g,z,uv,px,.75);
-    if (m.id==0 && (p.id<10 || p.id>15)) c=mix(c,ink,border.x*.85);
+    if (m.id==0 && (p.id<10 || p.id>15)) {
+        float2 border=contour(g,z,uv,px,.75);
+        c=mix(c,ink,border.x*.85);
+    }
     // A string to fix gets a pale edge, so red stands off the wood.
     if (m.id==0 && p.id==1) for (int i=0;i<2;i++) { Part e=partAt(g,z,uv+float2(0,i?-2.2:2.2)*k*px); if (e.id>=10 && e.id<16 && wrong(u,int(e.id)-10)) c=mix(c,rgb(0xfff1dc),.9); }
     // The sun just catches the top edge of the neck.
-    if (p.id==1 && m.id==0) { float2 o=float2(-.10,-1)*2.6*px; if (partAt(g,z,uv+o).id<1) c=mix(c,h.rim,.9); }
+    if (p.id==1 && m.id==0) { float2 o=float2(-.10,-1)*2.6*px; if (g.sample(near,uv+o).a<.1) c=mix(c,h.rim,.9); }
 
     if (m.id==0 && still>0 && !(p.id>=10 && p.id<16)) {
         float a=trail.sample(near,uv).r;
@@ -564,36 +607,45 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             if (gh.sample(near,at).a<.1 || depthAt(zh,at)<m.z-1.5 || depthAt(zh,at)>m.z+1.1) { edgeLit=1; break; }
         }
         edgeLit*=cel(-.05,m.n.x*.80+m.n.y*.60);
-        float d=dot(m.n,sun), cast=shade(gh,zh,uv,px,m.z,sun,cm,.16,2.6,.5);
-        // A diagonal cast by the top rail runs across the cuff and metacarpals.
-        float rail=cel(-208.,q.y-.37*q.x+42*w);
-        // The back of the hand is broad and nearly flat, so lean the light by where a plane sits, not only by how it faces.
-        float2 on=q-float2(120,-150);
-        float3 broad=m.n;
-        for (int i=0;i<56;i++) {
-            float a=i*2.39996, f=sqrt((i+.5)/56.), d=f*min(28*k,.48*cm);
-            Part o=partAt(gh,zh,uv+float2(cos(a),sin(a))*d*px);
-            if (o.id==m.id) broad+=o.n*(1-f*f)*(1-smoothstep(.3,1.3,abs(o.z-m.z)));
-        }
-        broad=normalize(mix(m.n,normalize(broad),.72));
-        float key=dot(broad,normalize(float3(.84,.30,.45)))+clamp((on.x*.95-on.y*.25)/620,-.24,.24);
-        float lit=mix(cel(.40,key),smoothstep(.06,.72,key),.44)*(1-cast);
-        float3 open_=mix(h.shade,h.skin,.22);
-        float3 shadow=mix(mix(h.deep,h.shade,.88),open_,cel(-.12,key));
-        float3 s=mix(shadow,mix(h.skin,h.rim,.16),lit);
+        float d=dot(m.n,sun);
         float lampOn=smoothstep(.62,.97,w)*(1-smoothstep(.35,1.,length((q-float2(270,-150))/float2(520,420))));
-        float lampLit=lampOn*lit;
-        // Moonlight is dim and blue, so at night the shaded planes go cool and the lamp does the rest.
-        s=mix(s,s*float3(.88,.77,.74),night*.80);
-        float turn=saturate(1.4-abs(key-.40)/max(fwidth(key)*2.6,1e-4))*(1-cast), glare=cel(.80,key);
+        float3 s=float3(0);
         if (m.id==20) {
+            float cast=shade(gh,zh,uv,px,m.z,sun,cm,.16,2.6,.5);
+            // The back of the hand is broad and nearly flat, so lean the light by where a plane sits, not only by how it faces.
+            float2 on=q-float2(120,-150);
+            float3 broad=m.n;
+            float rad=min(28*k,.48*cm);
+            for (int i=0;i<56;i++) {
+                float a=i*2.39996, f=sqrt((i+.5)/56.), dd=f*rad;
+                float2 at=uv+float2(cos(a),sin(a))*dd*px;
+                float4 ht=gh.sample(near,at);
+                if (ht.a>=.1 && round(ht.z*32)==20.) {
+                    float2 xy=ht.xy*2-1;
+                    float3 on_=float3(xy,sqrt(saturate(1-dot(xy,xy))));
+                    broad+=on_*(1-f*f)*(1-smoothstep(.3,1.3,abs(depthAt(zh,at)-m.z)));
+                }
+            }
+            broad=normalize(mix(m.n,normalize(broad),.72));
+            float key=dot(broad,normalize(float3(.84,.30,.45)))+clamp((on.x*.95-on.y*.25)/620,-.24,.24);
+            float lit=mix(cel(.40,key),smoothstep(.06,.72,key),.44)*(1-cast);
+            float3 open_=mix(h.shade,h.skin,.22);
+            float3 shadow=mix(mix(h.deep,h.shade,.88),open_,cel(-.12,key));
+            s=mix(shadow,mix(h.skin,h.rim,.16),lit);
+            float lampLit=lampOn*lit;
+            // Moonlight is dim and blue, so at night the shaded planes go cool and the lamp does the rest.
+            s=mix(s,s*float3(.88,.77,.74),night*.80);
+            float turn=saturate(1.4-abs(key-.40)/max(fwidth(key)*2.6,1e-4))*(1-cast), glare=cel(.80,key);
             // Warm the creases and darken the gaps between neighbouring fingers.
             float occlusion=0;
             for (int i=0;i<12;i++) {
                 float a=i*2.39996, r=(.18+.055*i)*cm;
-                Part o=partAt(gh,zh,uv+float2(cos(a),sin(a))*r*px);
-                float dz=m.z-o.z;
-                if (o.id==20) occlusion+=smoothstep(.2,.8,dz)*(1-smoothstep(1.6,3.,dz));
+                float2 at=uv+float2(cos(a),sin(a))*r*px;
+                float4 ht=gh.sample(near,at);
+                if (ht.a>=.1 && round(ht.z*32)==20.) {
+                    float dz=m.z-depthAt(zh,at);
+                    occlusion+=smoothstep(.2,.8,dz)*(1-smoothstep(1.6,3.,dz));
+                }
             }
             s=mix(s,h.deep,.048*occlusion);
             // Light bleeds red through skin where it turns into shade.
@@ -608,6 +660,10 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
             }
             s=mix(s,mix(mix(h.skin,h.rim,.80)*1.06,rgb(0xffd79a),lampOn),.95*edgeLit);
         } else {
+            // A diagonal cast by the top rail runs across the cuff and metacarpals.
+            float rail=cel(-208.,q.y-.37*q.x+42*w);
+            float lit=smoothstep(.06,.72,d);
+            float lampLit=lampOn*lit;
             if (m.id==21) {
                 float fold=sin(q.x*.072+q.y*.025+m.n.x*4.);
                 s=mix(mix(soft,shirt,.65),mix(soft,shirt,.92),cel(-.05,d+fold*.14));
@@ -620,22 +676,24 @@ fragment float4 paint(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
         }
         c=mix(s,s*.6+accent*.40,bar*.35); glow=edgeLit*mix(.42,.30,night);
     }
-    float2 edge=contour(gh,zh,uv,px,.95-(m.id>0 ? .3*cel(.4,m.n.x) : 0));
-    if (p.id<1 || inFront(gh,zh,uv,px,1.6,p.z)) {
-        // On the window side the line burns to a warm brown instead of ink.
-        float3 out_=mix(ink,mix(rgb(0x9a3f2c),rgb(0x7a3a30),night),m.id>0 ? .75*edgeLit : 0.);
-        c=mix(c,out_,saturate(edge.x+.38*edge.y)*.92);
+    if (hasHand) {
+        float2 edge=contour(gh,zh,uv,px,.95-(m.id>0 ? .3*cel(.4,m.n.x) : 0));
+        if (p.id<1 || inFront(gh,zh,uv,px,1.6,p.z)) {
+            // On the window side the line burns to a warm brown instead of ink.
+            float3 out_=mix(ink,mix(rgb(0x9a3f2c),rgb(0x7a3a30),night),m.id>0 ? .75*edgeLit : 0.);
+            c=mix(c,out_,saturate(edge.x+.38*edge.y)*.92);
+        }
     }
 
     // The part of the guitar that is pointed at.
     if (p.id>0 && m.id==0 && u.press.x>0 && u.lean<=0) c=mix(c,min(c*float3(1.17,1.09,1.06)+float3(.055,.040,.035),1.),u.press.x*guitarLit(onGuitar(crop+float2(u.guitar.w/1.5,0)),u));
     // The window is so bright that it eats into the edges in front of it.
     float spill=0;
-    if (m.id>0 || p.id>0) {
+    if (u.lean<1. && (m.id>0 || p.id>0)) {
         for (int i=0;i<10;i++) {
             float a=i*2.39996, f=sqrt((i+.5)/10.);
             float2 at=P+(float2(cos(a),sin(a))*f*15+toWindow*11)*k, st=at/u.view-u.from/u.view;
-            if (partAt(g,z,st).id>0 || gh.sample(near,st).a>.1) continue;
+            if (g.sample(near,st).a>=.1 || gh.sample(near,st).a>.1) continue;
             float2 cr=(at-u.pt*.5)/max(u.pt.x/1.5,u.pt.y)/float2(1.5,1)+.5;
             float sky=smoothstep(.72,.96,room.sample(smooth,float2(cr.x,(clamp(cr.y,.002,.998)+2)/4)).b);
             if (sky>0) spill+=sky*(1-cloths(cr,0,time).cover)*.1;
@@ -658,6 +716,13 @@ fragment float4 bright(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<
     return float4(s*.25,1);
 }
 
+// Quarter-res downsample of full HDR color for smooth separable Gaussian film halation (replaces 16 full-res taps/px).
+fragment float4 haloDown(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> hdr [[texture(0)]]) {
+    float3 s=float3(0); float2 t=1/u.res;
+    for (int i=0;i<4;i++) { s+=hdr.sample(smooth,v.uv+t*float2((i&1)!=0 ? 1 : -1,(i&2)!=0 ? 1 : -1)).rgb; }
+    return float4(s*.25,1);
+}
+
 float3 tidy(texture2d<float> t, float2 uv, float2 px) {      // FXAA, the short version
     float3 L(.3,.59,.11), m=t.sample(smooth,uv).rgb;
     float a=dot(t.sample(smooth,uv+px*float2(-1,-1)).rgb,L), b=dot(t.sample(smooth,uv+px*float2(1,-1)).rgb,L);
@@ -673,9 +738,7 @@ float3 tidy(texture2d<float> t, float2 uv, float2 px) {      // FXAA, the short 
 }
 
 // Like a frame of film: light spreads a little, darks go a touch cool, brights warm, corners fall off.
-float3 film(float3 c, texture2d<float> hdr, float2 uv, float2 px, float k, float night) {
-    float3 b=0;
-    for (int i=0;i<16;i++) { float a=i*2.39996, f=sqrt((i+.5)/16.); b+=hdr.sample(smooth,uv+float2(cos(a),sin(a))*f*13*k*px).rgb/16; }
+float3 film(float3 c, float3 b, float2 uv, float night) {
     c=1-(1-saturate(c))*(1-b*b*mix(.26,.20,night));
     c=pow(saturate(c),float3(1.14)); c=mix(c,c*c*(3-2*c),.42);
     float l=dot(c,float3(.3,.59,.11));
@@ -684,11 +747,11 @@ float3 film(float3 c, texture2d<float> hdr, float2 uv, float2 px, float k, float
     return c*(1-.28*dot(uv-.5,uv-.5));
 }
 
-float3 finished(float2 uv, constant U &u, texture2d<float> hdr, texture2d<float> blur) {
+float3 finished(float2 uv, constant U &u, texture2d<float> hdr, texture2d<float> blur, texture2d<float> halo) {
     float2 px=1/u.res;
     float3 c=tidy(hdr,uv,px);
     c+=blur.sample(smooth,uv).rgb*.55;
-    c=film(c,hdr,uv,px,min(u.pt.x/1180,u.pt.y/780)*u.res.x/u.view.x,smoothstep(.72,1.,saturate(u.light.hour)));
+    c=film(c,halo.sample(smooth,uv).rgb,uv,smoothstep(.72,1.,saturate(u.light.hour)));
     return c+(noise(uv*u.res/1.3)+noise(uv*u.res/.8+31)-1)*.022;
 }
 
@@ -696,7 +759,7 @@ float3 finished(float2 uv, constant U &u, texture2d<float> hdr, texture2d<float>
 // again wherever the chalk missed it. Subtle felt-eraser sweep sheen, tray-edge dust, time-of-day light and the
 // erase-then-write transition all live here in board coordinates.
 fragment float4 chalk(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> hdr [[texture(0)]], texture2d<float> blur [[texture(1)]],
-                      texture2d<float> g [[texture(2)]], texture2d<float> gh [[texture(3)]]) {
+                      texture2d<float> g [[texture(2)]], texture2d<float> gh [[texture(3)]], texture2d<float> halo [[texture(4)]]) {
     if (g.sample(near,v.uv).a>=.1 || gh.sample(near,v.uv).a>=.1) return 0;         // words in front of the guitar stay whole
     // Where the writing starts and how big it is, as `board_place` in board.blood has it.
     float2 P=v.uv*u.pt; float k=max(u.pt.x/1180,u.pt.y/786.7), big=max(1.,min(u.pt.x/1180,u.pt.y/780)), size=clamp(min((u.pt.y-90*big-74*k)/512,u.pt.x/850),.5,k);
@@ -749,7 +812,7 @@ fragment float4 chalk(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     float night=smoothstep(.72,1.,h);
     float3 chalkTint=mix(float3(.93,.95,.88),float3(1.0,.90,.78),sunset*.55);
     chalkTint=mix(chalkTint,float3(.82,.88,.92),night*.35);
-    float3 c=saturate(finished(v.uv,u,hdr,blur));
+    float3 c=saturate(finished(v.uv,u,hdr,blur,halo));
     float filmDust=saturate(dust+smear);
     float a=gone+(1.-gone)*filmDust;
     return float4(c*gone+chalkTint*filmDust,a)*in_*(1-u.lean);
@@ -770,10 +833,10 @@ fragment float4 light(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<f
     return float4(s.rgb*s.a,s.a);
 }
 fragment float4 finish(V v [[stage_in]], constant U &u [[buffer(0)]], texture2d<float> hdr [[texture(0)]], texture2d<float> blur [[texture(1)]],
-                       texture2d<float> above [[texture(2)]]) {
+                       texture2d<float> above [[texture(2)]], texture2d<float> halo [[texture(3)]]) {
     float2 uv=v.uv;
     if (u.inspection>0) return float4(hdr.sample(smooth,uv).rgb,1);
-    float3 c=finished(uv,u,hdr,blur);
+    float3 c=finished(uv,u,hdr,blur,halo);
     float4 s=over(uv,u,above); if (s.a>0) c=saturate((c-s.rgb*s.a)/(1-s.a));
     if (u.panel.z<=0) return float4(c,1);
     // The panel for what comes next: quieter than the one to play, behind a slanted gutter.

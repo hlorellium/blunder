@@ -109,14 +109,17 @@ static NSArray *triple(V v) { return @[@(v.x),@(v.y),@(v.z)]; }
     float *data=buffer.mutableBytes;
     for (int i=0;i<count;i++) for (int k=0;k<3;k++) data[i*3+k]=handModel.point[handModel.corner[i].point].at[k]*handSize*.01f;
     NSNumber *positions=[self append:data count:count type:@"VEC3" format:5126];
-    for (int i=0;i<count;i++) memcpy(data+i*4,handModel.point[handModel.corner[i].point].weight,16);
+    for (int i=0;i<count;i++) {
+        const HandPoint *point=&handModel.point[handModel.corner[i].point];
+        for (int k=0;k<4;k++) data[i*4+k]=point->weight[k]*(1.f/65535.f);
+    }
     NSNumber *weights=[self append:data count:count type:@"VEC4" format:5126];
     for (int i=0;i<count;i++) {
         const HandPoint *point=&handModel.point[handModel.corner[i].point];
         for (int k=0;k<4;k++) ((uint8_t *)data)[i*4+k]=point->weight[k] ? point->joint[k] : 0;
     }
     NSNumber *ids=[self append:data count:count type:@"VEC4" format:5121];
-    for (int i=0;i<count;i++) memcpy(data+i*2,handModel.corner[i].uv,8);
+    for (int i=0;i<count;i++) { data[i*2]=handCornerU(&handModel.corner[i]); data[i*2+1]=handCornerV(&handModel.corner[i]); }
     NSNumber *uv=[self append:data count:count type:@"VEC2" format:5126];
     // Share normals across the UV seam. Other glTF viewers can shade the rest surface directly.
     NSMutableData *surface=[NSMutableData dataWithLength:handModel.points*sizeof(V)*2];
@@ -130,7 +133,7 @@ static NSArray *triple(V v) { return @[@(v.x),@(v.y),@(v.z)]; }
         memcpy(data+3*i,&v,12);
     }
     NSNumber *normal=[self append:data count:count type:@"VEC3" format:5126];
-    NSNumber *triangles=[self append:handModel.index count:handModel.triangles*3 type:@"SCALAR" format:5125];
+    NSNumber *triangles=[self append:handModel.index count:handModel.triangles*3 type:@"SCALAR" format:5123];
     const BLContour *shape=handContours();
     NSMutableArray *targets=[NSMutableArray array], *names=[NSMutableArray array], *defaults=[NSMutableArray array];
     float curves[HandJoints+1][Frames];

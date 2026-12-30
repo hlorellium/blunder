@@ -386,9 +386,12 @@ with open(dst, "wb") as o:
         top = sorted(w.items(), key=lambda x: -x[1])[:4]
         s = sum(x for _, x in top)
         top += [(24, 0.0)] * (4 - len(top))
-        o.write(struct.pack("<3f4i4f", *v, *[a for a, _ in top], *[x / s for _, x in top]))
+        ws = [min(65535, max(0, int(round(x / s * 65535.0)))) for _, x in top]
+        o.write(struct.pack("<3f4B4H", *v, *[a for a, _ in top], *ws))
     for i, k in out:
-        o.write(struct.pack("<i2f", i, UV[i][0] + k * 0.99999, UV[i][1]))
+        u16 = min(65535, max(0, int(round((UV[i][0] + k * 0.99999) * 32767.0))))
+        v16 = min(65535, max(0, int(round(UV[i][1] * 65535.0))))
+        o.write(struct.pack("<3H", i, u16, v16))
     for t in T2:
-        o.write(struct.pack("<3i", *t))
+        o.write(struct.pack("<3H", *t))
 print("verts", len(V), "corners", len(out), "tris", len(T2))

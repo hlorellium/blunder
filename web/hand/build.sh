@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 brew=${HOMEBREW_PREFIX:-/opt/homebrew}
 mkdir -p build/hand
 out=build/hand/hand.wasm
-PATH="$brew/opt/lld/bin:$PATH" "$brew/opt/llvm/bin/clang" --target=wasm32 -O2 -nostdlib -ffreestanding -fno-math-errno \
+PATH="$brew/opt/lld/bin:$PATH" "$brew/opt/llvm/bin/clang" --target=wasm32 -O3 -msimd128 -nostdlib -ffreestanding -fno-math-errno \
     -Wno-import-preprocessor-directive-pedantic -Wl,--no-entry -Wl,-z,stack-size=1048576 -x c web/hand/hand.c -o "$out"
 if [ "${1:-}" = compare ] || [ "${1:-}" = bake ]; then
     clang -O2 -fobjc-arc -framework Foundation web/hand/trace.m -o build/hand/trace

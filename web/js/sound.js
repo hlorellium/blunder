@@ -101,7 +101,10 @@ export function soundCalls(mem, stats) {
         mem.floats(out + n * 4, k).set(piece.subarray(at, at + k))
         n += k; at += k; held -= k
         heardTo = end - (piece.length - at)
-        if (at === piece.length) { pieces.shift(); at = 0 }
+        if (at === piece.length) {
+          pieces.shift(); at = 0
+          if (mic) mic.ear.port.postMessage(piece, [piece.buffer])
+        }
       }
       return BigInt(n)
     },

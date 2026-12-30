@@ -77,6 +77,7 @@ static BLFrame framed(int i, BLSize view, BLSize res, float from, BLLight light,
     for (int s=0;s<n->layout->strings;s++) names[s]=nameAt(n,s);
     stages[i].strings=n->layout->strings;
     stages[i].pegs=n->mode!=BLAmp;
+    stages[i].hasHand=n->showHand;
     BLFrame u=sceneFrame(&stages[i],&n->eye,n->shot.cm,n->win,view,res,from,light,n->marks,names,size,n->status,n->energy,there,things,quiet,now);
     memcpy(u.palette,surfacePalette[n->layout==&concert],sizeof u.palette);
     return u;
@@ -160,10 +161,10 @@ out(hand_mesh) float *hand_mesh(int i) {
 }
 out(hand_uv) float *hand_uv(void) {
     float *uv=calloc(handModel.corners*2,sizeof(float));
-    for (int k=0;k<handModel.corners;k++) { uv[2*k]=handModel.corner[k].uv[0]; uv[2*k+1]=handModel.corner[k].uv[1]; }
+    for (int k=0;k<handModel.corners;k++) { uv[2*k]=handCornerU(&handModel.corner[k]); uv[2*k+1]=handCornerV(&handModel.corner[k]); }
     return uv;
 }
-out(hand_index) const int *hand_index(void) { return handModel.index; }
+out(hand_index) const uint16_t *hand_index(void) { return handModel.index; }
 out(paint_name) const char *paint_name(int i) { return paintNames[i]; }
 
 // The pointer. Whether a press is the guitar's, and what it does with it.

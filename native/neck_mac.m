@@ -36,6 +36,7 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
     BLNeckView *_ahead;
     BOOL _covered;      // a slip of paper lies on the guitar
     BOOL _emptied;      // nothing lay over the words in the last frame either
+    BOOL _lastShowHand;
     BLStill _drawn;
 }
 @end
@@ -58,6 +59,8 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
     for (int s=0; s<6; s++) for (int i=0; i<4; i++)
         _wires[s][i]=rod(world,xyz(0,0,0),xyz(1,0,0),.04,pigment(String+s));
     _scene=[[BLScene alloc] initWithGuitar:_stage like:now ? now->_scene : nil];
+    _scene->cacheGeometry=YES;
+    _scene->sceneDirty=_scene->armDirty=YES;
     _arm=[[BLArm alloc] initIn:_scene.handScene.rootNode];
     if (now) {
         _scene->stage.still=YES;
@@ -85,6 +88,7 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
     if (!_ukulele) _ukulele=buildInstrument(_stage.rootNode,&concert);
     _ukulele.hidden=layout!=&concert;
     _guitar.hidden=layout!=&guitar;
+    _scene->sceneDirty=_scene->armDirty=YES;
 }
 
 // This view lies over the words. It takes only the clicks meant for the guitar, so the buttons get theirs: its box also
@@ -120,8 +124,11 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
 - (void)place:(BOOL)changed {
     [_arm show:_n.showHand concert:_n.layout==&concert];
     if (_n.handMoved) [_arm pose:&_n.motion.shown.bones];
+    if (_n.handMoved || _lastShowHand!=_n.showHand) { _lastShowHand=_n.showHand; _scene->armDirty=YES; }
+    if (_pick.hidden!=_n.pickHidden) _scene->sceneDirty=YES;
     _pick.hidden=_n.pickHidden;
     if (!changed) return;
+    _scene->sceneDirty=YES;
     if (!_n.pickHidden) {
         _pick.geometry.firstMaterial=pigment(_n.pickRests ? RestingPick : Pick);
         _pick.simdPosition=_n.pickAt;
@@ -185,6 +192,7 @@ typedef struct { int frets[6], now[6]; uint8_t fingers[6], by[6], tint[6]; int h
     for (int s=0;s<_n.layout->strings;s++) names[s]=nameAt(&_n,s);
     _scene->stage.strings=_n.layout->strings;
     _scene->stage.pegs=_n.mode!=BLAmp;
+    _scene->stage.hasHand=_n.showHand;
     return [_scene drawFrom:_camera eye:_n.eye cm:_n.shot.cm size:_root.bounds.size from:from light:light marks:_n.marks
                       names:names size:(_bare ? 0 : nameSize(&_n)) tint:_n.status energy:_n.energy];
 }

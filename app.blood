@@ -283,16 +283,15 @@ pub fn App.did(a: App, s: Step) -> bool {
     a.progress.has(s.id())
 }
 
-/// The chords on this screen that aren't among the basics, for the ear to listen for.
-priv fn App.asked(a: App) -> Vec<u64> {
-    let out: Vec<u64> = []
+/// Updates `a.ear.also` in place with chords on this screen outside `BASICS` (zero per-tick allocs).
+priv fn App.sync_asked(mut a: App) {
+    if !a.ear.also.is_empty() { a.ear.also.truncate(0) }
     match a.screen {
-        .Learn => { if a.lesson.chord >= BASICS { out.push(a.lesson.chord) } }
-        .Change => { for c in [a.drill.a, a.drill.b] { if c >= BASICS { out.push(c) } } }
-        .Song => { for c in a.songs[a.play.song].song.chords() { if c >= BASICS { out.push(c) } } }
+        .Learn => { if a.lesson.chord >= BASICS { a.ear.also.push(a.lesson.chord) } }
+        .Change => { for c in [a.drill.a, a.drill.b] { if c >= BASICS { a.ear.also.push(c) } } }
+        .Song => { for c in a.songs[a.play.song].song.chords() { if c >= BASICS { a.ear.also.push(c) } } }
         _ => {}
     }
-    out
 }
 
 pub fn Step.id(s: Step) -> str {
@@ -470,13 +469,14 @@ priv fn App.time_song(mut a: App, judged: Option<Judgement>, dt: f32) {
 
 pub fn App.finish(mut a: App, id: str) needs { std.sys.Fs } { if a.progress.finish(id) { a.save() } }
 
-priv fn App.begin_check(mut a: App, move c: Check) {
+priv fn App.begin_check(mut a: App, move c: Check) needs { Network } {
     a.review.stop()
     a.band.silence()
     a.check = move c
     a.neck.options = false
     a.note = ""
     a.screen = .Check
+    let _ = Network.ready()
 }
 
 /// Something was played well just now: it is done, and today is one of its good days.
@@ -1057,7 +1057,7 @@ priv fn App.tick(mut a: App, dt: f32) needs { std.sys.Fs, std.sys.Clock, Sound, 
     a.tick_day(dt)
     a.ear.easy = a.easy
     a.ear.capo = if a.screen == .Song && a.play.song < a.songs.len() { a.songs[a.play.song].song.capo } else { 0 }
-    a.ear.also = a.asked()
+    a.sync_asked()
     let readings = a.listen(dt)
     let want = a.wanted()
     let judged = a.judge.follow(a.ear, readings, want)

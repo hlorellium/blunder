@@ -3,16 +3,21 @@
 import { openNetwork } from './network.js'
 
 export function networkCalls(mem, stats) {
-  let worker, state = 0, busy = false, next = null, want = -1n, done = { token: -1n, out: null }, here = null
+  let worker, state = 0, busy = false, next = null, want = -1n, done = { token: -1n, out: null }, here = null, loadingHere = false
   const lost = why => { state = -1; stats.network = String(why); console.error('The note network is not available:', why) }
   const send = () => { if (state === 1 && !busy && next) { busy = true; worker.postMessage(next, [next.samples.buffer]); next = null } }
+  const warmCpu = () => {
+    if (here || loadingHere || state < 0) return
+    loadingHere = true
+    openNetwork('cpu').then(n => { here = n }, e => { loadingHere = false; console.error(e) })
+  }
   const warm = () => {
     if (worker) return
     worker = new Worker(new URL('network-worker.js', import.meta.url), { type: 'module' })
     worker.onerror = e => lost(e.message || 'the worker did not start')
     worker.onmessage = ({ data }) => {
       if (data.failed) return lost(data.failed)
-      if (data.ready) { state = 1; stats.network = data.ready; openNetwork('cpu').then(n => { here = n }, e => console.error(e)) }
+      if (data.ready) { state = 1; stats.network = data.ready }
       else { busy = false; stats.asked = (stats.asked ?? 0) + 1; stats.answerTook = data.took; if (data.token === want) done = data }
       send()
     }
@@ -20,8 +25,9 @@ export function networkCalls(mem, stats) {
   return {
     blunder_network_warm: warm,
     blunder_network_status: () => state,
-    blunder_network_ready: () => here ? 1 : 0,
+    blunder_network_ready: () => { warmCpu(); return here ? 1 : 0 },
     blunder_network_notes: (p, n, lowest, out, count) => {
+      warmCpu()
       const got = here?.notes(mem.floats(p, n).slice(), Number(lowest), count)
       if (!got) return 0
       mem.floats(out, count).set(got)

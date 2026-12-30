@@ -2,12 +2,24 @@
 const PIECE = 512
 
 class Ear extends AudioWorkletProcessor {
-  constructor() { super(); this.piece = new Float32Array(PIECE); this.at = 0; this.on = true; this.port.onmessage = () => { this.on = false } }
+  constructor() {
+    super()
+    this.pool = []
+    this.piece = new Float32Array(PIECE); this.at = 0; this.on = true
+    this.port.onmessage = ({ data }) => {
+      if (data === 'stop') this.on = false
+      else if (data instanceof Float32Array && this.pool.length < 16) this.pool.push(data)
+    }
+  }
   process([input]) {
     const from = input[0]
     if (from) for (let i = 0; i < from.length; i++) {
       this.piece[this.at++] = from[i]
-      if (this.at === PIECE) { this.port.postMessage({ piece: this.piece, end: currentFrame + i + 1 }, [this.piece.buffer]); this.piece = new Float32Array(PIECE); this.at = 0 }
+      if (this.at === PIECE) {
+        this.port.postMessage({ piece: this.piece, end: currentFrame + i + 1 }, [this.piece.buffer])
+        this.piece = this.pool.pop() ?? new Float32Array(PIECE)
+        this.at = 0
+      }
     }
     return this.on
   }
@@ -15,15 +27,33 @@ class Ear extends AudioWorkletProcessor {
 
 /// Pieces of sound in a row. `gone` counts the samples that have been played or dropped.
 class Queue {
-  constructor() { this.pieces = []; this.at = 0; this.gone = 0; this.come = 0 }
+  constructor() { this.pieces = []; this.head = 0; this.at = 0; this.gone = 0; this.come = 0 }
   push(p) { this.pieces.push(p); this.come += p.length }
-  drop() { this.pieces = []; this.at = 0; this.gone = this.come }
+  drop() { this.pieces.length = 0; this.head = 0; this.at = 0; this.gone = this.come }
+  fill(out) {
+    let i = 0, n = out.length
+    while (i < n && this.head < this.pieces.length) {
+      const p = this.pieces[this.head], take = Math.min(n - i, p.length - this.at)
+      for (let k = 0; k < take; k++) out[i + k] = p[this.at + k]
+      i += take; this.at += take; this.gone += take
+      if (this.at === p.length) { this.pieces[this.head++] = null; this.at = 0 }
+    }
+    if (this.head > 0 && (this.head === this.pieces.length || this.head >= 32)) {
+      if (this.head === this.pieces.length) this.pieces.length = 0
+      else this.pieces.splice(0, this.head)
+      this.head = 0
+    }
+    for (; i < n; i++) out[i] = 0
+  }
   next() {
-    const p = this.pieces[0]
-    if (!p) return 0
-    const x = p[this.at++]
+    if (this.head >= this.pieces.length) return 0
+    const p = this.pieces[this.head], x = p[this.at++]
     this.gone++
-    if (this.at === p.length) { this.pieces.shift(); this.at = 0 }
+    if (this.at === p.length) {
+      this.pieces[this.head++] = null; this.at = 0
+      if (this.head === this.pieces.length) { this.pieces.length = 0; this.head = 0 }
+      else if (this.head >= 32) { this.pieces.splice(0, this.head); this.head = 0 }
+    }
     return x
   }
 }
@@ -42,7 +72,7 @@ class Voice extends AudioWorkletProcessor {
   }
   process(_, [output]) {
     const o = output[0]
-    for (let i = 0; i < o.length; i++) o[i] = this.out.next()
+    this.out.fill(o)
     // The club next door takes 1.4 s to come in and 0.3 s to leave. What was ready for a moment that has passed is dropped.
     if (this.to <= 0 && this.level <= 0) this.club.drop()
     else for (let i = 0; i < o.length; i++) {
@@ -50,8 +80,15 @@ class Voice extends AudioWorkletProcessor {
       else if (this.level > this.to) this.level = Math.max(this.to, this.level - 1 / (.3 * sampleRate))
       o[i] += this.club.next() * this.level * this.level
     }
-    for (const t of this.touches) for (let i = 0; i < o.length && t.at < t.sound.length; i++) o[i] += t.sound[t.at++]
-    this.touches = this.touches.filter(t => t.at < t.sound.length)
+    if (this.touches.length) {
+      let keep = 0
+      for (let j = 0; j < this.touches.length; j++) {
+        const t = this.touches[j]
+        for (let i = 0; i < o.length && t.at < t.sound.length; i++) o[i] += t.sound[t.at++]
+        if (t.at < t.sound.length) this.touches[keep++] = t
+      }
+      this.touches.length = keep
+    }
     for (let c = 1; c < output.length; c++) output[c].set(o)
     if (++this.turn % 4 === 0) this.port.postMessage({ frame: currentFrame + o.length, out: this.out.gone, club: this.club.gone })
     return true

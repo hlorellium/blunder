@@ -68,11 +68,12 @@ static void deformHand(const BLBones *bones, V *at, V *normal) {
         const HandPoint *p=&handModel.point[i];
         simd_float4 a=0, b=0, lead=turn[p->joint[0]].vector;
         for (int k=0;k<4 && p->weight[k]>0;k++) {
+            float w=p->weight[k]*(1.f/65535.f);
             simd_quatf q=turn[p->joint[k]];
             if (simd_dot(q.vector,lead)<0) q.vector=-q.vector;
             V m=move[p->joint[k]];
-            a+=p->weight[k]*q.vector;
-            b+=p->weight[k]*.5f*simd_mul(simd_quaternion(m.x,m.y,m.z,0.f),q).vector;
+            a+=w*q.vector;
+            b+=w*.5f*simd_mul(simd_quaternion(m.x,m.y,m.z,0.f),q).vector;
         }
         float size=simd_length(a);
         simd_quatf q={a/size}, d={b/size};
@@ -80,7 +81,7 @@ static void deformHand(const BLBones *bones, V *at, V *normal) {
         rest+=fingerTaper*shape[i].taper+flex[shape[i].joint]*shape[i].bend;
         at[i]=simd_act(q,rest)+2*simd_mul(d,simd_conjugate(q)).vector.xyz;
     }
-    const int *index=handModel.index;
+    const uint16_t *index=handModel.index;
     for (int i=0;i<3*handModel.triangles;i+=3) {
         int a=handModel.corner[index[i]].point, b=handModel.corner[index[i+1]].point, c=handModel.corner[index[i+2]].point;
         V n=simd_cross(at[b]-at[a],at[c]-at[a]);

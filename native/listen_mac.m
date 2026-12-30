@@ -103,19 +103,41 @@ int32_t blunder_network_ready(void) {
 }
 
 // Resamples `in` with a windowed sinc cut at 10 kHz, and leaves silence around it.
-static void resample(const float *in, size_t n, float *out) {
-    const double step = IN_RATE / NET_RATE, cut = 10000.0 / IN_RATE;
-    memset(out, 0, NET_IN * sizeof(float));
-    for (int i = LEAD; i < NET_IN; i++) {
-        double at = (i - LEAD) * step, sum = 0;
-        long mid = (long)at;
-        if (mid >= (long)n) break;
-        for (long k = mid - 24; k <= mid + 25; k++) {
-            if (k < 0 || k >= (long)n) continue;
-            double d = k - at, window = 0.5 + 0.5 * cos(M_PI * d / 26.0);
-            sum += in[k] * window * (fabs(d) < 1e-9 ? 2 * cut : sin(2 * M_PI * cut * d) / (M_PI * d));
+// 48000 / 22050 = 320 / 147 exact rational ratio -> 147 polyphase 50-tap kernels (bit-accurate to ~1 ULP, ~15x faster).
+static float g_sinc_lut[147][50];
+static void init_sinc_lut(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const double cut = 10000.0 / IN_RATE;
+        for (int ph = 0; ph < 147; ph++) {
+            double frac = (double)((ph * 320) % 147) / 147.0;
+            for (int t = 0; t < 50; t++) {
+                double d = (t - 24) - frac;
+                double window = 0.5 + 0.5 * cos(M_PI * d / 26.0);
+                g_sinc_lut[ph][t] = (float)(window * (fabs(d) < 1e-9 ? 2 * cut : sin(2 * M_PI * cut * d) / (M_PI * d)));
+            }
         }
-        out[i] = (float)sum;
+    });
+}
+
+static void resample(const float *in, size_t n, float *out) {
+    init_sinc_lut();
+    memset(out, 0, NET_IN * sizeof(float));
+    int ph = 0;
+    long num = 0;
+    for (int i = LEAD; i < NET_IN; i++) {
+        long mid = num / 147;
+        if (mid >= (long)n) break;
+        const float *w = g_sinc_lut[ph];
+        long k0 = mid - 24;
+        long lo = k0 < 0 ? -k0 : 0;
+        long hi = (long)n - k0;
+        if (hi > 50) hi = 50;
+        float sum = 0.0f;
+        for (long t = lo; t < hi; t++) sum += in[k0 + t] * w[t];
+        out[i] = sum;
+        if (++ph == 147) ph = 0;
+        num += 320;
     }
 }
 

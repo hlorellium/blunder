@@ -16,7 +16,7 @@ const now = () => Date.now() * 1e6
 // ---- what is to be kept
 let db = null, timer = 0, tell = () => {}
 const paths = new Set(), gone = new Set()
-const mark = p => { if (db && ours(p)) { paths.add(p); timer ||= setTimeout(flush, 0) } }
+const mark = p => { if (db && ours(p)) { paths.add(p); timer ||= setTimeout(flush, 250) } }
 
 const asked = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error) })
 const every = id => IDBKeyRange.bound([id], [id, []])

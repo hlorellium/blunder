@@ -80,8 +80,15 @@ pub struct Ear {
     strums: u64 = 0
     attack_id: u64 = 0
     device_delay: f32 = 0.0
-    /// Recent pitch readings for median outlier rejection.
-    pitch_hist: Vec<f32> = []
+    /// Recent pitch readings for median outlier rejection (fixed buffer, zero per-hop allocs).
+    pitch_hist: [f32; 5] = [0.0; 5]
+    pitch_hist_len: u64 = 0
+    /// Precomputed zero-mean unit-norm chord templates (full guitar, easy guitar, ukulele, open strings).
+    tpl_full: Vec<[f32; 12]> = []
+    tpl_easy: Vec<[f32; 12]> = []
+    tpl_uke: Vec<[f32; 12]> = []
+    tpl_open_g: [[f32; 12]; 3] = [[0.0; 12]; 3]
+    tpl_open_u: [f32; 12] = [0.0; 12]
     /// The single note sounding now, as a fractional MIDI note.
     pitch: Option<f32> = .None
     /// Frequency in Hz of `pitch`, or 0 when silent.
@@ -99,6 +106,21 @@ pub fn Ear.new() -> Ear {
     // 3072 samples (64 ms) gives >5 full cycles of low E (82.4 Hz) for rock-solid tuning.
     let yin = audio.YinDetector.new(RATE, 70.0, 1100.0, 3072)
     let yin_span = yin.span()
+    let tpl_full: Vec<[f32; 12]> = []
+    let tpl_easy: Vec<[f32; 12]> = []
+    let tpl_uke: Vec<[f32; 12]> = []
+    for i in 0..CHORDS.len {
+        tpl_full.push(unit_vec(shape(i, false).template()))
+        tpl_easy.push(unit_vec(shape(i, true).template()))
+        tpl_uke.push(unit_vec(shape_for(.HighG, i, false).template()))
+    }
+    let tpl_open_g: [[f32; 12]; 3] = [[0.0; 12]; 3]
+    for from in 0..3u64 {
+        let c = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
+        for s in 0..from { c.frets[s] = -1 }
+        tpl_open_g[from] = unit_vec(c.template())
+    }
+    let tpl_open_u = unit_vec(Chord { kind: .HighG, name: "", frets: [0, 0, 0, 0, -1, -1], fingers: [0; 6], tip: "" }.template())
     Ear {
         stroke: StrumSpectrum.new()
         notes: Notes.new()
@@ -111,6 +133,11 @@ pub fn Ear.new() -> Ear {
         win: audio.hann_window(FFT_N)
         yin: move yin
         spec: Vec.filled(220, 0.0)
+        tpl_full: move tpl_full
+        tpl_easy: move tpl_easy
+        tpl_uke: move tpl_uke
+        tpl_open_g
+        tpl_open_u
     }
 }
 
@@ -177,7 +204,7 @@ pub fn Ear.forget(mut e: Ear) {
     e.tuner = Tuner {}
     e.pitch = .None
     e.pitch_hz = 0.0
-    e.pitch_hist = []
+    e.pitch_hist_len = 0
     e.clarity = 0.0
     e.level = 0.0
     e.notes.clear()
@@ -278,7 +305,7 @@ priv fn Ear.read(mut e: Ear) {
     if now < onset {
         e.pitch = .None
         e.pitch_hz = 0.0
-        e.pitch_hist = []
+        e.pitch_hist_len = 0
         e.clarity = 0.0
         // Below the onset threshold only look for the existing string.
         // Don't acquire a new note from room hum as the old one decays.
@@ -314,18 +341,20 @@ priv fn Ear.read(mut e: Ear) {
             }
         }
         // Reset median history if the player jumped to a different note (>2.5 semitones away).
-        if !e.pitch_hist.is_empty() && (midi - e.pitch_hist[e.pitch_hist.len() - 1]).abs() > 2.5 {
-            e.pitch_hist = []
+        if e.pitch_hist_len > 0 && (midi - e.pitch_hist[e.pitch_hist_len - 1]).abs() > 2.5 {
+            e.pitch_hist_len = 0
         }
-        e.pitch_hist.push(midi)
-        if e.pitch_hist.len() > 5 {
-            let trimmed: Vec<f32> = []
-            for i in e.pitch_hist.len() - 5..e.pitch_hist.len() { trimmed.push(e.pitch_hist[i]) }
-            e.pitch_hist = move trimmed
+        if e.pitch_hist_len < 5 {
+            e.pitch_hist[e.pitch_hist_len] = midi
+            e.pitch_hist_len += 1
+        } else {
+            for i in 0..4u64 { e.pitch_hist[i] = e.pitch_hist[i + 1] }
+            e.pitch_hist[4] = midi
         }
-        // 5-frame median kills single-frame pitch jitter on real guitar plucks.
-        let sorted = e.pitch_hist.clone()
-        for i in 1..sorted.len() {
+        // 5-frame median kills single-frame pitch jitter on real guitar plucks (stack-only, zero allocs).
+        let sorted = e.pitch_hist
+        let n_hist = e.pitch_hist_len
+        for i in 1..n_hist {
             let key = sorted[i]
             let j = i
             while j > 0 && sorted[j - 1] > key {
@@ -334,7 +363,7 @@ priv fn Ear.read(mut e: Ear) {
             }
             sorted[j] = key
         }
-        let med = sorted[sorted.len() / 2]
+        let med = sorted[n_hist / 2]
         e.pitch = .Some(med)
         e.pitch_hz = midi_hz(med)
         e.clarity = p.clarity
@@ -433,59 +462,62 @@ pub fn Chord.template_capo(c: Chord, capo: i64) -> [f32; 12] {
     out
 }
 
-/// How alike two pitch-class pictures are, from -1 to 1.
-priv fn alike(a: [f32; 12], b: [f32; 12]) -> f32 {
-    let ma: f32 = 0.0
-    let mb: f32 = 0.0
-    for i in 0..12u64 { ma += a[i] / 12.0; mb += b[i] / 12.0 }
-    let dot: f32 = 0.0
-    let na: f32 = 1.0e-9
-    let nb: f32 = 1.0e-9
+/// Zero-mean unit-norm vector for fast cosine correlation (matches `alike` to float32 precision).
+priv fn unit_vec(v: [f32; 12]) -> [f32; 12] {
+    let m: f32 = 0.0
+    for i in 0..12u64 { m += v[i] / 12.0 }
+    let n2: f32 = 1.0e-9
+    let out: [f32; 12] = [0.0; 12]
     for i in 0..12u64 {
-        let (x, y) = (a[i] - ma, b[i] - mb)
-        dot += x * y
-        na += x * x
-        nb += y * y
+        let x = v[i] - m
+        out[i] = x
+        n2 += x * x
     }
-    dot / std.f32.sqrt(na * nb)
+    let inv = 1.0 / std.f32.sqrt(n2)
+    for i in 0..12u64 { out[i] = out[i] * inv }
+    out
 }
 
-/// The chords that could be meant now.
-priv fn Ear.expected(e: Ear) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for i in 0..BASICS { out.push(i) }
-    for i in e.also { if !out.contains(i) { out.push(i) } }
-    out
+priv fn dot_shifted(a: [f32; 12], b: [f32; 12], shift: u64) -> f32 {
+    let s: f32 = 0.0
+    for i in 0..12u64 { s += a[(i + shift) % 12] * b[i] }
+    s
+}
+
+priv fn capo_shift(capo: i64) -> u64 { (((capo % 12) + 12) % 12).to_u64() }
+
+priv fn Ear.score_unit(e: Ear, u: [f32; 12], sh: u64, ix: u64) -> f32 {
+    if e.instrument == .HighG { return dot_shifted(u, e.tpl_uke[ix], sh) }
+    std.num.max(dot_shifted(u, e.tpl_full[ix], sh), dot_shifted(u, e.tpl_easy[ix], sh))
+}
+
+priv fn Ear.open_score_unit(e: Ear, u: [f32; 12], sh: u64) -> f32 {
+    if e.instrument == .HighG { return dot_shifted(u, e.tpl_open_u, sh) }
+    let best: f32 = -1.0
+    for from in 0..3u64 { best = std.num.max(best, dot_shifted(u, e.tpl_open_g[from], sh)) }
+    best
 }
 
 /// The likelihood of chord `ix`, from its better-matching shape.
 pub fn Ear.score(e: Ear, ix: u64) -> f32 {
-    if e.instrument == .HighG { return alike(e.chroma, shape_for(.HighG, ix, false).template_capo(e.capo)) }
-    std.num.max(alike(e.chroma, shape(ix, false).template_capo(e.capo)), alike(e.chroma, shape(ix, true).template_capo(e.capo)))
+    e.score_unit(unit_vec(e.chroma), capo_shift(e.capo), ix)
 }
 
 /// How much this sounds like open strings strummed with no chord held, from the closest of
 /// all six, the thinnest five and the thinnest four (or all four on ukulele).
 pub fn Ear.open_score(e: Ear) -> f32 {
-    if e.instrument == .HighG {
-        let c = Chord { kind: .HighG, name: "", frets: [0, 0, 0, 0, -1, -1], fingers: [0; 6], tip: "" }
-        return alike(e.chroma, c.template_capo(e.capo))
-    }
-    let best: f32 = -1.0
-    for from in 0..3u64 {
-        let c = Chord { name: "", frets: [0; 6], fingers: [0; 6], tip: "" }
-        for s in 0..from { c.frets[s] = -1 }
-        best = std.num.max(best, alike(e.chroma, c.template_capo(e.capo)))
-    }
-    best
+    e.open_score_unit(unit_vec(e.chroma), capo_shift(e.capo))
 }
 
 /// Whether open strings explain the sound better than any chord does.
 pub fn Ear.sounds_open(e: Ear) -> bool {
     if e.level < e.quiet() { return false }
-    let open = e.open_score()
+    let u = unit_vec(e.chroma)
+    let sh = capo_shift(e.capo)
+    let open = e.open_score_unit(u, sh)
     if open < 0.6 { return false }
-    for i in e.expected() { if e.score(i) >= open { return false } }
+    for i in 0..BASICS { if e.score_unit(u, sh, i) >= open { return false } }
+    for i in e.also { if i >= BASICS && e.score_unit(u, sh, i) >= open { return false } }
     true
 }
 
@@ -545,14 +577,21 @@ priv fn Ear.guide_chord(e: Ear) -> Option<u64> {
 /// The chord sounding now and its score.
 pub fn Ear.chord(e: Ear) -> Option<(u64, f32)> {
     if e.level < e.quiet() { return .None }
+    let u = unit_vec(e.chroma)
+    let sh = capo_shift(e.capo)
     let best: u64 = 0
     let top: f32 = -1.0
-    for i in e.expected() {
+    for i in 0..BASICS {
         if !e.has_polyphony(i) { continue }
-        let s = e.score(i)
+        let s = e.score_unit(u, sh, i)
         if s > top { top = s; best = i }
     }
-    if top > 0.55 && top >= e.open_score() { .Some((best, top)) } else { .None }
+    for i in e.also {
+        if i < BASICS || !e.has_polyphony(i) { continue }
+        let s = e.score_unit(u, sh, i)
+        if s > top { top = s; best = i }
+    }
+    if top > 0.55 && top >= e.open_score_unit(u, sh) { .Some((best, top)) } else { .None }
 }
 
 /// Whether the player is playing chord `ix`.
@@ -571,12 +610,15 @@ priv fn Ear.near_chord(e: Ear, ix: u64) -> bool {
     // The strings of a strum start one after another, and the first few alone can look like another chord.
     if e.since_strum < SETTLE { return false }
     if !e.has_polyphony(ix) { return false }
-    let mine = e.score(ix)
+    let u = unit_vec(e.chroma)
+    let sh = capo_shift(e.capo)
+    let mine = e.score_unit(u, sh, ix)
     // Em7 is close to open strings, note for note. With an engine that hears each string that's no reason to
     // refuse it, because a string left open is caught by itself.
     let slack: f32 = if ix >= BASICS && e.engine != .Chroma { 0.05 } else { 0.0 }
-    if mine < 0.6 || mine + slack < e.open_score() { return false }
-    for i in e.expected() { if e.score(i) > mine + 0.06 { return false } }
+    if mine < 0.6 || mine + slack < e.open_score_unit(u, sh) { return false }
+    for i in 0..BASICS { if e.score_unit(u, sh, i) > mine + 0.06 { return false } }
+    for i in e.also { if i >= BASICS && e.score_unit(u, sh, i) > mine + 0.06 { return false } }
     true
 }
 

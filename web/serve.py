@@ -30,7 +30,7 @@ def groups():
 
 
 class Fresh(http.server.SimpleHTTPRequestHandler):
-    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.wasm': 'application/wasm', '.js': 'text/javascript', '.wgsl': 'text/plain'}
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.wasm': 'application/wasm', '.js': 'text/javascript', '.wgsl': 'text/plain', '.webp': 'image/webp'}
 
     def end_headers(self):
         self.send_header('Cache-Control', 'no-store')

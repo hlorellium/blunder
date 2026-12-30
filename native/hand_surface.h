@@ -15,7 +15,7 @@ static SCNGeometry *handSurface(const BLBones *bones, SCNMaterial *skin) {
     for (int i=0;i<handModel.corners;i++) {
         const HandCorner *c=&handModel.corner[i];
         simd_float3 out=unitOr(normal[c->point],xyz(0,0,1));
-        v[i]=(HandVertex){at[c->point],out,{c->uv[0],c->uv[1]}};
+        v[i]=(HandVertex){at[c->point],out,{handCornerU(c),handCornerV(c)}};
     }
     SCNGeometrySource *(^stream)(SCNGeometrySourceSemantic,NSInteger,NSInteger)=
         ^SCNGeometrySource *(SCNGeometrySourceSemantic kind, NSInteger size, NSInteger offset) {
@@ -23,8 +23,8 @@ static SCNGeometry *handSurface(const BLBones *bones, SCNMaterial *skin) {
                 floatComponents:YES componentsPerVector:size bytesPerComponent:sizeof(float)
                 dataOffset:offset dataStride:sizeof(HandVertex)];
         };
-    SCNGeometryElement *el=[SCNGeometryElement geometryElementWithData:[NSData dataWithBytesNoCopy:(void *)handModel.index length:handModel.triangles*12 freeWhenDone:NO]
-        primitiveType:SCNGeometryPrimitiveTypeTriangles primitiveCount:handModel.triangles bytesPerIndex:sizeof(int)];
+    SCNGeometryElement *el=[SCNGeometryElement geometryElementWithData:[NSData dataWithBytesNoCopy:(void *)handModel.index length:handModel.triangles*6 freeWhenDone:NO]
+        primitiveType:SCNGeometryPrimitiveTypeTriangles primitiveCount:handModel.triangles bytesPerIndex:sizeof(uint16_t)];
     SCNGeometry *surface=[SCNGeometry geometryWithSources:@[
         stream(SCNGeometrySourceSemanticVertex,3,offsetof(HandVertex,position)),
         stream(SCNGeometrySourceSemanticNormal,3,offsetof(HandVertex,normal)),

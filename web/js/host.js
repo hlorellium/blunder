@@ -37,11 +37,14 @@ async function onlyHere() {
 
 export async function start() {
   await onlyHere()
-  const fonts = openFonts()
-  await openFiles(text => { $('trouble').textContent = text; $('trouble').hidden = !text })
   const back = $('back'), ink = $('ink'), stage = $('stage')
-  const room = await openRoom($('room'), $('light'))
-  const [how, draw] = await renderer(back, e => fail(e))
+  const [, , room, [how, draw], module] = await Promise.all([
+    openFonts(),
+    openFiles(text => { $('trouble').textContent = text; $('trouble').hidden = !text }),
+    openRoom($('room'), $('light')),
+    renderer(back, e => fail(e)),
+    WebAssembly.compileStreaming(fetch('surface.wasm')),
+  ])
   const words = ink.getContext('2d'), ruler = document.createElement('canvas').getContext('2d')
   const events = []
   let app, handle = 0n, stopped = false, scale = 1, wide = 0, high = 0
@@ -75,6 +78,24 @@ export async function start() {
     }
     return w
   }
+  const sameBytes = (a, b) => {
+    if (a.byteLength !== b.byteLength) return false
+    const n = a.byteLength, n4 = n & ~3
+    if (n4 && ((a.byteOffset | b.byteOffset) & 3) === 0) {
+      const a32 = new Uint32Array(a.buffer, a.byteOffset, n4 >> 2), b32 = new Uint32Array(b.buffer, b.byteOffset, n4 >> 2)
+      for (let i = 0; i < a32.length; i++) if (a32[i] !== b32[i]) return false
+    } else {
+      for (let i = 0; i < n4; i++) if (a[i] !== b[i]) return false
+    }
+    for (let i = n4; i < n; i++) if (a[i] !== b[i]) return false
+    return true
+  }
+  const copyBytes = (dst, src) => {
+    if (dst.byteLength < src.byteLength) dst = new Uint8Array(Math.max(src.byteLength, dst.byteLength * 2))
+    dst.set(src)
+    return dst.subarray(0, src.byteLength)
+  }
+  let uiPrev = null
   const windowCalls = {
     blood_ui_capabilities: () => CAP_TRIS | (matchMedia('(prefers-reduced-motion: reduce)').matches ? CAP_REDUCE_MOTION : 0n),
     blood_ui_now_ns: now,
@@ -91,10 +112,24 @@ export async function start() {
       return 4n
     },
     blood_ui_present_frame: (host, quads, nq, tris, nt, icons, ni, runs, nr, text, nb, strokes, ns, images, nm, clips, nc) => {
-      const clip = mem.bytes(clips, nc * 32)
+      const qBytes = mem.bytes(quads, nq * 80), tBytes = mem.bytes(tris, nt * 64), sBytes = mem.bytes(strokes, ns * 64)
+      const clip = mem.bytes(clips, nc * 32), rBytes = mem.bytes(runs, nr * 64), txBytes = mem.bytes(text, nb)
+      if (!stats.keep && uiPrev && uiPrev.w === wide && uiPrev.h === high && uiPrev.s === scale
+          && sameBytes(qBytes, uiPrev.q) && sameBytes(tBytes, uiPrev.t) && sameBytes(sBytes, uiPrev.st)
+          && sameBytes(clip, uiPrev.c) && sameBytes(rBytes, uiPrev.r) && sameBytes(txBytes, uiPrev.tx)) {
+        return 1n
+      }
+      const p = uiPrev ?? (uiPrev = { w: 0, h: 0, s: 0, qb: new Uint8Array(0), tb: new Uint8Array(0), stb: new Uint8Array(0), cb: new Uint8Array(0), rb: new Uint8Array(0), txb: new Uint8Array(0) })
+      p.w = wide; p.h = high; p.s = scale
+      p.q = copyBytes(p.qb, qBytes); p.qb = new Uint8Array(p.q.buffer)
+      p.t = copyBytes(p.tb, tBytes); p.tb = new Uint8Array(p.t.buffer)
+      p.st = copyBytes(p.stb, sBytes); p.stb = new Uint8Array(p.st.buffer)
+      p.c = copyBytes(p.cb, clip); p.cb = new Uint8Array(p.c.buffer)
+      p.r = copyBytes(p.rb, rBytes); p.rb = new Uint8Array(p.r.buffer)
+      p.tx = copyBytes(p.txb, txBytes); p.txb = new Uint8Array(p.tx.buffer)
       const frame = {
-        quads: mem.bytes(quads, nq * 80), count: nq, tris: mem.bytes(tris, nt * 64), triCount: nt,
-        strokes: mem.bytes(strokes, ns * 64), strokeCount: ns, clips: clip, clipCount: nc,
+        quads: qBytes, count: nq, tris: tBytes, triCount: nt,
+        strokes: sBytes, strokeCount: ns, clips: clip, clipCount: nc,
         runs: readRuns(app.memory.buffer, runs >>> 0, nr, text >>> 0, nb, clip, nc), focus: 0n, controls: [],
       }
       if (stats.keep) { stats.keep = false; stats.kept = { ...frame, quads: frame.quads.slice(), tris: frame.tris.slice(), strokes: frame.strokes.slice(), clips: clip.slice() } }
@@ -137,8 +172,6 @@ export async function start() {
   }
   const named = f => { const b = encoder.encode(f), p = app.blood_alloc(b.length || 1, 16); mem.bytes(p, b.length).set(b); const r = app.page_open(handle, p, b.length); app.blood_free(p, b.length || 1); return r }
 
-  await fonts
-  const module = await WebAssembly.compileStreaming(fetch('surface.wasm'))
   const env = { ...windowCalls, ...fileCalls(mem), ...macCalls(mem, room, stats) }
   app = (await WebAssembly.instantiate(module, { env })).exports
   app.__wasm_call_ctors?.()

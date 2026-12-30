@@ -42,19 +42,22 @@ static NSData *drawMarks(void) {
 @interface BLScene : NSObject {
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _paint, _bright, _finish, _age, _dusting, _lighting;
+    id<MTLRenderPipelineState> _paint, _bright, _haloDown, _finish, _age, _dusting, _lighting;
     NSData *_walls[2];         // the patch of the wall where an instrument hangs: the guitar, and the ukulele
     int _hangs;
-    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _marks, _board, _there, _things;
-    MPSImageGaussianBlur *_gauss;
+    id<MTLTexture> _surface[2], _depth[2], _trail[2], _picture, _small, _blur, _haloSmall, _halo, _marks, _board, _there, _things;
+    MPSImageGaussianBlur *_gauss, *_haloGauss;
     BOOL _came;      // loading the corner's picture is over
     SCNRenderer *_scn[2];      // guitar, hand
     SCNNode *_cams[2];
     int _w, _h, _flip;
     BLLight _resting;          // the light of the last picture of a corner where nothing moves
     BOOL _rests;
+    simd_float4x4 _lastCam;
+    float _lastFov, _lastFrom;
 @public
     BLStage stage;             // what neck_view.h keeps between frames, and what the picture is told
+    BOOL cacheGeometry, sceneDirty, armDirty;
 }
 // Points from the left edge that can be seen; the rest lies under another panel. 0: all of it.
 @property float seen;
@@ -110,13 +113,16 @@ static NSData *drawMarks(void) {
     }
     _gauss=[[MPSImageGaussianBlur alloc] initWithDevice:_dev sigma:9];
     _gauss.edgeMode=MPSImageEdgeModeClamp;
+    _haloGauss=[[MPSImageGaussianBlur alloc] initWithDevice:_dev sigma:2.5];
+    _haloGauss.edgeMode=MPSImageEdgeModeClamp;
     stage.born=CACurrentMediaTime();
     stage.wipe=1.0f;
+    stage.hasHand=YES;
     if (first) {
         layer.opaque=NO;
         layer.backgroundColor=nil;
         _board=first->_board; _things=first->_things; _marks=first->_marks;
-        _paint=first->_paint; _age=first->_age; _bright=first->_bright; _finish=first->_finish;
+        _paint=first->_paint; _age=first->_age; _bright=first->_bright; _haloDown=first->_haloDown; _finish=first->_finish;
         return self;
     }
     _board=[self picture:stations[AT_BOARD].name];
@@ -129,6 +135,7 @@ static NSData *drawMarks(void) {
     _paint=[self pipe:@"paint" format:MTLPixelFormatRGBA16Float from:lib];
     _age=[self pipe:@"age" format:MTLPixelFormatR16Float from:lib];
     _bright=[self pipe:@"bright" format:MTLPixelFormatRGBA16Float from:lib];
+    _haloDown=[self pipe:@"haloDown" format:MTLPixelFormatRGBA16Float from:lib];
     _finish=[self pipe:@"finish" format:MTLPixelFormatBGRA8Unorm from:lib];
     _lighting=[self pipe:@"light" format:MTLPixelFormatBGRA8Unorm from:lib];
     _dusting=[self pipe:@"chalk" format:MTLPixelFormatBGRA8Unorm from:lib];
@@ -236,7 +243,10 @@ static NSData *drawMarks(void) {
     _picture=[self texture:MTLPixelFormatRGBA16Float w:_w h:_h];
     _small=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
     _blur=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
+    _haloSmall=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
+    _halo=[self texture:MTLPixelFormatRGBA16Float w:_w/4 h:_h/4];
     stage.stale=YES;
+    sceneDirty=armDirty=YES;
 }
 
 - (void)pass:(id<MTLRenderPipelineState>)pipe to:(id<MTLTexture>)out in:(id<MTLCommandBuffer>)cmd
@@ -286,22 +296,32 @@ static NSData *drawMarks(void) {
     memcpy(u.palette,surfacePalette[stage.strings==4],sizeof u.palette);
 
     id<MTLCommandBuffer> cmd=[_queue commandBuffer];
-    for (int i=0;i<2;i++) {
-        _cams[i].simdTransform=camera.simdTransform;
-        _cams[i].camera.fieldOfView=camera.camera.fieldOfView;
+    BOOL camMoved=!cacheGeometry || !simd_equal(_lastCam,camera.simdTransform) || _lastFov!=camera.camera.fieldOfView || _lastFrom!=from;
+    if (camMoved) {
+        _lastCam=camera.simdTransform; _lastFov=camera.camera.fieldOfView; _lastFrom=from;
+        sceneDirty=armDirty=YES;
     }
-    [SCNTransaction flush];
-    for (int i=0;i<2;i++) {
-        MTLRenderPassDescriptor *d=[MTLRenderPassDescriptor renderPassDescriptor];
-        d.colorAttachments[0].texture=_surface[i];
-        d.colorAttachments[0].loadAction=MTLLoadActionClear;
-        d.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);      // nothing there: not a surface
-        d.colorAttachments[0].storeAction=MTLStoreActionStore;
-        d.depthAttachment.texture=_depth[i];
-        d.depthAttachment.loadAction=MTLLoadActionClear;
-        d.depthAttachment.storeAction=MTLStoreActionStore;
-        d.depthAttachment.clearDepth=1;
-        [_scn[i] renderAtTime:now viewport:CGRectMake(-from*scale,0,pt.width*scale,h) commandBuffer:cmd passDescriptor:d];
+    BOOL drawScene=!cacheGeometry || sceneDirty, drawArm=!cacheGeometry || armDirty;
+    if (drawScene || drawArm) {
+        for (int i=0;i<2;i++) {
+            _cams[i].simdTransform=camera.simdTransform;
+            _cams[i].camera.fieldOfView=camera.camera.fieldOfView;
+        }
+        [SCNTransaction flush];
+        for (int i=0;i<2;i++) {
+            if (i==0 ? !drawScene : !drawArm) continue;
+            MTLRenderPassDescriptor *d=[MTLRenderPassDescriptor renderPassDescriptor];
+            d.colorAttachments[0].texture=_surface[i];
+            d.colorAttachments[0].loadAction=MTLLoadActionClear;
+            d.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);      // nothing there: not a surface
+            d.colorAttachments[0].storeAction=MTLStoreActionStore;
+            d.depthAttachment.texture=_depth[i];
+            d.depthAttachment.loadAction=MTLLoadActionClear;
+            d.depthAttachment.storeAction=MTLStoreActionStore;
+            d.depthAttachment.clearDepth=1;
+            [_scn[i] renderAtTime:now viewport:CGRectMake(-from*scale,0,pt.width*scale,h) commandBuffer:cmd passDescriptor:d];
+        }
+        sceneDirty=armDirty=NO;
     }
     // How long ago the hand last covered each pixel, for the shapes it leaves behind.
     [self pass:_age to:_trail[!_flip] in:cmd with:&u textures:@[_surface[1],_trail[_flip],_surface[0],_depth[0],_depth[1]]];
@@ -309,7 +329,9 @@ static NSData *drawMarks(void) {
     [self pass:_paint to:_picture in:cmd with:&u textures:@[_surface[0],_surface[1],_depth[0],_depth[1],_marks,_board,_trail[_flip],corner,_things ?: _board]];
     [self pass:_bright to:_small in:cmd with:&u textures:@[_picture]];
     [_gauss encodeToCommandBuffer:cmd sourceTexture:_small destinationTexture:_blur];
-    [self pass:_finish to:to.texture in:cmd with:&u textures:@[_picture,_blur,corner]];
+    [self pass:_haloDown to:_haloSmall in:cmd with:&u textures:@[_picture]];
+    [_haloGauss encodeToCommandBuffer:cmd sourceTexture:_haloSmall destinationTexture:_halo];
+    [self pass:_finish to:to.texture in:cmd with:&u textures:@[_picture,_blur,corner,_halo]];
     if (_dust && !_dust.hidden) {
         CAMetalLayer *over=(CAMetalLayer *)_dust.layer;
         if (over.drawableSize.width!=w || over.drawableSize.height!=h) { over.contentsScale=scale; over.drawableSize=CGSizeMake(w,h); }
@@ -326,8 +348,8 @@ static NSData *drawMarks(void) {
             [e setRenderPipelineState:lit ? _lighting : _dusting];
             if (!lit) [e setScissorRect:(MTLScissorRect){0,0,MIN((NSUInteger)w,(NSUInteger)(500*k)),MIN((NSUInteger)h,(NSUInteger)(740*k))}];
             [e setFragmentBytes:&u length:sizeof u atIndex:0];
-            id<MTLTexture> under[4]={lit ? corner : _picture,_blur,_surface[0],_surface[1]};
-            for (int i=0;i<4;i++) [e setFragmentTexture:under[i] atIndex:i];
+            id<MTLTexture> under[5]={lit ? corner : _picture,_blur,_surface[0],_surface[1],_halo};
+            for (int i=0;i<(lit ? 1 : 5);i++) [e setFragmentTexture:under[i] atIndex:i];
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             [e endEncoding];
             [cmd presentDrawable:top];
